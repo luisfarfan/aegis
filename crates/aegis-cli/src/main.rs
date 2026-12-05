@@ -52,6 +52,16 @@ impl Ctx {
 
 fn main() {
     let args = Cli::parse();
+    // Rust ignores SIGPIPE, so `aegis projects | head` would panic on a broken pipe.
+    // Interactive commands get the default disposition and exit quietly like other Unix
+    // tools. Long-running servers keep ignoring it: a client that disconnects must surface
+    // as a write error, not kill the gateway or the MCP server.
+    if !matches!(args.command, Command::Gateway(_) | Command::Mcp { .. }) {
+        // SAFETY: called once at startup, before any thread is spawned.
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
+    }
     if std::env::var_os("AEGIS_LOG").is_some() {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_env("AEGIS_LOG"))

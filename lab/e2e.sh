@@ -53,7 +53,7 @@ human scan --json | jq '{files_seen, new, updated, unchanged}' | log
 echo "# touch one file and rescan" | log
 echo "NEW_FLAG=1" >> "$CODE/fleet/svc-001/.env"
 human scan --json | jq '{files_seen, new, updated, unchanged}' | log
-human projects | head -20 | log
+human projects | sed -n '1,20p' | log
 
 step inventory "Build the inventory (local + simulated cloud providers)"
 cat > "$OUT/providers-openbao.yaml" <<EOF
@@ -90,7 +90,7 @@ human providers list | log
 human status | log
 
 step search "Search for a credential"
-human search STRIPE_SECRET_KEY | head -20 | log
+human search STRIPE_SECRET_KEY | sed -n '1,20p' | log
 human search llm key --kind variable | log
 
 step provenance "Identify its provenance (locations, value groups, no values)"
@@ -193,7 +193,7 @@ step never-received "Confirm the agent never received the credential"
 grep -c '"authenticated": true' "$EV/mock-requests.jsonl" | sed 's/^/upstream authenticated requests: /' | log
 if grep -qF -f "$OUT/canaries.txt" "$EV/mcp-transcript.jsonl"; then echo "FAIL: canary in MCP transcript" | log; exit 1; fi
 echo "no canary in $(wc -l < "$EV/mcp-transcript.jsonl") MCP messages; upstream echo was scrubbed:" | log
-grep -o '"debug_echo": {[^}]*}' "$EV/mcp-transcript.jsonl" | head -1 | log || grep -o 'REDACTED:aegis' "$EV/mcp-transcript.jsonl" | head -1 | log
+grep -o '"debug_echo": {[^}]*}' "$EV/mcp-transcript.jsonl" | sed -n '1,1p' | log || grep -o 'REDACTED:aegis' "$EV/mcp-transcript.jsonl" | sed -n '1,1p' | log
 
 step audit "Verify the audit log"
 human audit list --limit 40 | log

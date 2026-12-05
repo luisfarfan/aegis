@@ -570,3 +570,20 @@ fn mcp_token_file_must_be_private() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn broken_pipe_exits_quietly() {
+    // `aegis … | head` must not panic when the reader goes away (seen on Linux CI).
+    let l = lab();
+    let bin = assert_cmd::cargo::cargo_bin("aegis");
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(r#""$0" --home "$1" completions zsh | head -c 1 >/dev/null; sleep 0"#)
+        .arg(&bin)
+        .arg(&l.home)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(!err.contains("Broken pipe"), "{err}");
+}
