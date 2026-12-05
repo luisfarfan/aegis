@@ -4,7 +4,7 @@ version = "1.0.0"
 description = "AEGIS Studio desktop app"
 edition = "2024"
 license = "Apache-2.0"
-rust-version = "1.85"
+rust-version = "1.94"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

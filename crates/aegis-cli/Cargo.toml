@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "aegis-cli"
 description = "AEGIS command-line interface"
 version.workspace = true

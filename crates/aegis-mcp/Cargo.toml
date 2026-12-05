@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "aegis-mcp"
 description = "AEGIS MCP server (stdio): inventory, validation, access requests and brokered service calls; never returns secret values"
 version.workspace = true

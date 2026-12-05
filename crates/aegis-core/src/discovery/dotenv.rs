@@ -54,22 +54,34 @@ pub fn parse(input: &str) -> Parsed {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let body = trimmed.strip_prefix("export ").map(str::trim_start).unwrap_or(trimmed);
+        let body = trimmed
+            .strip_prefix("export ")
+            .map(str::trim_start)
+            .unwrap_or(trimmed);
         let sep = match body.find(['=', ':']) {
             Some(p) => p,
             None => {
-                out.errors.push(ParseError { line: lineno, reason: "missing '='" });
+                out.errors.push(ParseError {
+                    line: lineno,
+                    reason: "missing '='",
+                });
                 continue;
             }
         };
         // `KEY: VALUE` form only when ':' is followed by a space (avoid URLs as keys)
         if body.as_bytes()[sep] == b':' && !body[sep + 1..].starts_with(' ') {
-            out.errors.push(ParseError { line: lineno, reason: "missing '='" });
+            out.errors.push(ParseError {
+                line: lineno,
+                reason: "missing '='",
+            });
             continue;
         }
         let key = body[..sep].trim();
         if !is_valid_key(key) {
-            out.errors.push(ParseError { line: lineno, reason: "invalid key" });
+            out.errors.push(ParseError {
+                line: lineno,
+                reason: "invalid key",
+            });
             continue;
         }
         let rest = body[sep + 1..].trim_start();
@@ -81,7 +93,10 @@ pub fn parse(input: &str) -> Parsed {
                     match read_multiline(r, &lines, &mut i, '\'') {
                         Some(v) => (v, true),
                         None => {
-                            out.errors.push(ParseError { line: lineno, reason: "unterminated quote" });
+                            out.errors.push(ParseError {
+                                line: lineno,
+                                reason: "unterminated quote",
+                            });
                             continue;
                         }
                     }
@@ -93,7 +108,10 @@ pub fn parse(input: &str) -> Parsed {
                 None => match read_multiline(r, &lines, &mut i, '"') {
                     Some(v) => (unescape_double(&v), true),
                     None => {
-                        out.errors.push(ParseError { line: lineno, reason: "unterminated quote" });
+                        out.errors.push(ParseError {
+                            line: lineno,
+                            reason: "unterminated quote",
+                        });
                         continue;
                     }
                 },
@@ -102,7 +120,10 @@ pub fn parse(input: &str) -> Parsed {
             match r.find('`') {
                 Some(end) => (r[..end].to_string(), true),
                 None => {
-                    out.errors.push(ParseError { line: lineno, reason: "unterminated quote" });
+                    out.errors.push(ParseError {
+                        line: lineno,
+                        reason: "unterminated quote",
+                    });
                     continue;
                 }
             }
@@ -113,7 +134,12 @@ pub fn parse(input: &str) -> Parsed {
             };
             (v.trim_end().to_string(), false)
         };
-        out.entries.push(Entry { key: key.to_string(), value, line: lineno, quoted });
+        out.entries.push(Entry {
+            key: key.to_string(),
+            value,
+            line: lineno,
+            quoted,
+        });
     }
     out
 }
@@ -138,7 +164,11 @@ fn read_multiline(first: &str, lines: &[&str], i: &mut usize, q: char) -> Option
         let l = lines[*i].strip_suffix('\r').unwrap_or(lines[*i]);
         *i += 1;
         acc.push('\n');
-        let end = if q == '"' { find_unescaped_quote(l) } else { l.find(q) };
+        let end = if q == '"' {
+            find_unescaped_quote(l)
+        } else {
+            l.find(q)
+        };
         if let Some(e) = end {
             acc.push_str(&l[..e]);
             return Some(acc);
@@ -175,7 +205,10 @@ fn unescape_double(s: &str) -> String {
 
 /// Detect a SOPS-encrypted dotenv file (keys stay cleartext, values are `ENC[...]`).
 pub fn is_sops(parsed: &Parsed) -> bool {
-    parsed.entries.iter().any(|e| e.key.starts_with("sops_mac") || e.key == "sops_version")
+    parsed
+        .entries
+        .iter()
+        .any(|e| e.key.starts_with("sops_mac") || e.key == "sops_version")
 }
 
 #[cfg(test)]
@@ -185,9 +218,26 @@ mod tests {
 
     #[test]
     fn parses_common_forms() {
-        let p = parse("# c\nA=1\nexport B='two words'\nC=\"x\\ny\"\nD=val # comment\nE=\nF: yaml\nG=\"multi\nline\"\nbad line\n");
-        let kv: Vec<(&str, &str)> = p.entries.iter().map(|e| (e.key.as_str(), e.value.as_str())).collect();
-        assert_eq!(kv, vec![("A", "1"), ("B", "two words"), ("C", "x\ny"), ("D", "val"), ("E", ""), ("F", "yaml"), ("G", "multi\nline")]);
+        let p = parse(
+            "# c\nA=1\nexport B='two words'\nC=\"x\\ny\"\nD=val # comment\nE=\nF: yaml\nG=\"multi\nline\"\nbad line\n",
+        );
+        let kv: Vec<(&str, &str)> = p
+            .entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.value.as_str()))
+            .collect();
+        assert_eq!(
+            kv,
+            vec![
+                ("A", "1"),
+                ("B", "two words"),
+                ("C", "x\ny"),
+                ("D", "val"),
+                ("E", ""),
+                ("F", "yaml"),
+                ("G", "multi\nline")
+            ]
+        );
         assert_eq!(p.errors.len(), 1);
         assert_eq!(p.entries[6].line, 8);
     }

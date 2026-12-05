@@ -1,0 +1,23 @@
+# gitleaks configuration for the AEGIS repository.
+# Extends the default ruleset. The allowlist covers ONLY synthetic test data:
+#  * AEGIS-CANARY-* values generated for the certification lab and unit tests, and
+#  * deliberately fake credential shapes used to test the detectors.
+# Build outputs and the generated lab are excluded (they are git-ignored and synthetic).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "synthetic canaries and detector fixtures"
+regexes = [
+  '''AEGIS-CANARY-[A-Za-z0-9]+''',
+  '''AKIA[A-Z]*GHIJKLMNOP''',
+  '''sk_(live|test)_[A-Za-z0-9]*ghijklmnop[0-9]*''',
+  '''^proxima/(dev|prod)/[a-z]+$''',  # secret *names* in AWS mock ARNs, not values
+]
+paths = [
+  '''(^|/)target/''',
+  '''(^|/)node_modules/''',
+  '''^lab/out/''',
+  '''^studio/dist/''',
+  '''^studio/test-results/''',
+]

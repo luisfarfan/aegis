@@ -3,9 +3,9 @@
 
 use crate::error::{Code, Error, Result};
 use crate::fingerprint::sha256_hex;
-use crate::registry::model::{normalize_env, PrincipalKind};
 use crate::registry::Registry;
-use rusqlite::{params, OptionalExtension};
+use crate::registry::model::{PrincipalKind, normalize_env};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 pub const OPERATIONS: &[&str] = &[
@@ -80,7 +80,11 @@ fn default_deny() -> Effect {
 
 impl Default for Policy {
     fn default() -> Self {
-        Policy { version: 1, default: Effect::Deny, rules: vec![] }
+        Policy {
+            version: 1,
+            default: Effect::Deny,
+            rules: vec![],
+        }
     }
 }
 
@@ -115,15 +119,23 @@ pub struct Decision {
 pub fn parse_duration(s: &str) -> Result<i64> {
     let s = s.trim();
     let (num, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
-    let n: i64 = num.parse().map_err(|_| Error::invalid(format!("invalid duration '{s}'")))?;
+    let n: i64 = num
+        .parse()
+        .map_err(|_| Error::invalid(format!("invalid duration '{s}'")))?;
     let mult = match unit {
         "s" => 1,
         "m" | "" => 60,
         "h" => 3600,
         "d" => 86400,
-        _ => return Err(Error::invalid(format!("invalid duration unit in '{s}' (use s, m, h, d)"))),
+        _ => {
+            return Err(Error::invalid(format!(
+                "invalid duration unit in '{s}' (use s, m, h, d)"
+            )));
+        }
     };
-    let secs = n.checked_mul(mult).ok_or_else(|| Error::invalid("duration too large"))?;
+    let secs = n
+        .checked_mul(mult)
+        .ok_or_else(|| Error::invalid("duration too large"))?;
     if secs <= 0 || secs > 30 * 86400 {
         return Err(Error::invalid("duration must be between 1s and 30d"));
     }
@@ -145,9 +157,17 @@ fn field_matches(patterns: &[String], value: Option<&str>, normalize: bool, deny
     match value {
         None => deny, // a deny rule with constraints still applies when the field is absent
         Some(v) => {
-            let v = if normalize { normalize_env(v) } else { v.to_string() };
+            let v = if normalize {
+                normalize_env(v)
+            } else {
+                v.to_string()
+            };
             patterns.iter().any(|p| {
-                let p = if normalize { normalize_env(p) } else { p.clone() };
+                let p = if normalize {
+                    normalize_env(p)
+                } else {
+                    p.clone()
+                };
                 glob_match(&p, &v)
             })
         }
@@ -157,8 +177,14 @@ fn field_matches(patterns: &[String], value: Option<&str>, normalize: bool, deny
 impl Policy {
     pub fn parse(s: &str) -> Result<Self> {
         let p: Policy = serde_norway::from_str(s).map_err(|e| {
-            let line = e.location().map(|l| format!(" at line {}", l.line())).unwrap_or_default();
-            Error::invalid(format!("invalid policy{line}: {}", e.to_string().split(" at line").next().unwrap_or("")))
+            let line = e
+                .location()
+                .map(|l| format!(" at line {}", l.line()))
+                .unwrap_or_default();
+            Error::invalid(format!(
+                "invalid policy{line}: {}",
+                e.to_string().split(" at line").next().unwrap_or("")
+            ))
         })?;
         p.validate()?;
         Ok(p)
@@ -178,26 +204,59 @@ impl Policy {
             }
             for op in &r.operations {
                 if op != "*" && !OPERATIONS.contains(&op.as_str()) {
-                    return Err(Error::invalid(format!("rule '{}': unknown operation '{op}'", r.id)));
+                    return Err(Error::invalid(format!(
+                        "rule '{}': unknown operation '{op}'",
+                        r.id
+                    )));
                 }
             }
             if r.effect == Effect::Allow && r.principals.is_empty() {
-                return Err(Error::invalid(format!("allow rule '{}' must name principals", r.id)));
+                return Err(Error::invalid(format!(
+                    "allow rule '{}' must name principals",
+                    r.id
+                )));
             }
-            if r.effect == Effect::Allow && r.operations.iter().any(|o| o == "*") && r.principals.iter().any(|p| p.kind == PrincipalKind::Agent || p.kind == PrincipalKind::Unknown) {
-                return Err(Error::invalid(format!("rule '{}': wildcard operations cannot be granted to agents", r.id)));
+            if r.effect == Effect::Allow
+                && r.operations.iter().any(|o| o == "*")
+                && r.principals
+                    .iter()
+                    .any(|p| p.kind == PrincipalKind::Agent || p.kind == PrincipalKind::Unknown)
+            {
+                return Err(Error::invalid(format!(
+                    "rule '{}': wildcard operations cannot be granted to agents",
+                    r.id
+                )));
             }
-            if r.principals.iter().any(|p| p.kind == PrincipalKind::Unknown) && r.effect == Effect::Allow {
-                return Err(Error::invalid(format!("rule '{}': unknown principals cannot be allowed", r.id)));
+            if r.principals
+                .iter()
+                .any(|p| p.kind == PrincipalKind::Unknown)
+                && r.effect == Effect::Allow
+            {
+                return Err(Error::invalid(format!(
+                    "rule '{}': unknown principals cannot be allowed",
+                    r.id
+                )));
             }
             if r.effect == Effect::Allow
                 && r.operations.iter().any(|o| o == "secret.read")
                 && r.principals.iter().any(|p| p.kind == PrincipalKind::Agent)
             {
-                return Err(Error::invalid(format!("rule '{}': agents cannot be granted secret.read (use brokered services)", r.id)));
+                return Err(Error::invalid(format!(
+                    "rule '{}': agents cannot be granted secret.read (use brokered services)",
+                    r.id
+                )));
             }
-            for pat in r.projects.iter().chain(&r.services).chain(&r.secrets).chain(&r.environments).chain(&r.providers) {
-                globset::Glob::new(pat).map_err(|_| Error::invalid(format!("rule '{}': invalid pattern '{pat}'", r.id)))?;
+            for pat in r
+                .projects
+                .iter()
+                .chain(&r.services)
+                .chain(&r.secrets)
+                .chain(&r.environments)
+                .chain(&r.providers)
+            {
+                globset::Glob::new(pat).map_err(|_| {
+                    Error::invalid(format!("rule '{}': invalid pattern '{pat}'", r.id))
+                })?;
             }
             if let Some(t) = &r.max_session_ttl {
                 parse_duration(t)?;
@@ -210,7 +269,13 @@ impl Policy {
         let deny = r.effect == Effect::Deny;
         let kind = q.principal_kind.unwrap_or(PrincipalKind::Unknown);
         let principal_ok = r.principals.is_empty() && deny
-            || r.principals.iter().any(|p| p.kind == kind && p.name.as_ref().map(|n| glob_match(n, &q.principal)).unwrap_or(true));
+            || r.principals.iter().any(|p| {
+                p.kind == kind
+                    && p.name
+                        .as_ref()
+                        .map(|n| glob_match(n, &q.principal))
+                        .unwrap_or(true)
+            });
         principal_ok
             && r.operations.iter().any(|o| o == "*" || o == &q.operation)
             && field_matches(&r.projects, q.project.as_deref(), false, deny)
@@ -223,18 +288,51 @@ impl Policy {
     pub fn evaluate(&self, q: &Request) -> Decision {
         let kind = q.principal_kind.unwrap_or(PrincipalKind::Unknown);
         if kind == PrincipalKind::Unknown {
-            return Decision { allowed: false, rule: None, requires_approval: false, max_session_ttl_secs: None, reason: "unknown principal".into() };
+            return Decision {
+                allowed: false,
+                rule: None,
+                requires_approval: false,
+                max_session_ttl_secs: None,
+                reason: "unknown principal".into(),
+            };
         }
-        if let Some(r) = self.rules.iter().find(|r| r.effect == Effect::Deny && Self::rule_matches(r, q)) {
-            return Decision { allowed: false, rule: Some(r.id.clone()), requires_approval: false, max_session_ttl_secs: None, reason: format!("denied by rule '{}'", r.id) };
+        if let Some(r) = self
+            .rules
+            .iter()
+            .find(|r| r.effect == Effect::Deny && Self::rule_matches(r, q))
+        {
+            return Decision {
+                allowed: false,
+                rule: Some(r.id.clone()),
+                requires_approval: false,
+                max_session_ttl_secs: None,
+                reason: format!("denied by rule '{}'", r.id),
+            };
         }
         // The human administrator is implicitly allowed (subject to deny rules above).
         if kind == PrincipalKind::Human {
-            return Decision { allowed: true, rule: Some("builtin:human-admin".into()), requires_approval: false, max_session_ttl_secs: None, reason: "human administrator".into() };
+            return Decision {
+                allowed: true,
+                rule: Some("builtin:human-admin".into()),
+                requires_approval: false,
+                max_session_ttl_secs: None,
+                reason: "human administrator".into(),
+            };
         }
-        let matching: Vec<&Rule> = self.rules.iter().filter(|r| r.effect == Effect::Allow && Self::rule_matches(r, q)).collect();
+        let matching: Vec<&Rule> = self
+            .rules
+            .iter()
+            .filter(|r| r.effect == Effect::Allow && Self::rule_matches(r, q))
+            .collect();
         if let Some(best) = matching.iter().min_by_key(|r| r.require_approval) {
-            let ttl = matching.iter().filter_map(|r| r.max_session_ttl.as_deref().and_then(|t| parse_duration(t).ok())).min();
+            let ttl = matching
+                .iter()
+                .filter_map(|r| {
+                    r.max_session_ttl
+                        .as_deref()
+                        .and_then(|t| parse_duration(t).ok())
+                })
+                .min();
             return Decision {
                 allowed: true,
                 rule: Some(best.id.clone()),
@@ -243,10 +341,31 @@ impl Policy {
                 reason: format!("allowed by rule '{}'", best.id),
             };
         }
-        if self.default == Effect::Allow && !matches!(q.operation.as_str(), "secret.read" | "service.invoke" | "runtime.inject" | "secret.write" | "policy.apply") {
-            return Decision { allowed: true, rule: Some("default".into()), requires_approval: false, max_session_ttl_secs: None, reason: "policy default allow (non-sensitive operation)".into() };
+        if self.default == Effect::Allow
+            && !matches!(
+                q.operation.as_str(),
+                "secret.read"
+                    | "service.invoke"
+                    | "runtime.inject"
+                    | "secret.write"
+                    | "policy.apply"
+            )
+        {
+            return Decision {
+                allowed: true,
+                rule: Some("default".into()),
+                requires_approval: false,
+                max_session_ttl_secs: None,
+                reason: "policy default allow (non-sensitive operation)".into(),
+            };
         }
-        Decision { allowed: false, rule: None, requires_approval: false, max_session_ttl_secs: None, reason: "no rule allows this request (default deny)".into() }
+        Decision {
+            allowed: false,
+            rule: None,
+            requires_approval: false,
+            max_session_ttl_secs: None,
+            reason: "no rule allows this request (default deny)".into(),
+        }
     }
 }
 
@@ -274,17 +393,35 @@ pub fn apply(reg: &Registry, content: &str, applied_by: &str) -> Result<AppliedP
     let id = tx.last_insert_rowid();
     reg.meta_set("active_policy_sha256", &sha)?;
     tx.commit()?;
-    Ok(AppliedPolicy { id, sha256: sha, applied_at: now, applied_by: applied_by.into(), rules: p.rules.len() })
+    Ok(AppliedPolicy {
+        id,
+        sha256: sha,
+        applied_at: now,
+        applied_by: applied_by.into(),
+        rules: p.rules.len(),
+    })
 }
 
 /// Load the active policy. Verifies the stored content against its recorded hash and the
 /// hash pinned in `meta` (tamper detection, THREAT_MODEL T14). No policy ⇒ default deny.
 pub fn active(reg: &Registry) -> Result<Policy> {
-    let row: Option<(String, String)> = reg.conn.query_row("SELECT content, sha256 FROM policies WHERE active=1", [], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    let Some((content, sha)) = row else { return Ok(Policy::default()) };
+    let row: Option<(String, String)> = reg
+        .conn
+        .query_row(
+            "SELECT content, sha256 FROM policies WHERE active=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((content, sha)) = row else {
+        return Ok(Policy::default());
+    };
     let pinned = reg.meta_get("active_policy_sha256")?;
     if sha256_hex(content.as_bytes()) != sha || pinned.as_deref() != Some(sha.as_str()) {
-        return Err(Error::new(Code::Denied, "active policy failed integrity check").with_hint("re-apply the policy with `aegis policy apply`"));
+        return Err(
+            Error::new(Code::Denied, "active policy failed integrity check")
+                .with_hint("re-apply the policy with `aegis policy apply`"),
+        );
     }
     Policy::parse(&content)
 }
@@ -292,10 +429,20 @@ pub fn active(reg: &Registry) -> Result<Policy> {
 pub fn active_info(reg: &Registry) -> Result<Option<AppliedPolicy>> {
     Ok(reg
         .conn
-        .query_row("SELECT id, sha256, applied_at, applied_by, content FROM policies WHERE active=1", [], |r| {
-            let c: String = r.get(4)?;
-            Ok(AppliedPolicy { id: r.get(0)?, sha256: r.get(1)?, applied_at: r.get(2)?, applied_by: r.get(3)?, rules: Policy::parse(&c).map(|p| p.rules.len()).unwrap_or(0) })
-        })
+        .query_row(
+            "SELECT id, sha256, applied_at, applied_by, content FROM policies WHERE active=1",
+            [],
+            |r| {
+                let c: String = r.get(4)?;
+                Ok(AppliedPolicy {
+                    id: r.get(0)?,
+                    sha256: r.get(1)?,
+                    applied_at: r.get(2)?,
+                    applied_by: r.get(3)?,
+                    rules: Policy::parse(&c).map(|p| p.rules.len()).unwrap_or(0),
+                })
+            },
+        )
         .optional()?)
 }
 
@@ -325,13 +472,21 @@ pub struct TestResult {
 }
 
 pub fn run_tests(policy: &Policy, suite: &str) -> Result<Vec<TestResult>> {
-    let s: TestSuite = serde_norway::from_str(suite).map_err(|e| Error::invalid(format!("invalid policy test file: {e}")))?;
+    let s: TestSuite = serde_norway::from_str(suite)
+        .map_err(|e| Error::invalid(format!("invalid policy test file: {e}")))?;
     Ok(s.cases
         .into_iter()
         .map(|c| {
             let d = policy.evaluate(&c.request);
-            let passed = (d.allowed == (c.expect == Effect::Allow)) && c.expect_approval.map(|a| a == d.requires_approval).unwrap_or(true);
-            TestResult { name: c.name, passed, decision: d }
+            let passed = (d.allowed == (c.expect == Effect::Allow))
+                && c.expect_approval
+                    .map(|a| a == d.requires_approval)
+                    .unwrap_or(true);
+            TestResult {
+                name: c.name,
+                passed,
+                decision: d,
+            }
         })
         .collect())
 }
@@ -359,7 +514,15 @@ rules:
     environments: [production]
 "#;
     fn req(kind: PrincipalKind, op: &str, env: &str) -> Request {
-        Request { principal_kind: Some(kind), principal: "claude-code".into(), operation: op.into(), project: Some("proxima-studio".into()), environment: Some(env.into()), service: Some("gemini".into()), ..Default::default() }
+        Request {
+            principal_kind: Some(kind),
+            principal: "claude-code".into(),
+            operation: op.into(),
+            project: Some("proxima-studio".into()),
+            environment: Some(env.into()),
+            service: Some("gemini".into()),
+            ..Default::default()
+        }
     }
     #[test]
     fn evaluation() {
@@ -367,10 +530,26 @@ rules:
         let d = p.evaluate(&req(PrincipalKind::Agent, "service.invoke", "development"));
         assert!(d.allowed && d.requires_approval);
         assert_eq!(d.max_session_ttl_secs, Some(7200));
-        assert!(!p.evaluate(&req(PrincipalKind::Agent, "service.invoke", "production")).allowed);
-        assert!(!p.evaluate(&req(PrincipalKind::Agent, "runtime.inject", "development")).allowed);
-        assert!(!p.evaluate(&req(PrincipalKind::Unknown, "inventory.read", "development")).allowed);
-        assert!(p.evaluate(&req(PrincipalKind::Human, "secret.read", "development")).allowed);
+        assert!(
+            !p.evaluate(&req(PrincipalKind::Agent, "service.invoke", "production"))
+                .allowed
+        );
+        assert!(
+            !p.evaluate(&req(PrincipalKind::Agent, "runtime.inject", "development"))
+                .allowed
+        );
+        assert!(
+            !p.evaluate(&req(
+                PrincipalKind::Unknown,
+                "inventory.read",
+                "development"
+            ))
+            .allowed
+        );
+        assert!(
+            p.evaluate(&req(PrincipalKind::Human, "secret.read", "development"))
+                .allowed
+        );
         let mut other = req(PrincipalKind::Agent, "service.invoke", "development");
         other.principal = "codex".into();
         assert!(!other.principal.is_empty() && !p.evaluate(&other).allowed);
@@ -379,13 +558,23 @@ rules:
     fn validation_rejects_dangerous_grants() {
         assert!(Policy::parse("version: 1\nrules:\n  - {id: a, effect: allow, principals: [{kind: agent}], operations: [secret.read]}\n").is_err());
         assert!(Policy::parse("version: 1\nrules:\n  - {id: a, effect: allow, principals: [{kind: agent}], operations: ['*']}\n").is_err());
-        assert!(Policy::parse("version: 1\nrules:\n  - {id: a, effect: allow, operations: [inventory.read]}\n").is_err());
+        assert!(
+            Policy::parse(
+                "version: 1\nrules:\n  - {id: a, effect: allow, operations: [inventory.read]}\n"
+            )
+            .is_err()
+        );
         assert!(Policy::parse("version: 1\nrules:\n  - {id: a, effect: allow, principals: [{kind: ci}], operations: [bogus]}\n").is_err());
     }
     #[test]
     fn policy_tamper_detected() {
         let reg = Registry::in_memory().unwrap();
-        assert!(!active(&reg).unwrap().evaluate(&req(PrincipalKind::Agent, "inventory.read", "development")).allowed);
+        assert!(
+            !active(&reg)
+                .unwrap()
+                .evaluate(&req(PrincipalKind::Agent, "inventory.read", "development"))
+                .allowed
+        );
         apply(&reg, P, "tester").unwrap();
         assert_eq!(active(&reg).unwrap().rules.len(), 2);
         reg.conn.execute("UPDATE policies SET content=replace(content,'require_approval: true','require_approval: false')", []).unwrap();

@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "aegis-gateway"
 description = "AEGIS Agent Gateway: explicit credential broker over a unix socket"
 version.workspace = true

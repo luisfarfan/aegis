@@ -95,7 +95,12 @@ mod tests {
     fn scrubs_raw_and_encodings() {
         let secret = b"CANARY-sk-live-0123456789";
         let b64 = base64::engine::general_purpose::STANDARD.encode(secret);
-        let text = format!("raw={} b64={} hex={}", "CANARY-sk-live-0123456789", b64, hex::encode(secret));
+        let text = format!(
+            "raw={} b64={} hex={}",
+            "CANARY-sk-live-0123456789",
+            b64,
+            hex::encode(secret)
+        );
         let (out, n) = scrub_string(&text, &[secret]);
         assert!(n >= 3);
         assert!(!out.contains("CANARY"));
@@ -103,7 +108,13 @@ mod tests {
     }
     #[test]
     fn strips_userinfo() {
-        assert_eq!(strip_url_credentials("https://user:pw@example.com/x"), "https://example.com/x");
-        assert_eq!(strip_url_credentials("git@github.com:o/r.git"), "git@github.com:o/r.git");
+        assert_eq!(
+            strip_url_credentials("https://user:pw@example.com/x"),
+            "https://example.com/x"
+        );
+        assert_eq!(
+            strip_url_credentials("git@github.com:o/r.git"),
+            "git@github.com:o/r.git"
+        );
     }
 }

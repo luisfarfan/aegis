@@ -16,7 +16,10 @@ pub struct Recorded {
 
 impl Recorded {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -28,7 +31,11 @@ pub struct Response {
 
 impl Response {
     pub fn json(status: u16, v: serde_json::Value) -> Self {
-        Self { status, headers: vec![("content-type".into(), "application/json".into())], body: serde_json::to_vec(&v).unwrap() }
+        Self {
+            status,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: serde_json::to_vec(&v).unwrap(),
+        }
     }
 }
 
@@ -87,7 +94,9 @@ where
                             if k.eq_ignore_ascii_case("content-length") {
                                 len = v.parse().unwrap_or(0);
                             }
-                            if k.eq_ignore_ascii_case("transfer-encoding") && v.eq_ignore_ascii_case("chunked") {
+                            if k.eq_ignore_ascii_case("transfer-encoding")
+                                && v.eq_ignore_ascii_case("chunked")
+                            {
                                 chunked = true;
                             }
                             headers.push((k, v));
@@ -113,7 +122,12 @@ where
                             body.extend_from_slice(&chunk[..n]);
                         }
                     }
-                    let rec = Recorded { method, path, headers, body };
+                    let rec = Recorded {
+                        method,
+                        path,
+                        headers,
+                        body,
+                    };
                     reqs.lock().unwrap().push(rec.clone());
                     let resp = handler(&rec);
                     let reason = match resp.status {
@@ -125,7 +139,12 @@ where
                         404 => "Not Found",
                         _ => "Status",
                     };
-                    let mut out = format!("HTTP/1.1 {} {}\r\ncontent-length: {}\r\nconnection: close\r\n", resp.status, reason, resp.body.len());
+                    let mut out = format!(
+                        "HTTP/1.1 {} {}\r\ncontent-length: {}\r\nconnection: close\r\n",
+                        resp.status,
+                        reason,
+                        resp.body.len()
+                    );
                     for (k, v) in &resp.headers {
                         out.push_str(&format!("{k}: {v}\r\n"));
                     }

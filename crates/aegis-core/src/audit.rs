@@ -6,8 +6,8 @@
 
 use crate::error::Result;
 use crate::fingerprint::sha256_hex;
-use crate::registry::model::PrincipalKind;
 use crate::registry::Registry;
+use crate::registry::model::PrincipalKind;
 use rusqlite::params;
 use serde::Serialize;
 
@@ -21,13 +21,25 @@ pub struct Actor {
 impl Actor {
     pub fn human() -> Self {
         let user = std::env::var("USER").unwrap_or_else(|_| "admin".into());
-        Self { kind: PrincipalKind::Human, name: user, session_id: None }
+        Self {
+            kind: PrincipalKind::Human,
+            name: user,
+            session_id: None,
+        }
     }
     pub fn system(name: &str) -> Self {
-        Self { kind: PrincipalKind::App, name: name.into(), session_id: None }
+        Self {
+            kind: PrincipalKind::App,
+            name: name.into(),
+            session_id: None,
+        }
     }
     pub fn unknown() -> Self {
-        Self { kind: PrincipalKind::Unknown, name: "unknown".into(), session_id: None }
+        Self {
+            kind: PrincipalKind::Unknown,
+            name: "unknown".into(),
+            session_id: None,
+        }
     }
 }
 
@@ -56,16 +68,35 @@ fn sanitize(v: serde_json::Value) -> serde_json::Value {
                 serde_json::Value::String(s)
             }
         }
-        serde_json::Value::Array(a) => serde_json::Value::Array(a.into_iter().take(64).map(sanitize).collect()),
-        serde_json::Value::Object(o) => serde_json::Value::Object(o.into_iter().take(64).map(|(k, v)| (k, sanitize(v))).collect()),
+        serde_json::Value::Array(a) => {
+            serde_json::Value::Array(a.into_iter().take(64).map(sanitize).collect())
+        }
+        serde_json::Value::Object(o) => serde_json::Value::Object(
+            o.into_iter()
+                .take(64)
+                .map(|(k, v)| (k, sanitize(v)))
+                .collect(),
+        ),
         other => other,
     }
 }
 
-pub fn record(reg: &Registry, actor: &Actor, action: &str, target: Option<&str>, outcome: &str, details: serde_json::Value) -> Result<i64> {
+pub fn record(
+    reg: &Registry,
+    actor: &Actor,
+    action: &str,
+    target: Option<&str>,
+    outcome: &str,
+    details: serde_json::Value,
+) -> Result<i64> {
     let details = sanitize(details);
     let ts = crate::paths::now_rfc3339();
-    let prev: String = reg.conn.query_row("SELECT hash FROM audit ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_else(|_| "genesis".into());
+    let prev: String = reg
+        .conn
+        .query_row("SELECT hash FROM audit ORDER BY id DESC LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or_else(|_| "genesis".into());
     let d = serde_json::to_string(&details)?;
     let material = format!(
         "{prev}\u{1f}{ts}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{action}\u{1f}{}\u{1f}{outcome}\u{1f}{d}",
@@ -98,7 +129,9 @@ pub struct AuditQuery {
 }
 
 pub fn query(reg: &Registry, q: &AuditQuery) -> Result<Vec<AuditEvent>> {
-    let mut sql = String::from("SELECT id,ts,actor_kind,actor,session_id,action,target,outcome,details,hash FROM audit WHERE 1=1");
+    let mut sql = String::from(
+        "SELECT id,ts,actor_kind,actor,session_id,action,target,outcome,details,hash FROM audit WHERE 1=1",
+    );
     let mut args: Vec<String> = vec![];
     if let Some(a) = &q.action {
         sql.push_str(" AND action LIKE ?");
@@ -168,11 +201,19 @@ pub fn verify_chain(reg: &Registry) -> Result<ChainReport> {
         let stored_prev: String = r.get(9)?;
         let hash: String = r.get(10)?;
         if stored_prev != prev || sha256_hex(material.as_bytes()) != hash {
-            return Ok(ChainReport { events: n, valid: false, first_broken_id: Some(id) });
+            return Ok(ChainReport {
+                events: n,
+                valid: false,
+                first_broken_id: Some(id),
+            });
         }
         prev = hash;
     }
-    Ok(ChainReport { events: n, valid: true, first_broken_id: None })
+    Ok(ChainReport {
+        events: n,
+        valid: true,
+        first_broken_id: None,
+    })
 }
 
 #[cfg(test)]
@@ -182,13 +223,31 @@ mod tests {
     fn chain_and_redaction() {
         let reg = Registry::in_memory().unwrap();
         let a = Actor::human();
-        record(&reg, &a, "secret.import", Some("aegis://x/development/y"), "ok", serde_json::json!({"oops": "AEGIS-CANARY-zzzz9999"})).unwrap();
-        record(&reg, &a, "session.create", None, "ok", serde_json::json!({})).unwrap();
+        record(
+            &reg,
+            &a,
+            "secret.import",
+            Some("aegis://x/development/y"),
+            "ok",
+            serde_json::json!({"oops": "AEGIS-CANARY-zzzz9999"}),
+        )
+        .unwrap();
+        record(
+            &reg,
+            &a,
+            "session.create",
+            None,
+            "ok",
+            serde_json::json!({}),
+        )
+        .unwrap();
         assert!(verify_chain(&reg).unwrap().valid);
         let ev = query(&reg, &AuditQuery::default()).unwrap();
         assert_eq!(ev.len(), 2);
         assert!(!serde_json::to_string(&ev).unwrap().contains("AEGIS-CANARY"));
-        reg.conn.execute("UPDATE audit SET outcome='denied' WHERE id=1", []).unwrap();
+        reg.conn
+            .execute("UPDATE audit SET outcome='denied' WHERE id=1", [])
+            .unwrap();
         let rep = verify_chain(&reg).unwrap();
         assert!(!rep.valid);
         assert_eq!(rep.first_broken_id, Some(1));

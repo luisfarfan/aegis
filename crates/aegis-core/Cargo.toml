@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "aegis-core"
 description = "AEGIS core: discovery, registry, vault, resolver, policy, graph, audit and providers"
 version.workspace = true
@@ -45,8 +46,8 @@ tracing.workspace = true
 reqwest = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 aws-config = { version = "1", optional = true, features = ["behavior-version-latest"] }
-aws-sdk-ssm = { version = "1", optional = true, features = ["behavior-version-latest"] }
-aws-sdk-secretsmanager = { version = "1", optional = true, features = ["behavior-version-latest"] }
+aws-sdk-ssm = { version = "1", optional = true, default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
+aws-sdk-secretsmanager = { version = "1", optional = true, default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 
 [dev-dependencies]
 aegis-core = { path = ".", features = ["testkit", "aws"] }

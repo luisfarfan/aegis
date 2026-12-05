@@ -4,8 +4,8 @@ pub mod model;
 pub mod search;
 
 use crate::error::{Error, Result};
-use crate::paths::{set_private_file, AegisHome};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use crate::paths::{AegisHome, set_private_file};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::path::Path;
 
 pub const SCHEMA_VERSION: i64 = 1;
@@ -119,10 +119,16 @@ impl Registry {
         let flags = if read_only {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
         } else {
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
         };
         if read_only && !existed {
-            return Err(Error::new(crate::error::Code::NotInitialized, "AEGIS is not initialized").with_hint("run `aegis init`"));
+            return Err(Error::new(
+                crate::error::Code::NotInitialized,
+                "AEGIS is not initialized",
+            )
+            .with_hint("run `aegis init`"));
         }
         if !existed {
             // Pre-create with 0600 so the DB is never briefly world-readable.
@@ -144,7 +150,11 @@ impl Registry {
         if !read_only {
             reg.migrate()?;
             for suffix in ["-wal", "-shm"] {
-                let p = path.with_file_name(format!("{}{}", path.file_name().unwrap().to_string_lossy(), suffix));
+                let p = path.with_file_name(format!(
+                    "{}{}",
+                    path.file_name().unwrap().to_string_lossy(),
+                    suffix
+                ));
                 if p.exists() {
                     let _ = set_private_file(&p);
                 }
@@ -164,12 +174,20 @@ impl Registry {
     fn migrate(&mut self) -> Result<()> {
         let has_meta: bool = self
             .conn
-            .query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'", [], |_| Ok(true))
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'",
+                [],
+                |_| Ok(true),
+            )
             .optional()?
             .unwrap_or(false);
         let version: i64 = if has_meta {
             self.conn
-                .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get::<_, String>(0))
+                .query_row(
+                    "SELECT value FROM meta WHERE key='schema_version'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
                 .optional()?
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0)
@@ -184,7 +202,10 @@ impl Registry {
         if version < 1 {
             let tx = self.conn.transaction()?;
             tx.execute_batch(SCHEMA_V1)?;
-            tx.execute("INSERT INTO meta(key,value) VALUES('schema_version', ?1)", params![SCHEMA_VERSION.to_string()])?;
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES('schema_version', ?1)",
+                params![SCHEMA_VERSION.to_string()],
+            )?;
             tx.execute(
                 "INSERT INTO meta(key,value) VALUES('created_at', ?1)",
                 params![crate::paths::now_rfc3339()],
@@ -203,7 +224,10 @@ impl Registry {
     }
 
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
-        Ok(self.conn.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0)).optional()?)
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0))
+            .optional()?)
     }
 
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
@@ -217,8 +241,15 @@ impl Registry {
     /// Ensure the local machine row exists; returns its id.
     pub fn local_machine(&self) -> Result<i64> {
         let host = hostname();
-        self.conn.execute("INSERT OR IGNORE INTO machines(hostname,is_local) VALUES(?1,1)", [&host])?;
-        Ok(self.conn.query_row("SELECT id FROM machines WHERE hostname=?1", [&host], |r| r.get(0))?)
+        self.conn.execute(
+            "INSERT OR IGNORE INTO machines(hostname,is_local) VALUES(?1,1)",
+            [&host],
+        )?;
+        Ok(self
+            .conn
+            .query_row("SELECT id FROM machines WHERE hostname=?1", [&host], |r| {
+                r.get(0)
+            })?)
     }
 }
 

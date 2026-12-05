@@ -2,7 +2,7 @@
 //! reads where the platform allows them). Credentials come from environment variables
 //! named in the provider config — they are never stored by AEGIS.
 
-use super::{infer_env, ItemMeta, ProviderConfig};
+use super::{ItemMeta, ProviderConfig, infer_env};
 use crate::error::{Code, Error, Result};
 use crate::secret::SecretValue;
 use zeroize::Zeroizing;
@@ -22,30 +22,64 @@ pub fn client() -> Result<reqwest::Client> {
 
 fn token(cfg: &ProviderConfig) -> Result<Zeroizing<String>> {
     let var = cfg.token_env().unwrap_or("TOKEN");
-    std::env::var(var)
-        .map(Zeroizing::new)
-        .map_err(|_| Error::new(Code::Provider, format!("{}: credentials not available", cfg.kind())).with_hint(format!("export {var} in the environment that runs aegis")))
+    std::env::var(var).map(Zeroizing::new).map_err(|_| {
+        Error::new(
+            Code::Provider,
+            format!("{}: credentials not available", cfg.kind()),
+        )
+        .with_hint(format!("export {var} in the environment that runs aegis"))
+    })
 }
 
 async fn get_json(rb: reqwest::RequestBuilder, what: &str) -> Result<serde_json::Value> {
-    let mut resp = rb.send().await.map_err(|e| Error::new(Code::Provider, format!("{what}: request failed ({})", if e.is_timeout() { "timeout" } else if e.is_connect() { "connect" } else { "transport" })))?;
+    let mut resp = rb.send().await.map_err(|e| {
+        Error::new(
+            Code::Provider,
+            format!(
+                "{what}: request failed ({})",
+                if e.is_timeout() {
+                    "timeout"
+                } else if e.is_connect() {
+                    "connect"
+                } else {
+                    "transport"
+                }
+            ),
+        )
+    })?;
     let status = resp.status();
     let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|_| Error::new(Code::Provider, format!("{what}: body read failed")))? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| Error::new(Code::Provider, format!("{what}: body read failed")))?
+    {
         body.extend_from_slice(&chunk);
         if body.len() > MAX_BODY {
-            return Err(Error::new(Code::Provider, format!("{what}: response too large")));
+            return Err(Error::new(
+                Code::Provider,
+                format!("{what}: response too large"),
+            ));
         }
     }
     if !status.is_success() {
         // Never surface upstream bodies (they may echo request data).
-        return Err(Error::new(Code::Provider, format!("{what}: HTTP {}", status.as_u16())));
+        return Err(Error::new(
+            Code::Provider,
+            format!("{what}: HTTP {}", status.as_u16()),
+        ));
     }
-    serde_json::from_slice(&body).map_err(|_| Error::new(Code::Provider, format!("{what}: invalid JSON response")))
+    serde_json::from_slice(&body)
+        .map_err(|_| Error::new(Code::Provider, format!("{what}: invalid JSON response")))
 }
 
 fn seg(s: &str) -> Result<&str> {
-    if s.is_empty() || s.len() > 200 || !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+    if s.is_empty()
+        || s.len() > 200
+        || !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
         return Err(Error::invalid(format!("invalid identifier '{s}'")));
     }
     Ok(s)
@@ -55,14 +89,30 @@ fn seg(s: &str) -> Result<&str> {
 
 fn gh(cfg: &ProviderConfig) -> (String, String, Option<String>) {
     match cfg {
-        ProviderConfig::Github { owner, repo, api_base, .. } => {
-            (api_base.clone().unwrap_or_else(|| "https://api.github.com".into()).trim_end_matches('/').to_string(), owner.clone(), repo.clone())
-        }
+        ProviderConfig::Github {
+            owner,
+            repo,
+            api_base,
+            ..
+        } => (
+            api_base
+                .clone()
+                .unwrap_or_else(|| "https://api.github.com".into())
+                .trim_end_matches('/')
+                .to_string(),
+            owner.clone(),
+            repo.clone(),
+        ),
         _ => unreachable!(),
     }
 }
 
-async fn gh_pages(c: &reqwest::Client, url: &str, tok: &str, field: &str) -> Result<Vec<serde_json::Value>> {
+async fn gh_pages(
+    c: &reqwest::Client,
+    url: &str,
+    tok: &str,
+    field: &str,
+) -> Result<Vec<serde_json::Value>> {
     let mut out = vec![];
     for page in 1..=20 {
         let v = get_json(
@@ -73,7 +123,11 @@ async fn gh_pages(c: &reqwest::Client, url: &str, tok: &str, field: &str) -> Res
             "github",
         )
         .await?;
-        let items = v.get(field).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        let items = v
+            .get(field)
+            .and_then(|x| x.as_array())
+            .cloned()
+            .unwrap_or_default();
         let n = items.len();
         out.extend(items);
         if n < 100 {
@@ -93,35 +147,86 @@ pub async fn github_list(cfg: &ProviderConfig) -> Result<Vec<ItemMeta>> {
         Some(r) => format!("{base}/repos/{owner}/{}", seg(r)?),
         None => format!("{base}/orgs/{owner}"),
     };
-    let meta = |name: &str, kind: &str, env: Option<String>, upd: Option<String>, readable: bool, ext: String| ItemMeta {
+    let meta = |name: &str,
+                kind: &str,
+                env: Option<String>,
+                upd: Option<String>,
+                readable: bool,
+                ext: String| ItemMeta {
         external_id: ext,
         name: name.to_string(),
         item_kind: kind.to_string(),
         environment: env,
         value_readable: readable,
         updated_at: upd,
-        detail: Some(if readable { "readable variable".into() } else { "write-only: GitHub never returns secret values".into() }),
+        detail: Some(if readable {
+            "readable variable".into()
+        } else {
+            "write-only: GitHub never returns secret values".into()
+        }),
     };
     for s in gh_pages(&c, &format!("{scope}/actions/secrets"), &tok, "secrets").await? {
         let n = s["name"].as_str().unwrap_or_default();
-        items.push(meta(n, "actions-secret", None, s["updated_at"].as_str().map(str::to_string), false, format!("actions/secrets/{n}")));
+        items.push(meta(
+            n,
+            "actions-secret",
+            None,
+            s["updated_at"].as_str().map(str::to_string),
+            false,
+            format!("actions/secrets/{n}"),
+        ));
     }
     for s in gh_pages(&c, &format!("{scope}/actions/variables"), &tok, "variables").await? {
         let n = s["name"].as_str().unwrap_or_default();
         // the variable *value* is deliberately not stored
-        items.push(meta(n, "variable", None, s["updated_at"].as_str().map(str::to_string), true, format!("actions/variables/{n}")));
+        items.push(meta(
+            n,
+            "variable",
+            None,
+            s["updated_at"].as_str().map(str::to_string),
+            true,
+            format!("actions/variables/{n}"),
+        ));
     }
     if repo.is_some() {
         for e in gh_pages(&c, &format!("{scope}/environments"), &tok, "environments").await? {
             let env = e["name"].as_str().unwrap_or_default().to_string();
             let envs = seg(&env)?.to_string();
-            for s in gh_pages(&c, &format!("{scope}/environments/{envs}/secrets"), &tok, "secrets").await? {
+            for s in gh_pages(
+                &c,
+                &format!("{scope}/environments/{envs}/secrets"),
+                &tok,
+                "secrets",
+            )
+            .await?
+            {
                 let n = s["name"].as_str().unwrap_or_default();
-                items.push(meta(n, "environment-secret", Some(crate::registry::model::normalize_env(&env)), s["updated_at"].as_str().map(str::to_string), false, format!("environments/{env}/secrets/{n}")));
+                items.push(meta(
+                    n,
+                    "environment-secret",
+                    Some(crate::registry::model::normalize_env(&env)),
+                    s["updated_at"].as_str().map(str::to_string),
+                    false,
+                    format!("environments/{env}/secrets/{n}"),
+                ));
             }
-            for s in gh_pages(&c, &format!("{scope}/environments/{envs}/variables"), &tok, "variables").await? {
+            for s in gh_pages(
+                &c,
+                &format!("{scope}/environments/{envs}/variables"),
+                &tok,
+                "variables",
+            )
+            .await?
+            {
                 let n = s["name"].as_str().unwrap_or_default();
-                items.push(meta(n, "variable", Some(crate::registry::model::normalize_env(&env)), s["updated_at"].as_str().map(str::to_string), true, format!("environments/{env}/variables/{n}")));
+                items.push(meta(
+                    n,
+                    "variable",
+                    Some(crate::registry::model::normalize_env(&env)),
+                    s["updated_at"].as_str().map(str::to_string),
+                    true,
+                    format!("environments/{env}/variables/{n}"),
+                ));
             }
         }
     }
@@ -130,31 +235,77 @@ pub async fn github_list(cfg: &ProviderConfig) -> Result<Vec<ItemMeta>> {
 
 pub async fn github_read(cfg: &ProviderConfig, external_id: &str) -> Result<SecretValue> {
     if external_id.contains("/secrets/") {
-        return Err(Error::unsupported("GitHub Actions secrets are write-only: their values cannot be retrieved through the API"));
+        return Err(Error::unsupported(
+            "GitHub Actions secrets are write-only: their values cannot be retrieved through the API",
+        ));
     }
     let (base, owner, repo) = gh(cfg);
-    let repo = repo.ok_or_else(|| Error::unsupported("variable reads require a repository-scoped provider"))?;
+    let repo = repo
+        .ok_or_else(|| Error::unsupported("variable reads require a repository-scoped provider"))?;
     let parts: Vec<&str> = external_id.split('/').collect();
     let url = match parts.as_slice() {
-        ["actions", "variables", n] => format!("{base}/repos/{}/{}/actions/variables/{}", seg(&owner)?, seg(&repo)?, seg(n)?),
-        ["environments", e, "variables", n] => format!("{base}/repos/{}/{}/environments/{}/variables/{}", seg(&owner)?, seg(&repo)?, seg(e)?, seg(n)?),
+        ["actions", "variables", n] => format!(
+            "{base}/repos/{}/{}/actions/variables/{}",
+            seg(&owner)?,
+            seg(&repo)?,
+            seg(n)?
+        ),
+        ["environments", e, "variables", n] => format!(
+            "{base}/repos/{}/{}/environments/{}/variables/{}",
+            seg(&owner)?,
+            seg(&repo)?,
+            seg(e)?,
+            seg(n)?
+        ),
         _ => return Err(Error::invalid("unknown GitHub item")),
     };
     let tok = token(cfg)?;
-    let v = get_json(client()?.get(url).bearer_auth(&*tok).header("accept", "application/vnd.github+json"), "github").await?;
-    Ok(SecretValue::from_str_value(v["value"].as_str().unwrap_or_default()))
+    let v = get_json(
+        client()?
+            .get(url)
+            .bearer_auth(&*tok)
+            .header("accept", "application/vnd.github+json"),
+        "github",
+    )
+    .await?;
+    Ok(SecretValue::from_str_value(
+        v["value"].as_str().unwrap_or_default(),
+    ))
 }
 
 // ---------------------------------------------------------------- Cloudflare
 
 pub async fn cloudflare_list(cfg: &ProviderConfig) -> Result<Vec<ItemMeta>> {
-    let ProviderConfig::Cloudflare { account_id, api_base, scripts, .. } = cfg else { unreachable!() };
-    let base = api_base.clone().unwrap_or_else(|| "https://api.cloudflare.com/client/v4".into()).trim_end_matches('/').to_string();
+    let ProviderConfig::Cloudflare {
+        account_id,
+        api_base,
+        scripts,
+        ..
+    } = cfg
+    else {
+        unreachable!()
+    };
+    let base = api_base
+        .clone()
+        .unwrap_or_else(|| "https://api.cloudflare.com/client/v4".into())
+        .trim_end_matches('/')
+        .to_string();
     let tok = token(cfg)?;
     let c = client()?;
     let acct = seg(account_id)?;
-    let list = get_json(c.get(format!("{base}/accounts/{acct}/workers/scripts")).bearer_auth(&*tok), "cloudflare").await?;
-    let mut names: Vec<String> = list["result"].as_array().cloned().unwrap_or_default().iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect();
+    let list = get_json(
+        c.get(format!("{base}/accounts/{acct}/workers/scripts"))
+            .bearer_auth(&*tok),
+        "cloudflare",
+    )
+    .await?;
+    let mut names: Vec<String> = list["result"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| s["id"].as_str().map(str::to_string))
+        .collect();
     if !scripts.is_empty() {
         names.retain(|n| scripts.contains(n));
     }
@@ -162,7 +313,14 @@ pub async fn cloudflare_list(cfg: &ProviderConfig) -> Result<Vec<ItemMeta>> {
     for script in names {
         let s = seg(&script)?;
         let env = infer_env(s);
-        let secrets = get_json(c.get(format!("{base}/accounts/{acct}/workers/scripts/{s}/secrets")).bearer_auth(&*tok), "cloudflare").await?;
+        let secrets = get_json(
+            c.get(format!(
+                "{base}/accounts/{acct}/workers/scripts/{s}/secrets"
+            ))
+            .bearer_auth(&*tok),
+            "cloudflare",
+        )
+        .await?;
         for sec in secrets["result"].as_array().cloned().unwrap_or_default() {
             let n = sec["name"].as_str().unwrap_or_default();
             items.push(ItemMeta {
@@ -175,8 +333,19 @@ pub async fn cloudflare_list(cfg: &ProviderConfig) -> Result<Vec<ItemMeta>> {
                 detail: Some(format!("worker {s}; write-only")),
             });
         }
-        let settings = get_json(c.get(format!("{base}/accounts/{acct}/workers/scripts/{s}/settings")).bearer_auth(&*tok), "cloudflare").await?;
-        for b in settings["result"]["bindings"].as_array().cloned().unwrap_or_default() {
+        let settings = get_json(
+            c.get(format!(
+                "{base}/accounts/{acct}/workers/scripts/{s}/settings"
+            ))
+            .bearer_auth(&*tok),
+            "cloudflare",
+        )
+        .await?;
+        for b in settings["result"]["bindings"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
             let n = b["name"].as_str().unwrap_or_default();
             let t = b["type"].as_str().unwrap_or("binding");
             if t == "secret_text" {
@@ -185,7 +354,11 @@ pub async fn cloudflare_list(cfg: &ProviderConfig) -> Result<Vec<ItemMeta>> {
             items.push(ItemMeta {
                 external_id: format!("{s}/bindings/{n}"),
                 name: n.into(),
-                item_kind: if t == "plain_text" { "variable".into() } else { "binding".into() },
+                item_kind: if t == "plain_text" {
+                    "variable".into()
+                } else {
+                    "binding".into()
+                },
                 environment: env.clone(),
                 value_readable: false,
                 updated_at: None,
@@ -200,18 +373,38 @@ pub async fn cloudflare_list(cfg: &ProviderConfig) -> Result<Vec<ItemMeta>> {
 
 fn bao(cfg: &ProviderConfig) -> (String, String, String, Option<String>) {
     match cfg {
-        ProviderConfig::Openbao { address, mount, path_prefix, namespace, .. } => {
-            (address.trim_end_matches('/').to_string(), mount.clone(), path_prefix.trim_matches('/').to_string(), namespace.clone())
-        }
+        ProviderConfig::Openbao {
+            address,
+            mount,
+            path_prefix,
+            namespace,
+            ..
+        } => (
+            address.trim_end_matches('/').to_string(),
+            mount.clone(),
+            path_prefix.trim_matches('/').to_string(),
+            namespace.clone(),
+        ),
         _ => unreachable!(),
     }
 }
 
 fn bao_path_ok(p: &str) -> bool {
-    !p.contains("..") && p.split('/').all(|s| s.is_empty() || s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+    !p.contains("..")
+        && p.split('/').all(|s| {
+            s.is_empty()
+                || s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
 }
 
-fn bao_req(c: &reqwest::Client, method: reqwest::Method, url: String, tok: &str, ns: &Option<String>) -> reqwest::RequestBuilder {
+fn bao_req(
+    c: &reqwest::Client,
+    method: reqwest::Method,
+    url: String,
+    tok: &str,
+    ns: &Option<String>,
+) -> reqwest::RequestBuilder {
     let mut rb = c.request(method, url).header("x-vault-token", tok);
     if let Some(n) = ns {
         rb = rb.header("x-vault-namespace", n);
@@ -241,7 +434,11 @@ pub async fn openbao_list(cfg: &ProviderConfig) -> Result<Vec<ItemMeta>> {
             if !bao_path_ok(k) {
                 continue;
             }
-            let full = if dir.is_empty() { k.to_string() } else { format!("{dir}/{k}") };
+            let full = if dir.is_empty() {
+                k.to_string()
+            } else {
+                format!("{dir}/{k}")
+            };
             if let Some(d) = full.strip_suffix('/') {
                 stack.push(d.to_string());
             } else {
@@ -271,12 +468,29 @@ pub async fn openbao_read(cfg: &ProviderConfig, external_id: &str) -> Result<Sec
         return Err(Error::invalid("invalid OpenBao path"));
     }
     let tok = token(cfg)?;
-    let v = get_json(bao_req(&client()?, reqwest::Method::GET, format!("{addr}/v1/{mount}/data/{path}"), &tok, &ns), "openbao").await?;
+    let v = get_json(
+        bao_req(
+            &client()?,
+            reqwest::Method::GET,
+            format!("{addr}/v1/{mount}/data/{path}"),
+            &tok,
+            &ns,
+        ),
+        "openbao",
+    )
+    .await?;
     let data = v["data"]["data"].as_object().cloned().unwrap_or_default();
     let val = match key {
-        Some(k) => data.get(k).cloned().ok_or_else(|| Error::not_found(format!("key {k} not found at {path}")))?,
+        Some(k) => data
+            .get(k)
+            .cloned()
+            .ok_or_else(|| Error::not_found(format!("key {k} not found at {path}")))?,
         None if data.len() == 1 => data.values().next().cloned().unwrap_or_default(),
-        None => return Err(Error::invalid(format!("{path} has several keys; use {path}#<key>"))),
+        None => {
+            return Err(Error::invalid(format!(
+                "{path} has several keys; use {path}#<key>"
+            )));
+        }
     };
     Ok(match val {
         serde_json::Value::String(s) => SecretValue::from_str_value(&s),
@@ -298,7 +512,17 @@ pub async fn openbao_dynamic(cfg: &ProviderConfig, path: &str) -> Result<(Lease,
         return Err(Error::invalid("invalid path"));
     }
     let tok = token(cfg)?;
-    let v = get_json(bao_req(&client()?, reqwest::Method::GET, format!("{addr}/v1/{path}"), &tok, &ns), "openbao").await?;
+    let v = get_json(
+        bao_req(
+            &client()?,
+            reqwest::Method::GET,
+            format!("{addr}/v1/{path}"),
+            &tok,
+            &ns,
+        ),
+        "openbao",
+    )
+    .await?;
     let lease = Lease {
         lease_id: v["lease_id"].as_str().unwrap_or_default().to_string(),
         lease_duration: v["lease_duration"].as_i64().unwrap_or(0),
@@ -312,24 +536,37 @@ pub async fn openbao_dynamic(cfg: &ProviderConfig, path: &str) -> Result<(Lease,
 
 pub async fn openbao_revoke(cfg: &ProviderConfig, lease_id: &str) -> Result<()> {
     let (addr, _, _, ns) = bao(cfg);
-    if !lease_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.')) || lease_id.contains("..") {
+    if !lease_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+        || lease_id.contains("..")
+    {
         return Err(Error::invalid("invalid lease id"));
     }
     let tok = token(cfg)?;
-    let resp = bao_req(&client()?, reqwest::Method::PUT, format!("{addr}/v1/sys/leases/revoke"), &tok, &ns)
-        .json(&serde_json::json!({ "lease_id": lease_id }))
-        .send()
-        .await
-        .map_err(|_| Error::new(Code::Provider, "openbao: revoke request failed"))?;
+    let resp = bao_req(
+        &client()?,
+        reqwest::Method::PUT,
+        format!("{addr}/v1/sys/leases/revoke"),
+        &tok,
+        &ns,
+    )
+    .json(&serde_json::json!({ "lease_id": lease_id }))
+    .send()
+    .await
+    .map_err(|_| Error::new(Code::Provider, "openbao: revoke request failed"))?;
     if !resp.status().is_success() {
-        return Err(Error::new(Code::Provider, format!("openbao: revoke HTTP {}", resp.status().as_u16())));
+        return Err(Error::new(
+            Code::Provider,
+            format!("openbao: revoke HTTP {}", resp.status().as_u16()),
+        ));
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::testkit::{start, Response};
+    use super::super::testkit::{Response, start};
     use super::*;
     use serde_json::json;
 
@@ -346,38 +583,98 @@ mod tests {
             assert_eq!(r.header("authorization"), Some("Bearer gh-test-token"));
             let p = r.path.split('?').next().unwrap().to_string();
             match p.as_str() {
-                "/repos/acme/api/actions/secrets" => Response::json(200, json!({"total_count":1,"secrets":[{"name":"NPM_TOKEN","updated_at":"2026-01-01T00:00:00Z"}]})),
-                "/repos/acme/api/actions/variables" => Response::json(200, json!({"variables":[{"name":"REGION","value":"eu-west-1"}]})),
-                "/repos/acme/api/environments" => Response::json(200, json!({"environments":[{"name":"production"}]})),
-                "/repos/acme/api/environments/production/secrets" => Response::json(200, json!({"secrets":[{"name":"DEPLOY_KEY"}]})),
-                "/repos/acme/api/environments/production/variables" => Response::json(200, json!({"variables":[]})),
-                "/repos/acme/api/actions/variables/REGION" => Response::json(200, json!({"name":"REGION","value":"eu-west-1"})),
+                "/repos/acme/api/actions/secrets" => Response::json(
+                    200,
+                    json!({"total_count":1,"secrets":[{"name":"NPM_TOKEN","updated_at":"2026-01-01T00:00:00Z"}]}),
+                ),
+                "/repos/acme/api/actions/variables" => Response::json(
+                    200,
+                    json!({"variables":[{"name":"REGION","value":"eu-west-1"}]}),
+                ),
+                "/repos/acme/api/environments" => {
+                    Response::json(200, json!({"environments":[{"name":"production"}]}))
+                }
+                "/repos/acme/api/environments/production/secrets" => {
+                    Response::json(200, json!({"secrets":[{"name":"DEPLOY_KEY"}]}))
+                }
+                "/repos/acme/api/environments/production/variables" => {
+                    Response::json(200, json!({"variables":[]}))
+                }
+                "/repos/acme/api/actions/variables/REGION" => {
+                    Response::json(200, json!({"name":"REGION","value":"eu-west-1"}))
+                }
                 _ => Response::json(404, json!({})),
             }
         });
-        let cfg = ProviderConfig::Github { owner: "acme".into(), repo: Some("api".into()), api_base: Some(srv.url()), token_env: Some("AEGIS_TEST_GH".into()) };
+        let cfg = ProviderConfig::Github {
+            owner: "acme".into(),
+            repo: Some("api".into()),
+            api_base: Some(srv.url()),
+            token_env: Some("AEGIS_TEST_GH".into()),
+        };
         let items = github_list(&cfg).await.unwrap();
-        let names: Vec<_> = items.iter().map(|i| (i.name.as_str(), i.value_readable)).collect();
-        assert_eq!(names, vec![("NPM_TOKEN", false), ("REGION", true), ("DEPLOY_KEY", false)]);
+        let names: Vec<_> = items
+            .iter()
+            .map(|i| (i.name.as_str(), i.value_readable))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("NPM_TOKEN", false),
+                ("REGION", true),
+                ("DEPLOY_KEY", false)
+            ]
+        );
         assert_eq!(items[2].environment.as_deref(), Some("production"));
-        assert!(!format!("{items:?}").contains("eu-west-1"), "variable values must not be stored as metadata");
-        assert!(github_read(&cfg, "actions/secrets/NPM_TOKEN").await.unwrap_err().message.contains("write-only"));
-        assert_eq!(github_read(&cfg, "actions/variables/REGION").await.unwrap().expose(), b"eu-west-1");
+        assert!(
+            !format!("{items:?}").contains("eu-west-1"),
+            "variable values must not be stored as metadata"
+        );
+        assert!(
+            github_read(&cfg, "actions/secrets/NPM_TOKEN")
+                .await
+                .unwrap_err()
+                .message
+                .contains("write-only")
+        );
+        assert_eq!(
+            github_read(&cfg, "actions/variables/REGION")
+                .await
+                .unwrap()
+                .expose(),
+            b"eu-west-1"
+        );
 
         // Cloudflare
         let cf = start(|r| {
             assert_eq!(r.header("authorization"), Some("Bearer cf-test-token"));
             match r.path.as_str() {
-                "/accounts/acc1/workers/scripts" => Response::json(200, json!({"success":true,"result":[{"id":"edge-prod"}]})),
-                "/accounts/acc1/workers/scripts/edge-prod/secrets" => Response::json(200, json!({"result":[{"name":"STRIPE_KEY","type":"secret_text"}]})),
-                "/accounts/acc1/workers/scripts/edge-prod/settings" => Response::json(200, json!({"result":{"bindings":[
-                    {"name":"STRIPE_KEY","type":"secret_text"},{"name":"CACHE","type":"kv_namespace","namespace_id":"x"},{"name":"API_BASE","type":"plain_text","text":"https://x"}]}})),
+                "/accounts/acc1/workers/scripts" => {
+                    Response::json(200, json!({"success":true,"result":[{"id":"edge-prod"}]}))
+                }
+                "/accounts/acc1/workers/scripts/edge-prod/secrets" => Response::json(
+                    200,
+                    json!({"result":[{"name":"STRIPE_KEY","type":"secret_text"}]}),
+                ),
+                "/accounts/acc1/workers/scripts/edge-prod/settings" => Response::json(
+                    200,
+                    json!({"result":{"bindings":[
+                    {"name":"STRIPE_KEY","type":"secret_text"},{"name":"CACHE","type":"kv_namespace","namespace_id":"x"},{"name":"API_BASE","type":"plain_text","text":"https://x"}]}}),
+                ),
                 _ => Response::json(404, json!({})),
             }
         });
-        let cfg = ProviderConfig::Cloudflare { account_id: "acc1".into(), api_base: Some(cf.url()), token_env: Some("AEGIS_TEST_CF".into()), scripts: vec![] };
+        let cfg = ProviderConfig::Cloudflare {
+            account_id: "acc1".into(),
+            api_base: Some(cf.url()),
+            token_env: Some("AEGIS_TEST_CF".into()),
+            scripts: vec![],
+        };
         let items = cloudflare_list(&cfg).await.unwrap();
-        assert_eq!(items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), vec!["STRIPE_KEY", "CACHE", "API_BASE"]);
+        assert_eq!(
+            items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
+            vec!["STRIPE_KEY", "CACHE", "API_BASE"]
+        );
         assert!(items.iter().all(|i| !i.value_readable));
         assert_eq!(items[0].environment.as_deref(), Some("production"));
 
@@ -385,30 +682,65 @@ mod tests {
         let b = start(|r| {
             assert_eq!(r.header("x-vault-token"), Some("bao-test-token"));
             match (r.method.as_str(), r.path.as_str()) {
-                ("GET", "/v1/secret/metadata/apps?list=true") => Response::json(200, json!({"data":{"keys":["dev/","shared-key"]}})),
-                ("GET", "/v1/secret/metadata/apps/dev?list=true") => Response::json(200, json!({"data":{"keys":["db"]}})),
-                ("GET", "/v1/secret/data/apps/dev/db") => Response::json(200, json!({"data":{"data":{"password":"AEGIS-CANARY-bao00001","user":"app"}}})),
-                ("GET", "/v1/database/creds/readonly") => Response::json(200, json!({"lease_id":"database/creds/readonly/abc","lease_duration":3600,"renewable":true,"data":{"username":"v-1","password":"p"}})),
-                ("PUT", "/v1/sys/leases/revoke") => Response { status: 204, headers: vec![], body: vec![] },
+                ("GET", "/v1/secret/metadata/apps?list=true") => {
+                    Response::json(200, json!({"data":{"keys":["dev/","shared-key"]}}))
+                }
+                ("GET", "/v1/secret/metadata/apps/dev?list=true") => {
+                    Response::json(200, json!({"data":{"keys":["db"]}}))
+                }
+                ("GET", "/v1/secret/data/apps/dev/db") => Response::json(
+                    200,
+                    json!({"data":{"data":{"password":"AEGIS-CANARY-bao00001","user":"app"}}}),
+                ),
+                ("GET", "/v1/database/creds/readonly") => Response::json(
+                    200,
+                    json!({"lease_id":"database/creds/readonly/abc","lease_duration":3600,"renewable":true,"data":{"username":"v-1","password":"p"}}),
+                ),
+                ("PUT", "/v1/sys/leases/revoke") => Response {
+                    status: 204,
+                    headers: vec![],
+                    body: vec![],
+                },
                 _ => Response::json(404, json!({})),
             }
         });
-        let cfg = ProviderConfig::Openbao { address: b.url(), mount: "secret".into(), path_prefix: "apps".into(), token_env: Some("AEGIS_TEST_BAO".into()), namespace: None };
+        let cfg = ProviderConfig::Openbao {
+            address: b.url(),
+            mount: "secret".into(),
+            path_prefix: "apps".into(),
+            token_env: Some("AEGIS_TEST_BAO".into()),
+            namespace: None,
+        };
         let items = openbao_list(&cfg).await.unwrap();
         let mut ids: Vec<_> = items.iter().map(|i| i.external_id.clone()).collect();
         ids.sort();
         assert_eq!(ids, vec!["apps/dev/db", "apps/shared-key"]);
-        assert_eq!(openbao_read(&cfg, "apps/dev/db#password").await.unwrap().expose(), b"AEGIS-CANARY-bao00001");
+        assert_eq!(
+            openbao_read(&cfg, "apps/dev/db#password")
+                .await
+                .unwrap()
+                .expose(),
+            b"AEGIS-CANARY-bao00001"
+        );
         assert!(openbao_read(&cfg, "apps/dev/db").await.is_err()); // ambiguous key
         assert!(openbao_read(&cfg, "apps/../sys").await.is_err());
-        let (lease, _) = openbao_dynamic(&cfg, "database/creds/readonly").await.unwrap();
+        let (lease, _) = openbao_dynamic(&cfg, "database/creds/readonly")
+            .await
+            .unwrap();
         assert_eq!(lease.lease_duration, 3600);
         openbao_revoke(&cfg, &lease.lease_id).await.unwrap();
-        assert!(b.requests().iter().any(|r| r.method == "PUT" && String::from_utf8_lossy(&r.body).contains("database/creds/readonly/abc")));
+        assert!(b.requests().iter().any(|r| r.method == "PUT"
+            && String::from_utf8_lossy(&r.body).contains("database/creds/readonly/abc")));
 
         // Upstream errors never echo bodies
-        let e = start(|_| Response::json(401, json!({"message":"AEGIS-CANARY-err000001 bad creds"})));
-        let cfg = ProviderConfig::Github { owner: "acme".into(), repo: Some("api".into()), api_base: Some(e.url()), token_env: Some("AEGIS_TEST_GH".into()) };
+        let e =
+            start(|_| Response::json(401, json!({"message":"AEGIS-CANARY-err000001 bad creds"})));
+        let cfg = ProviderConfig::Github {
+            owner: "acme".into(),
+            repo: Some("api".into()),
+            api_base: Some(e.url()),
+            token_env: Some("AEGIS_TEST_GH".into()),
+        };
         let err = github_list(&cfg).await.unwrap_err();
         assert!(!err.message.contains("CANARY"));
         assert_eq!(err.message, "github: HTTP 401");

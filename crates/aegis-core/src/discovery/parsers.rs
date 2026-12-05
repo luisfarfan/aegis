@@ -45,12 +45,27 @@ pub struct Analysis {
     pub kind_override: Option<FileKind>,
 }
 
-fn item(name: &str, line: Option<usize>, role: Role, value: Option<String>, context: Option<&str>) -> Item {
-    Item { name: name.to_string(), line, role, value, context: context.map(str::to_string), environment: None }
+fn item(
+    name: &str,
+    line: Option<usize>,
+    role: Role,
+    value: Option<String>,
+    context: Option<&str>,
+) -> Item {
+    Item {
+        name: name.to_string(),
+        line,
+        role,
+        value,
+        context: context.map(str::to_string),
+        environment: None,
+    }
 }
 
 fn line_of(content: &str, needle: &str) -> Option<usize> {
-    content.find(needle).map(|p| content[..p].matches('\n').count() + 1)
+    content
+        .find(needle)
+        .map(|p| content[..p].matches('\n').count() + 1)
 }
 
 pub fn analyze(kind: FileKind, file_name: &str, content: &str) -> Analysis {
@@ -80,7 +95,11 @@ fn analyze_dotenv(content: &str, example: bool) -> Analysis {
         if a.encrypted && e.key.starts_with("sops_") {
             continue;
         }
-        let role = if example { Role::Requirement } else { Role::Definition };
+        let role = if example {
+            Role::Requirement
+        } else {
+            Role::Definition
+        };
         if example && detect(&e.value).is_some() {
             a.findings.push(FindingDraft {
                 kind: "credential_in_example",
@@ -91,7 +110,13 @@ fn analyze_dotenv(content: &str, example: bool) -> Analysis {
                 message: format!("{} in an example file looks like a real credential", e.key),
             });
         }
-        a.items.push(item(&e.key, Some(e.line), role, Some(e.value.clone()), None));
+        a.items.push(item(
+            &e.key,
+            Some(e.line),
+            role,
+            Some(e.value.clone()),
+            None,
+        ));
     }
     for err in &parsed.errors {
         a.findings.push(FindingDraft {
@@ -119,20 +144,27 @@ fn scalar_string(v: &serde_json::Value) -> Option<String> {
     }
 }
 
-static INTERP_VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:[:?-][^}]*)?\}|\$([A-Z_][A-Z0-9_]*)").unwrap());
+static INTERP_VAR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:[:?-][^}]*)?\}|\$([A-Z_][A-Z0-9_]*)").unwrap()
+});
 
 fn push_interpolations(a: &mut Analysis, content: &str, value: &str, context: &str) {
     for c in INTERP_VAR.captures_iter(value) {
         let n = c.get(1).or_else(|| c.get(2)).unwrap().as_str();
         let line = line_of(content, value);
-        a.items.push(item(n, line, Role::Reference, None, Some(context)));
+        a.items
+            .push(item(n, line, Role::Reference, None, Some(context)));
     }
 }
 
 fn analyze_compose(content: &str) -> Analysis {
     let mut a = Analysis::default();
-    let Some(doc) = yaml_value(content) else { return a };
-    let Some(services) = doc.get("services").and_then(|s| s.as_object()) else { return a };
+    let Some(doc) = yaml_value(content) else {
+        return a;
+    };
+    let Some(services) = doc.get("services").and_then(|s| s.as_object()) else {
+        return a;
+    };
     for (svc, def) in services {
         let ctx = format!("compose:{svc}");
         match def.get("environment") {
@@ -143,7 +175,17 @@ fn analyze_compose(content: &str) -> Analysis {
                         push_interpolations(&mut a, content, s, &ctx);
                     }
                     let line = line_of(content, &format!("{k}:"));
-                    a.items.push(item(k, line, if val.is_some() { Role::Definition } else { Role::Requirement }, val, Some(&ctx)));
+                    a.items.push(item(
+                        k,
+                        line,
+                        if val.is_some() {
+                            Role::Definition
+                        } else {
+                            Role::Requirement
+                        },
+                        val,
+                        Some(&ctx),
+                    ));
                 }
             }
             Some(serde_json::Value::Array(list)) => {
@@ -159,16 +201,35 @@ fn analyze_compose(content: &str) -> Analysis {
                         push_interpolations(&mut a, content, s, &ctx);
                     }
                     let line = line_of(content, e);
-                    a.items.push(item(k, line, if v.is_some() { Role::Definition } else { Role::Requirement }, v, Some(&ctx)));
+                    a.items.push(item(
+                        k,
+                        line,
+                        if v.is_some() {
+                            Role::Definition
+                        } else {
+                            Role::Requirement
+                        },
+                        v,
+                        Some(&ctx),
+                    ));
                 }
             }
             _ => {}
         }
         if let Some(sec) = def.get("secrets").and_then(|s| s.as_array()) {
             for s in sec {
-                let name = s.as_str().map(str::to_string).or_else(|| s.get("source").and_then(|x| x.as_str()).map(str::to_string));
+                let name = s
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| s.get("source").and_then(|x| x.as_str()).map(str::to_string));
                 if let Some(n) = name {
-                    a.items.push(item(&n, line_of(content, &n), Role::Declaration, None, Some("compose-secret")));
+                    a.items.push(item(
+                        &n,
+                        line_of(content, &n),
+                        Role::Declaration,
+                        None,
+                        Some("compose-secret"),
+                    ));
                 }
             }
         }
@@ -190,7 +251,11 @@ fn analyze_dockerfile(content: &str) -> Analysis {
         let rest = rest.trim();
         let pairs: Vec<(String, Option<String>)> = if rest.contains('=') {
             rest.split_whitespace()
-                .filter_map(|p| p.split_once('=').map(|(k, v)| (k.to_string(), Some(v.trim_matches('"').to_string()))).or(Some((p.to_string(), None))))
+                .filter_map(|p| {
+                    p.split_once('=')
+                        .map(|(k, v)| (k.to_string(), Some(v.trim_matches('"').to_string())))
+                        .or(Some((p.to_string(), None)))
+                })
                 .collect()
         } else {
             let mut it = rest.splitn(2, char::is_whitespace);
@@ -214,8 +279,13 @@ fn analyze_dockerfile(content: &str) -> Analysis {
                     message: format!("{k} is baked into the image with a literal value"),
                 });
             }
-            let role = if role == Role::Requirement && v.is_some() { Role::Requirement } else { role };
-            a.items.push(item(&k, Some(i + 1), role, v, Some("dockerfile")));
+            let role = if role == Role::Requirement && v.is_some() {
+                Role::Requirement
+            } else {
+                role
+            };
+            a.items
+                .push(item(&k, Some(i + 1), role, v, Some("dockerfile")));
         }
     }
     a
@@ -224,7 +294,9 @@ fn analyze_dockerfile(content: &str) -> Analysis {
 fn analyze_mcp(file_name: &str, content: &str) -> Analysis {
     let mut a = Analysis::default();
     let doc: Option<serde_json::Value> = if file_name.ends_with(".toml") {
-        toml::from_str::<toml::Value>(content).ok().and_then(|t| serde_json::to_value(t).ok())
+        toml::from_str::<toml::Value>(content)
+            .ok()
+            .and_then(|t| serde_json::to_value(t).ok())
     } else {
         serde_json::from_str(&strip_jsonc(content)).ok()
     };
@@ -242,12 +314,19 @@ fn analyze_mcp(file_name: &str, content: &str) -> Analysis {
             if let Some(m) = def.get(field).and_then(|e| e.as_object()) {
                 for (k, v) in m {
                     let val = scalar_string(v);
-                    let name = if field == "headers" { format!("{srv}.header.{k}") } else { k.clone() };
+                    let name = if field == "headers" {
+                        format!("{srv}.header.{k}")
+                    } else {
+                        k.clone()
+                    };
                     if let Some(s) = &val {
                         push_interpolations(&mut a, content, s, &ctx);
                         if let Some(det) = detect(s).or_else(|| {
-                            (field == "headers" && k.eq_ignore_ascii_case("authorization") && s.len() > 16 && !s.contains("${"))
-                                .then_some("authorization-header")
+                            (field == "headers"
+                                && k.eq_ignore_ascii_case("authorization")
+                                && s.len() > 16
+                                && !s.contains("${"))
+                            .then_some("authorization-header")
                         }) {
                             a.findings.push(FindingDraft {
                                 kind: "credential_in_mcp_config",
@@ -255,11 +334,19 @@ fn analyze_mcp(file_name: &str, content: &str) -> Analysis {
                                 line: line_of(content, k),
                                 detector: Some(det.to_string()),
                                 name: Some(name.clone()),
-                                message: format!("MCP server '{srv}' has a literal credential in {field}.{k}"),
+                                message: format!(
+                                    "MCP server '{srv}' has a literal credential in {field}.{k}"
+                                ),
                             });
                         }
                     }
-                    a.items.push(item(&name, line_of(content, k), Role::Definition, val, Some(&ctx)));
+                    a.items.push(item(
+                        &name,
+                        line_of(content, k),
+                        Role::Definition,
+                        val,
+                        Some(&ctx),
+                    ));
                 }
             }
         }
@@ -339,46 +426,104 @@ fn analyze_terraform(file_name: &str, content: &str) -> Analysis {
         for attr in body.attributes() {
             let key = attr.key();
             let val = expr_str(attr.expr());
-            a.items.push(item(key, line_of(content, key), Role::Definition, val, Some("terraform-tfvars")));
+            a.items.push(item(
+                key,
+                line_of(content, key),
+                Role::Definition,
+                val,
+                Some("terraform-tfvars"),
+            ));
         }
         return a;
     }
     for block in body.blocks() {
         let labels: Vec<&str> = block.labels().iter().map(|l| l.as_str()).collect();
-        let attr = |name: &str| block.body().attributes().find(|x| x.key() == name).and_then(|x| expr_str(x.expr()));
+        let attr = |name: &str| {
+            block
+                .body()
+                .attributes()
+                .find(|x| x.key() == name)
+                .and_then(|x| expr_str(x.expr()))
+        };
         match (block.identifier(), labels.first().copied()) {
             ("variable", _) => {
                 let Some(name) = labels.first() else { continue };
                 let sensitive = attr("sensitive").as_deref() == Some("true");
-                let ctx = if sensitive { "terraform-variable-sensitive" } else { "terraform-variable" };
-                a.items.push(item(name, line_of(content, &format!("variable \"{name}\"")), Role::Requirement, None, Some(ctx)));
+                let ctx = if sensitive {
+                    "terraform-variable-sensitive"
+                } else {
+                    "terraform-variable"
+                };
+                a.items.push(item(
+                    name,
+                    line_of(content, &format!("variable \"{name}\"")),
+                    Role::Requirement,
+                    None,
+                    Some(ctx),
+                ));
             }
-            ("resource" | "data", Some(t @ ("aws_ssm_parameter" | "aws_secretsmanager_secret" | "aws_secretsmanager_secret_version"))) => {
+            (
+                "resource" | "data",
+                Some(
+                    t @ ("aws_ssm_parameter"
+                    | "aws_secretsmanager_secret"
+                    | "aws_secretsmanager_secret_version"),
+                ),
+            ) => {
                 let name = attr("name").or_else(|| attr("secret_id"));
                 if let Some(n) = name {
-                    let ctx = if t == "aws_ssm_parameter" { "aws-ssm" } else { "aws-secretsmanager" };
-                    let role = if block.identifier() == "data" { Role::Reference } else { Role::Declaration };
-                    a.items.push(item(&n, line_of(content, &n), role, None, Some(ctx)));
-                    if t == "aws_ssm_parameter" && block.identifier() == "resource" {
-                        if let Some(v) = attr("value") {
-                            if detect(&v).is_some() || attr("type").as_deref() == Some("SecureString") {
-                                a.findings.push(FindingDraft {
-                                    kind: "credential_in_iac",
-                                    severity: "high",
-                                    line: line_of(content, &n),
-                                    detector: detect(&v).map(str::to_string),
-                                    name: Some(n.clone()),
-                                    message: format!("SSM parameter {n} has a literal value in Terraform state/source"),
-                                });
-                            }
-                        }
+                    let ctx = if t == "aws_ssm_parameter" {
+                        "aws-ssm"
+                    } else {
+                        "aws-secretsmanager"
+                    };
+                    let role = if block.identifier() == "data" {
+                        Role::Reference
+                    } else {
+                        Role::Declaration
+                    };
+                    a.items
+                        .push(item(&n, line_of(content, &n), role, None, Some(ctx)));
+                    if t == "aws_ssm_parameter"
+                        && block.identifier() == "resource"
+                        && let Some(v) = attr("value")
+                        && (detect(&v).is_some() || attr("type").as_deref() == Some("SecureString"))
+                    {
+                        a.findings.push(FindingDraft {
+                            kind: "credential_in_iac",
+                            severity: "high",
+                            line: line_of(content, &n),
+                            detector: detect(&v).map(str::to_string),
+                            name: Some(n.clone()),
+                            message: format!(
+                                "SSM parameter {n} has a literal value in Terraform state/source"
+                            ),
+                        });
                     }
                 }
             }
-            ("resource", Some(t @ ("github_actions_secret" | "github_actions_environment_secret" | "cloudflare_workers_secret" | "cloudflare_worker_secret"))) => {
+            (
+                "resource",
+                Some(
+                    t @ ("github_actions_secret"
+                    | "github_actions_environment_secret"
+                    | "cloudflare_workers_secret"
+                    | "cloudflare_worker_secret"),
+                ),
+            ) => {
                 if let Some(n) = attr("secret_name").or_else(|| attr("name")) {
-                    let ctx = if t.starts_with("github") { "github-actions-secret" } else { "cloudflare-secret" };
-                    a.items.push(item(&n, line_of(content, &n), Role::Declaration, None, Some(ctx)));
+                    let ctx = if t.starts_with("github") {
+                        "github-actions-secret"
+                    } else {
+                        "cloudflare-secret"
+                    };
+                    a.items.push(item(
+                        &n,
+                        line_of(content, &n),
+                        Role::Declaration,
+                        None,
+                        Some(ctx),
+                    ));
                 }
             }
             _ => {}
@@ -397,14 +542,21 @@ fn analyze_terraform(file_name: &str, content: &str) -> Analysis {
     a
 }
 
-static GHA_SECRET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{\{\s*(secrets|vars)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}").unwrap());
+static GHA_SECRET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\$\{\{\s*(secrets|vars)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}").unwrap()
+});
 
 fn analyze_workflow(content: &str) -> Analysis {
     let mut a = Analysis::default();
     for (i, l) in content.lines().enumerate() {
         for c in GHA_SECRET.captures_iter(l) {
-            let ctx = if &c[1] == "secrets" { "github-actions-secret" } else { "github-actions-variable" };
-            a.items.push(item(&c[2], Some(i + 1), Role::Declaration, None, Some(ctx)));
+            let ctx = if &c[1] == "secrets" {
+                "github-actions-secret"
+            } else {
+                "github-actions-variable"
+            };
+            a.items
+                .push(item(&c[2], Some(i + 1), Role::Declaration, None, Some(ctx)));
         }
     }
     for (det, line) in detect_in_text(content) {
@@ -423,7 +575,9 @@ fn analyze_workflow(content: &str) -> Analysis {
 fn analyze_wrangler(file_name: &str, content: &str) -> Analysis {
     let mut a = Analysis::default();
     let doc: Option<serde_json::Value> = if file_name.ends_with(".toml") {
-        toml::from_str::<toml::Value>(content).ok().and_then(|t| serde_json::to_value(t).ok())
+        toml::from_str::<toml::Value>(content)
+            .ok()
+            .and_then(|t| serde_json::to_value(t).ok())
     } else {
         serde_json::from_str(&strip_jsonc(content)).ok()
     };
@@ -437,7 +591,13 @@ fn analyze_wrangler(file_name: &str, content: &str) -> Analysis {
     for (env, scope) in scopes {
         if let Some(vars) = scope.get("vars").and_then(|v| v.as_object()) {
             for (k, v) in vars {
-                let mut it = item(k, line_of(content, k), Role::Definition, scalar_string(v), Some("cloudflare-var"));
+                let mut it = item(
+                    k,
+                    line_of(content, k),
+                    Role::Definition,
+                    scalar_string(v),
+                    Some("cloudflare-var"),
+                );
                 it.environment = env.clone();
                 a.items.push(it);
             }
@@ -453,7 +613,8 @@ fn analyze_wrangler(file_name: &str, content: &str) -> Analysis {
             if let Some(list) = scope.get(field).and_then(|v| v.as_array()) {
                 for b in list {
                     if let Some(n) = b.get(key).and_then(|x| x.as_str()) {
-                        let mut it = item(n, line_of(content, n), Role::Declaration, None, Some(ctx));
+                        let mut it =
+                            item(n, line_of(content, n), Role::Declaration, None, Some(ctx));
                         it.environment = env.clone();
                         a.items.push(it);
                     }
@@ -461,9 +622,19 @@ fn analyze_wrangler(file_name: &str, content: &str) -> Analysis {
             }
         }
         // Newer wrangler: secrets.required = ["NAME", ...]
-        if let Some(req) = scope.get("secrets").and_then(|s| s.get("required")).and_then(|r| r.as_array()) {
+        if let Some(req) = scope
+            .get("secrets")
+            .and_then(|s| s.get("required"))
+            .and_then(|r| r.as_array())
+        {
             for n in req.iter().filter_map(|x| x.as_str()) {
-                let mut it = item(n, line_of(content, n), Role::Requirement, None, Some("cloudflare-secret"));
+                let mut it = item(
+                    n,
+                    line_of(content, n),
+                    Role::Requirement,
+                    None,
+                    Some("cloudflare-secret"),
+                );
                 it.environment = env.clone();
                 a.items.push(it);
             }
@@ -496,12 +667,16 @@ static PY_ENV: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 static RS_ENV: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [r#"env::var(?:_os)?\(\s*"([A-Za-z_][A-Za-z0-9_]*)""#, r#"(?:option_)?env!\(\s*"([A-Za-z_][A-Za-z0-9_]*)""#]
-        .iter()
-        .map(|r| Regex::new(r).unwrap())
-        .collect()
+    [
+        r#"env::var(?:_os)?\(\s*"([A-Za-z_][A-Za-z0-9_]*)""#,
+        r#"(?:option_)?env!\(\s*"([A-Za-z_][A-Za-z0-9_]*)""#,
+    ]
+    .iter()
+    .map(|r| Regex::new(r).unwrap())
+    .collect()
 });
-static SH_ENV: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{?([A-Z][A-Z0-9_]{2,})").unwrap());
+static SH_ENV: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\$\{?([A-Z][A-Z0-9_]{2,})").unwrap());
 static CDK_SSM: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"StringParameter\.(?:valueForStringParameter|valueFromLookup|valueForSecureStringParameter|fromStringParameterName|fromSecureStringParameterAttributes|fromStringParameterAttributes)\([^,]+,\s*(?:\{\s*parameterName:\s*)?['"`]([^'"`]+)['"`]"#).unwrap()
 });
@@ -510,8 +685,32 @@ static CDK_SM: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 const SHELL_BUILTINS: &[&str] = &[
-    "PATH", "HOME", "USER", "SHELL", "PWD", "OLDPWD", "TERM", "LANG", "TMPDIR", "IFS", "PS1", "HOSTNAME", "UID", "EUID",
-    "RANDOM", "LINENO", "SECONDS", "BASH_SOURCE", "BASH", "FUNCNAME", "OSTYPE", "PPID", "SHLVL", "EDITOR", "CI", "PIPESTATUS",
+    "PATH",
+    "HOME",
+    "USER",
+    "SHELL",
+    "PWD",
+    "OLDPWD",
+    "TERM",
+    "LANG",
+    "TMPDIR",
+    "IFS",
+    "PS1",
+    "HOSTNAME",
+    "UID",
+    "EUID",
+    "RANDOM",
+    "LINENO",
+    "SECONDS",
+    "BASH_SOURCE",
+    "BASH",
+    "FUNCNAME",
+    "OSTYPE",
+    "PPID",
+    "SHLVL",
+    "EDITOR",
+    "CI",
+    "PIPESTATUS",
 ];
 
 fn analyze_source(file_name: &str, content: &str) -> Analysis {
@@ -535,7 +734,8 @@ fn analyze_source(file_name: &str, content: &str) -> Analysis {
                 for c in r.captures_iter(l) {
                     let n = c.get(1).unwrap().as_str();
                     if seen.insert((n.to_string(), i)) {
-                        a.items.push(item(n, Some(i + 1), Role::Reference, None, Some(&ctx)));
+                        a.items
+                            .push(item(n, Some(i + 1), Role::Reference, None, Some(&ctx)));
                     }
                 }
             }
@@ -544,18 +744,31 @@ fn analyze_source(file_name: &str, content: &str) -> Analysis {
             for c in SH_ENV.captures_iter(l) {
                 let n = &c[1];
                 if !SHELL_BUILTINS.contains(&n) && seen.insert((n.to_string(), i)) {
-                    a.items.push(item(n, Some(i + 1), Role::Reference, None, Some(&ctx)));
+                    a.items
+                        .push(item(n, Some(i + 1), Role::Reference, None, Some(&ctx)));
                 }
             }
         }
         if lang == "js" && content.contains("aws-cdk-lib") {
             a.kind_override = Some(FileKind::Cdk);
             if let Some(c) = CDK_SSM.captures(l) {
-                a.items.push(item(&c[1], Some(i + 1), Role::Reference, None, Some("aws-ssm")));
+                a.items.push(item(
+                    &c[1],
+                    Some(i + 1),
+                    Role::Reference,
+                    None,
+                    Some("aws-ssm"),
+                ));
             }
             if let Some(c) = CDK_SM.captures(l) {
                 let n = c.get(1).or_else(|| c.get(2)).unwrap().as_str();
-                a.items.push(item(n, Some(i + 1), Role::Reference, None, Some("aws-secretsmanager")));
+                a.items.push(item(
+                    n,
+                    Some(i + 1),
+                    Role::Reference,
+                    None,
+                    Some("aws-secretsmanager"),
+                ));
             }
         }
     }
@@ -582,18 +795,26 @@ fn analyze_config(file_name: &str, content: &str) -> Analysis {
     } else {
         None
     };
-    if let Some(d) = &doc {
-        if d.get("sops").map(|s| s.get("mac").is_some()).unwrap_or(false) {
-            a.encrypted = true;
-            a.kind_override = Some(FileKind::Sops);
-            if let Some(obj) = d.as_object() {
-                for (k, v) in obj.iter().filter(|(k, _)| k.as_str() != "sops") {
-                    let val = scalar_string(v);
-                    a.items.push(item(k, line_of(content, k), Role::Definition, val, Some("sops")));
-                }
+    if let Some(d) = &doc
+        && d.get("sops")
+            .map(|s| s.get("mac").is_some())
+            .unwrap_or(false)
+    {
+        a.encrypted = true;
+        a.kind_override = Some(FileKind::Sops);
+        if let Some(obj) = d.as_object() {
+            for (k, v) in obj.iter().filter(|(k, _)| k.as_str() != "sops") {
+                let val = scalar_string(v);
+                a.items.push(item(
+                    k,
+                    line_of(content, k),
+                    Role::Definition,
+                    val,
+                    Some("sops"),
+                ));
             }
-            return a;
         }
+        return a;
     }
     for (det, line) in detect_in_text(content) {
         a.findings.push(FindingDraft {
@@ -619,7 +840,11 @@ mod tests {
         let c = "services:\n  api:\n    environment:\n      DB_URL: ${DATABASE_URL}\n      PORT: 8080\n  web:\n    environment:\n      - NODE_ENV=production\n      - SECRET_KEY\n";
         let a = analyze(FileKind::Compose, "docker-compose.yml", c);
         let n = names(&a);
-        assert!(n.contains(&"DB_URL".into()) && n.contains(&"DATABASE_URL".into()) && n.contains(&"SECRET_KEY".into()));
+        assert!(
+            n.contains(&"DB_URL".into())
+                && n.contains(&"DATABASE_URL".into())
+                && n.contains(&"SECRET_KEY".into())
+        );
     }
     #[test]
     fn mcp_literal_credential_flagged() {
@@ -641,17 +866,41 @@ resource "github_actions_secret" "g" {
 "#;
         let a = analyze(FileKind::Terraform, "main.tf", c);
         let n = names(&a);
-        assert_eq!(n, vec!["db_password", "/proxima/prod/api/key", "proxima/prod/db", "DEPLOY_KEY"]);
+        assert_eq!(
+            n,
+            vec![
+                "db_password",
+                "/proxima/prod/api/key",
+                "proxima/prod/db",
+                "DEPLOY_KEY"
+            ]
+        );
     }
     #[test]
     fn source_refs_multi_language() {
-        let js = analyze(FileKind::Source, "a.ts", "const k = process.env.GEMINI_API_KEY; const d = process.env['DATABASE_URL'];");
+        let js = analyze(
+            FileKind::Source,
+            "a.ts",
+            "const k = process.env.GEMINI_API_KEY; const d = process.env['DATABASE_URL'];",
+        );
         assert_eq!(names(&js), vec!["GEMINI_API_KEY", "DATABASE_URL"]);
-        let py = analyze(FileKind::Source, "a.py", "x = os.getenv('A')\ny = os.environ['B']\n");
+        let py = analyze(
+            FileKind::Source,
+            "a.py",
+            "x = os.getenv('A')\ny = os.environ['B']\n",
+        );
         assert_eq!(names(&py), vec!["A", "B"]);
-        let rs = analyze(FileKind::Source, "a.rs", "let x = std::env::var(\"RUST_KEY\");");
+        let rs = analyze(
+            FileKind::Source,
+            "a.rs",
+            "let x = std::env::var(\"RUST_KEY\");",
+        );
         assert_eq!(names(&rs), vec!["RUST_KEY"]);
-        let sh = analyze(FileKind::Source, "a.sh", "echo $HOME ${API_TOKEN}\n# $IGNORED_X\n");
+        let sh = analyze(
+            FileKind::Source,
+            "a.sh",
+            "echo $HOME ${API_TOKEN}\n# $IGNORED_X\n",
+        );
         assert_eq!(names(&sh), vec!["API_TOKEN"]);
     }
     #[test]
@@ -663,15 +912,24 @@ resource "github_actions_secret" "g" {
     }
     #[test]
     fn workflow_and_wrangler() {
-        let w = analyze(FileKind::Workflow, "ci.yml", "env:\n  T: ${{ secrets.NPM_TOKEN }}\n  V: ${{ vars.REGION }}\n");
+        let w = analyze(
+            FileKind::Workflow,
+            "ci.yml",
+            "env:\n  T: ${{ secrets.NPM_TOKEN }}\n  V: ${{ vars.REGION }}\n",
+        );
         assert_eq!(names(&w), vec!["NPM_TOKEN", "REGION"]);
-        let wr = analyze(FileKind::Wrangler, "wrangler.toml", "name='w'\n[vars]\nAPI_BASE='https://x'\n[[kv_namespaces]]\nbinding='CACHE'\nid='1'\n[env.production.vars]\nAPI_BASE='https://y'\n");
+        let wr = analyze(
+            FileKind::Wrangler,
+            "wrangler.toml",
+            "name='w'\n[vars]\nAPI_BASE='https://x'\n[[kv_namespaces]]\nbinding='CACHE'\nid='1'\n[env.production.vars]\nAPI_BASE='https://y'\n",
+        );
         assert_eq!(names(&wr), vec!["API_BASE", "CACHE", "API_BASE"]);
         assert_eq!(wr.items[2].environment.as_deref(), Some("production"));
     }
     #[test]
     fn sops_yaml_detected() {
-        let c = "api_key: ENC[AES256_GCM,data:xx,type:str]\nsops:\n  mac: ENC[x]\n  version: 3.9.0\n";
+        let c =
+            "api_key: ENC[AES256_GCM,data:xx,type:str]\nsops:\n  mac: ENC[x]\n  version: 3.9.0\n";
         let a = analyze(FileKind::Config, "secrets.enc.yaml", c);
         assert!(a.encrypted);
         assert_eq!(names(&a), vec!["api_key"]);

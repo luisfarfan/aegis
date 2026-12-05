@@ -7,18 +7,18 @@
 mod cli;
 mod human;
 
+use aegis_core::Result;
 use aegis_core::audit::{self, Actor};
 use aegis_core::error::{Code, Error};
 use aegis_core::paths::AegisHome;
-use aegis_core::registry::model::{Access, PrincipalKind};
 use aegis_core::registry::Registry;
+use aegis_core::registry::model::{Access, PrincipalKind};
 use aegis_core::secret::SecretValue;
 use aegis_core::vault::{KeyBackend, Vault};
-use aegis_core::Result;
 use clap::{CommandFactory, Parser};
 use cli::*;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
@@ -31,7 +31,8 @@ pub struct Ctx {
 impl Ctx {
     fn reg(&self) -> Result<Registry> {
         if !self.home.is_initialized() {
-            return Err(Error::new(Code::NotInitialized, "AEGIS is not initialized").with_hint("run `aegis init`"));
+            return Err(Error::new(Code::NotInitialized, "AEGIS is not initialized")
+                .with_hint("run `aegis init`"));
         }
         Registry::open(&self.home)
     }
@@ -52,7 +53,10 @@ impl Ctx {
 fn main() {
     let args = Cli::parse();
     if std::env::var_os("AEGIS_LOG").is_some() {
-        let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_env("AEGIS_LOG")).with_writer(std::io::stderr).try_init();
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_env("AEGIS_LOG"))
+            .with_writer(std::io::stderr)
+            .try_init();
     }
     let json = args.json;
     let code = match AegisHome::resolve(args.home.as_deref()) {
@@ -76,7 +80,10 @@ fn report(json: bool, e: &Error) -> i32 {
     }
     let e = &e;
     if json {
-        eprintln!("{}", json!({"error": {"code": format!("{:?}", e.code), "exit_code": e.code.exit_code(), "message": e.message, "hint": e.hint}}));
+        eprintln!(
+            "{}",
+            json!({"error": {"code": format!("{:?}", e.code), "exit_code": e.code.exit_code(), "message": e.message, "hint": e.hint}})
+        );
     } else {
         eprintln!("error: {}", e.message);
         if let Some(h) = &e.hint {
@@ -92,7 +99,10 @@ fn report(json: bool, e: &Error) -> i32 {
 fn human_guard(what: &str) -> Result<()> {
     let markers = aegis_core::runtime::agent_markers_present();
     if !markers.is_empty() {
-        return Err(Error::denied(format!("`{what}` must be run by a human: agent environment detected ({})", markers.join(", "))));
+        return Err(Error::denied(format!(
+            "`{what}` must be run by a human: agent environment detected ({})",
+            markers.join(", ")
+        )));
     }
     Ok(())
 }
@@ -102,18 +112,26 @@ fn confirm(prompt: &str, yes: bool) -> Result<()> {
         return Ok(());
     }
     if !std::io::stdin().is_terminal() {
-        return Err(Error::invalid(format!("{prompt}: confirmation required; re-run with --yes")));
+        return Err(Error::invalid(format!(
+            "{prompt}: confirmation required; re-run with --yes"
+        )));
     }
     eprint!("{prompt} [y/N] ");
     std::io::stderr().flush().ok();
     let mut s = String::new();
     std::io::stdin().read_line(&mut s)?;
-    if matches!(s.trim(), "y" | "Y" | "yes") { Ok(()) } else { Err(Error::invalid("aborted")) }
+    if matches!(s.trim(), "y" | "Y" | "yes") {
+        Ok(())
+    } else {
+        Err(Error::invalid("aborted"))
+    }
 }
 
 fn read_secret_input(prompt: &str) -> Result<SecretValue> {
     if std::io::stdin().is_terminal() {
-        let v = rpassword::prompt_password(prompt).map_err(|e| Error::new(Code::Io, format!("cannot read from terminal: {}", e.kind())))?;
+        let v = rpassword::prompt_password(prompt).map_err(|e| {
+            Error::new(Code::Io, format!("cannot read from terminal: {}", e.kind()))
+        })?;
         let v = Zeroizing::new(v);
         if v.is_empty() {
             return Err(Error::invalid("empty value"));
@@ -137,17 +155,33 @@ fn read_secret_input(prompt: &str) -> Result<SecretValue> {
     Ok(SecretValue::new(buf.to_vec()))
 }
 
-fn read_passphrase(file: Option<&Path>, prompt: &str, confirm_twice: bool) -> Result<Zeroizing<String>> {
+fn read_passphrase(
+    file: Option<&Path>,
+    prompt: &str,
+    confirm_twice: bool,
+) -> Result<Zeroizing<String>> {
     if let Some(f) = file {
-        let s = Zeroizing::new(std::fs::read_to_string(f).map_err(|e| aegis_core::error::io_ctx(e, "cannot read", f))?);
+        let s = Zeroizing::new(
+            std::fs::read_to_string(f)
+                .map_err(|e| aegis_core::error::io_ctx(e, "cannot read", f))?,
+        );
         return Ok(Zeroizing::new(s.trim_end_matches(['\n', '\r']).to_string()));
     }
     if !std::io::stdin().is_terminal() {
-        return Err(Error::invalid("a passphrase is required: use --passphrase-file or run in a terminal"));
+        return Err(Error::invalid(
+            "a passphrase is required: use --passphrase-file or run in a terminal",
+        ));
     }
-    let a = Zeroizing::new(rpassword::prompt_password(prompt).map_err(|e| Error::new(Code::Io, format!("cannot read passphrase: {}", e.kind())))?);
+    let a = Zeroizing::new(
+        rpassword::prompt_password(prompt)
+            .map_err(|e| Error::new(Code::Io, format!("cannot read passphrase: {}", e.kind())))?,
+    );
     if confirm_twice {
-        let b = Zeroizing::new(rpassword::prompt_password("Repeat passphrase: ").map_err(|e| Error::new(Code::Io, format!("cannot read passphrase: {}", e.kind())))?);
+        let b = Zeroizing::new(
+            rpassword::prompt_password("Repeat passphrase: ").map_err(|e| {
+                Error::new(Code::Io, format!("cannot read passphrase: {}", e.kind()))
+            })?,
+        );
         if *a != *b {
             return Err(Error::invalid("passphrases do not match"));
         }
@@ -158,7 +192,11 @@ fn read_passphrase(file: Option<&Path>, prompt: &str, confirm_twice: bool) -> Re
 fn kv_pairs(items: &[String], what: &str) -> Result<std::collections::BTreeMap<String, String>> {
     items
         .iter()
-        .map(|s| s.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())).ok_or_else(|| Error::invalid(format!("{what} must be KEY=VALUE: {s}"))))
+        .map(|s| {
+            s.split_once('=')
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .ok_or_else(|| Error::invalid(format!("{what} must be KEY=VALUE: {s}")))
+        })
         .collect()
 }
 
@@ -167,22 +205,38 @@ fn manifest_path(explicit: Option<&Path>) -> Result<PathBuf> {
         return Ok(p.to_path_buf());
     }
     let cwd = std::env::current_dir()?;
-    aegis_core::manifest::find_manifest(&cwd).ok_or_else(|| Error::not_found("no aegis.yaml found in this directory or its parents").with_hint("create one with `aegis bind` or see docs/manifest-spec.md"))
+    aegis_core::manifest::find_manifest(&cwd).ok_or_else(|| {
+        Error::not_found("no aegis.yaml found in this directory or its parents")
+            .with_hint("create one with `aegis bind` or see docs/manifest-spec.md")
+    })
 }
 
 fn session_from_env(reg: &Registry) -> Result<aegis_core::session::Session> {
-    let t = Zeroizing::new(std::env::var(aegis_core::session::TOKEN_ENV).map_err(|_| Error::denied("AEGIS_SESSION_TOKEN is not set"))?);
+    let t = Zeroizing::new(
+        std::env::var(aegis_core::session::TOKEN_ENV)
+            .map_err(|_| Error::denied("AEGIS_SESSION_TOKEN is not set"))?,
+    );
     aegis_core::session::authenticate(reg, &t)
 }
 
 fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
     match cmd {
-        Command::Init { backend, force_file } => cmd_init(ctx, backend, force_file),
+        Command::Init {
+            backend,
+            force_file,
+        } => cmd_init(ctx, backend, force_file),
         Command::Roots(c) => cmd_roots(ctx, c),
         Command::Scan { gitleaks, root } => {
             let mut reg = ctx.reg()?;
             let out = aegis_core::ops::scan(&ctx.home, &mut reg, gitleaks, root)?;
-            let _ = audit::record(&reg, &Actor::human(), "inventory.scan", None, "ok", json!({"files": out.report.files_seen, "new": out.report.new, "updated": out.report.updated}));
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "inventory.scan",
+                None,
+                "ok",
+                json!({"files": out.report.files_seen, "new": out.report.new, "updated": out.report.updated}),
+            );
             ctx.emit(&out, human::scan)?;
             Ok(0)
         }
@@ -192,9 +246,26 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             ctx.emit(&o, human::pretty)?;
             Ok(0)
         }
-        Command::Search { query, kind, project, env, provider, classification, limit } => {
+        Command::Search {
+            query,
+            kind,
+            project,
+            env,
+            provider,
+            classification,
+            limit,
+        } => {
             let reg = ctx.reg()?;
-            let q = aegis_core::registry::search::SearchQuery { text: query.join(" "), kind, project, environment: env, provider, classification, limit: Some(limit), ..Default::default() };
+            let q = aegis_core::registry::search::SearchQuery {
+                text: query.join(" "),
+                kind,
+                project,
+                environment: env,
+                provider,
+                classification,
+                limit: Some(limit),
+                ..Default::default()
+            };
             let hits = reg.search(&q)?;
             ctx.emit(&hits, human::search)?;
             Ok(0)
@@ -217,7 +288,11 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
         Command::Describe { target, project } => {
             let reg = ctx.reg()?;
             if target.starts_with("aegis://") || target.contains("://") {
-                let r = if target.starts_with("aegis://") { aegis_core::manifest::normalize_ref(&target)? } else { target };
+                let r = if target.starts_with("aegis://") {
+                    aegis_core::manifest::normalize_ref(&target)?
+                } else {
+                    target
+                };
                 let d = aegis_core::secrets::describe(&reg, &r)?;
                 ctx.emit(&d, human::pretty)?;
             } else {
@@ -241,22 +316,53 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
         }
         Command::Secret(c) => cmd_secret(ctx, c),
         Command::Import(c) => cmd_import(ctx, c),
-        Command::Bind { key, reference, access, env, service, dir } => {
+        Command::Bind {
+            key,
+            reference,
+            access,
+            env,
+            service,
+            dir,
+        } => {
             let reg = ctx.reg()?;
             let dir = dir.unwrap_or(std::env::current_dir()?);
             let r = aegis_core::manifest::normalize_ref(&reference)?;
             if !aegis_core::secrets::exists(&reg, &r)? {
-                return Err(Error::not_found(format!("unknown secret reference {r}")).with_hint("import it first (`aegis import dotenv` or `aegis secret put`)"));
+                return Err(Error::not_found(format!("unknown secret reference {r}"))
+                    .with_hint("import it first (`aegis import dotenv` or `aegis secret put`)"));
             }
-            let access = Access::parse(&access).ok_or_else(|| Error::invalid("access must be runtime, value or brokered"))?;
+            let access = Access::parse(&access)
+                .ok_or_else(|| Error::invalid("access must be runtime, value or brokered"))?;
             let pid = aegis_core::ops::project_for_path(&reg, &dir)?;
             let name = match pid {
-                Some(id) => aegis_core::ops::projects(&reg)?.into_iter().find(|p| p.id == id).map(|p| p.name).unwrap_or_default(),
-                None => dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into()),
+                Some(id) => aegis_core::ops::projects(&reg)?
+                    .into_iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.name)
+                    .unwrap_or_default(),
+                None => dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "project".into()),
             };
-            let out = aegis_core::ops::bind(&dir, &name, &key, &r, access, env.as_deref(), service.as_deref())?;
+            let out = aegis_core::ops::bind(
+                &dir,
+                &name,
+                &key,
+                &r,
+                access,
+                env.as_deref(),
+                service.as_deref(),
+            )?;
             let _ = aegis_core::ops::sync_manifests(&reg);
-            let _ = audit::record(&reg, &Actor::human(), "manifest.bind", Some(&r), "ok", json!({"key": key}));
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "manifest.bind",
+                Some(&r),
+                "ok",
+                json!({"key": key}),
+            );
             ctx.emit(&out, human::pretty)?;
             Ok(0)
         }
@@ -288,7 +394,13 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             }
             Ok(0)
         }
-        Command::Run { env, profile, manifest, dry_run, argv } => cmd_run(ctx, env, profile, manifest, dry_run, argv),
+        Command::Run {
+            env,
+            profile,
+            manifest,
+            dry_run,
+            argv,
+        } => cmd_run(ctx, env, profile, manifest, dry_run, argv),
         Command::Providers(c) => cmd_providers(ctx, c),
         Command::Doctor => {
             let checks = aegis_core::ops::doctor(&ctx.home);
@@ -302,28 +414,65 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             let reg = ctx.reg()?;
             let v = ctx.vault()?;
             let m = aegis_core::backup::create(&ctx.home, &reg, &v, &out, &recipient)?;
-            let _ = audit::record(&reg, &Actor::human(), "backup.create", Some(&out.display().to_string()), "ok", json!({"secrets": m.secrets}));
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "backup.create",
+                Some(&out.display().to_string()),
+                "ok",
+                json!({"secrets": m.secrets}),
+            );
             ctx.emit(&m, |m| {
-                println!("backup written to {} ({} secrets, {} vault files)", out.display(), m.secrets, m.vault_files);
+                println!(
+                    "backup written to {} ({} secrets, {} vault files)",
+                    out.display(),
+                    m.secrets,
+                    m.vault_files
+                );
                 println!("the identity is NOT included: keep `aegis key export` output separately");
             })?;
             Ok(0)
         }
-        Command::Restore { from, identity_export, identity_file, passphrase_file, backend } => {
+        Command::Restore {
+            from,
+            identity_export,
+            identity_file,
+            passphrase_file,
+            backend,
+        } => {
             human_guard("aegis restore")?;
             let identity = match (identity_export, identity_file) {
                 (Some(exp), None) => {
-                    let pass = read_passphrase(passphrase_file.as_deref(), "Export passphrase: ", false)?;
-                    let data = std::fs::read(&exp).map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &exp))?;
+                    let pass =
+                        read_passphrase(passphrase_file.as_deref(), "Export passphrase: ", false)?;
+                    let data = std::fs::read(&exp)
+                        .map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &exp))?;
                     let plain = aegis_core::vault::decrypt_with_passphrase(&pass, &data)?;
-                    Zeroizing::new(String::from_utf8(plain.to_vec()).map_err(|_| Error::new(Code::Crypto, "export is not a valid identity"))?)
+                    Zeroizing::new(
+                        String::from_utf8(plain.to_vec()).map_err(|_| {
+                            Error::new(Code::Crypto, "export is not a valid identity")
+                        })?,
+                    )
                 }
-                (None, Some(f)) => Zeroizing::new(std::fs::read_to_string(&f).map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &f))?),
-                _ => return Err(Error::invalid("give exactly one of --identity-export or --identity-file")),
+                (None, Some(f)) => Zeroizing::new(
+                    std::fs::read_to_string(&f)
+                        .map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &f))?,
+                ),
+                _ => {
+                    return Err(Error::invalid(
+                        "give exactly one of --identity-export or --identity-file",
+                    ));
+                }
             };
-            let backend = KeyBackend::parse(&backend).ok_or_else(|| Error::invalid("backend must be file or keychain"))?;
+            let backend = KeyBackend::parse(&backend)
+                .ok_or_else(|| Error::invalid("backend must be file or keychain"))?;
             let r = aegis_core::backup::restore(&ctx.home, &from, identity.trim(), backend)?;
-            ctx.emit(&r, |r| println!("restored {} files into {}; {} secrets verified", r.restored_files, r.home, r.verified_secrets))?;
+            ctx.emit(&r, |r| {
+                println!(
+                    "restored {} files into {}; {} secrets verified",
+                    r.restored_files, r.home, r.verified_secrets
+                )
+            })?;
             Ok(0)
         }
         Command::Session(c) => cmd_session(ctx, c),
@@ -333,11 +482,20 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
         Command::Gateway(c) => cmd_gateway(ctx, c),
         Command::Mcp { token_file } => {
             let token = match token_file {
-                Some(f) => Some(Zeroizing::new(std::fs::read_to_string(&f).map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &f))?.trim().to_string())),
-                None => std::env::var(aegis_core::session::TOKEN_ENV).ok().map(Zeroizing::new),
+                Some(f) => Some(Zeroizing::new(
+                    std::fs::read_to_string(&f)
+                        .map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &f))?
+                        .trim()
+                        .to_string(),
+                )),
+                None => std::env::var(aegis_core::session::TOKEN_ENV)
+                    .ok()
+                    .map(Zeroizing::new),
             };
             if token.is_none() {
-                eprintln!("aegis mcp: no session token (AEGIS_SESSION_TOKEN); every tool call will be denied");
+                eprintln!(
+                    "aegis mcp: no session token (AEGIS_SESSION_TOKEN); every tool call will be denied"
+                );
             }
             let mut server = aegis_mcp::Server::new(ctx.home.clone(), token);
             server.run_stdio()?;
@@ -358,16 +516,27 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
 
 fn cmd_init(ctx: &Ctx, backend: Option<String>, force_file: bool) -> Result<i32> {
     if ctx.home.is_initialized() {
-        return Err(Error::conflict(format!("AEGIS is already initialized at {}", ctx.home.root().display())));
+        return Err(Error::conflict(format!(
+            "AEGIS is already initialized at {}",
+            ctx.home.root().display()
+        )));
     }
     let backend = match backend.as_deref() {
-        Some(b) => KeyBackend::parse(b).ok_or_else(|| Error::invalid("backend must be file or keychain"))?,
+        Some(b) => KeyBackend::parse(b)
+            .ok_or_else(|| Error::invalid("backend must be file or keychain"))?,
         None if !force_file && aegis_core::vault::keychain_available() => KeyBackend::Keychain,
         None => KeyBackend::File,
     };
     Vault::init(&ctx.home, backend)?;
     let reg = Registry::open(&ctx.home)?;
-    let _ = audit::record(&reg, &Actor::human(), "init", None, "ok", json!({"backend": backend.as_str()}));
+    let _ = audit::record(
+        &reg,
+        &Actor::human(),
+        "init",
+        None,
+        "ok",
+        json!({"backend": backend.as_str()}),
+    );
     let out = json!({"home": ctx.home.root(), "backend": backend.as_str(), "isolation": format!("{:?}", Vault::unlock(&ctx.home)?.isolation()).to_lowercase()});
     ctx.emit(&out, |_| {
         println!("initialized AEGIS at {}", ctx.home.root().display());
@@ -383,16 +552,31 @@ fn cmd_init(ctx: &Ctx, backend: Option<String>, force_file: bool) -> Result<i32>
 fn cmd_roots(ctx: &Ctx, c: RootsCmd) -> Result<i32> {
     let reg = ctx.reg()?;
     match c {
-        RootsCmd::Add { path, exclude, force } => {
+        RootsCmd::Add {
+            path,
+            exclude,
+            force,
+        } => {
             let r = aegis_core::discovery::add_root(&reg, &path, &exclude, force)?;
-            let _ = audit::record(&reg, &Actor::human(), "roots.add", Some(&r.path), "ok", json!({"excludes": r.excludes}));
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "roots.add",
+                Some(&r.path),
+                "ok",
+                json!({"excludes": r.excludes}),
+            );
             ctx.emit(&r, |r| println!("added root {}", r.path))?;
         }
         RootsCmd::List => {
             let r = aegis_core::discovery::list_roots(&reg)?;
             ctx.emit(&r, |rs| {
                 for r in rs {
-                    println!("{}\tlast scan: {}", r.path, r.last_scan.as_deref().unwrap_or("never"));
+                    println!(
+                        "{}\tlast scan: {}",
+                        r.path,
+                        r.last_scan.as_deref().unwrap_or("never")
+                    );
                 }
             })?;
         }
@@ -401,8 +585,20 @@ fn cmd_roots(ctx: &Ctx, c: RootsCmd) -> Result<i32> {
             if !removed {
                 return Err(Error::not_found("root not registered"));
             }
-            let _ = audit::record(&reg, &Actor::human(), "roots.remove", Some(&path.display().to_string()), "ok", json!({}));
-            ctx.emit(&json!({"removed": path}), |_| println!("removed root {} (indexed data is purged on next scan)", path.display()))?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "roots.remove",
+                Some(&path.display().to_string()),
+                "ok",
+                json!({}),
+            );
+            ctx.emit(&json!({"removed": path}), |_| {
+                println!(
+                    "removed root {} (indexed data is purged on next scan)",
+                    path.display()
+                )
+            })?;
         }
     }
     Ok(0)
@@ -418,7 +614,9 @@ fn cmd_graph(ctx: &Ctx, c: GraphCmd) -> Result<i32> {
         }
         GraphCmd::Export { focus, limit } => {
             let g = aegis_core::graph::export(&reg, focus.as_deref(), limit)?;
-            ctx.emit(&g, |g| println!("{}", serde_json::to_string_pretty(g).unwrap_or_default()))?;
+            ctx.emit(&g, |g| {
+                println!("{}", serde_json::to_string_pretty(g).unwrap_or_default())
+            })?;
         }
         GraphCmd::Duplicates => {
             let d = aegis_core::graph::duplicates(&reg)?;
@@ -439,35 +637,92 @@ fn cmd_graph(ctx: &Ctx, c: GraphCmd) -> Result<i32> {
 fn cmd_secret(ctx: &Ctx, c: SecretCmd) -> Result<i32> {
     let reg = ctx.reg()?;
     match c {
-        SecretCmd::Put { reference, description } => {
+        SecretCmd::Put {
+            reference,
+            description,
+        } => {
             human_guard("aegis secret put")?;
             let r = aegis_core::manifest::normalize_ref(&reference)?;
             let v = ctx.vault()?;
             let value = read_secret_input(&format!("Value for {r}: "))?;
-            let (view, version) = aegis_core::secrets::put_value(&reg, &v, &r, &value, "manual", None)?;
+            let (view, version) =
+                aegis_core::secrets::put_value(&reg, &v, &r, &value, "manual", None)?;
             drop(value);
             if let Some(d) = description {
                 aegis_core::secrets::update_metadata(&reg, &r, Some(&d), None, None, None)?;
             }
             reg.rebuild_search_index()?;
-            let _ = audit::record(&reg, &Actor::human(), "secret.write", Some(&r), "ok", json!({"version": version}));
-            ctx.emit(&json!({"ref": view.reference, "version": version}), |_| println!("stored {} (version {version})", view.reference))?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "secret.write",
+                Some(&r),
+                "ok",
+                json!({"version": version}),
+            );
+            ctx.emit(&json!({"ref": view.reference, "version": version}), |_| {
+                println!("stored {} (version {version})", view.reference)
+            })?;
         }
-        SecretCmd::List { namespace, env, provider, limit } => {
-            let l = aegis_core::secrets::list(&reg, &aegis_core::secrets::SecretFilter { namespace, environment: env, provider, limit: Some(limit) })?;
+        SecretCmd::List {
+            namespace,
+            env,
+            provider,
+            limit,
+        } => {
+            let l = aegis_core::secrets::list(
+                &reg,
+                &aegis_core::secrets::SecretFilter {
+                    namespace,
+                    environment: env,
+                    provider,
+                    limit: Some(limit),
+                },
+            )?;
             ctx.emit(&l, human::secrets)?;
         }
-        SecretCmd::Meta { reference, description, tag, alias, classification } => {
+        SecretCmd::Meta {
+            reference,
+            description,
+            tag,
+            alias,
+            classification,
+        } => {
             let r = aegis_core::manifest::normalize_ref(&reference)?;
             let cls = match classification {
-                Some(c) => Some(aegis_core::registry::model::Classification::parse(&c).ok_or_else(|| Error::invalid("unknown classification"))?),
+                Some(c) => Some(
+                    aegis_core::registry::model::Classification::parse(&c)
+                        .ok_or_else(|| Error::invalid("unknown classification"))?,
+                ),
                 None => None,
             };
-            let tags = if tag.is_empty() { None } else { Some(tag.as_slice()) };
-            let aliases = if alias.is_empty() { None } else { Some(alias.as_slice()) };
-            let s = aegis_core::secrets::update_metadata(&reg, &r, description.as_deref(), tags, aliases, cls)?;
+            let tags = if tag.is_empty() {
+                None
+            } else {
+                Some(tag.as_slice())
+            };
+            let aliases = if alias.is_empty() {
+                None
+            } else {
+                Some(alias.as_slice())
+            };
+            let s = aegis_core::secrets::update_metadata(
+                &reg,
+                &r,
+                description.as_deref(),
+                tags,
+                aliases,
+                cls,
+            )?;
             reg.rebuild_search_index()?;
-            let _ = audit::record(&reg, &Actor::human(), "secret.metadata", Some(&r), "ok", json!({}));
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "secret.metadata",
+                Some(&r),
+                "ok",
+                json!({}),
+            );
             ctx.emit(&s, human::pretty)?;
         }
     }
@@ -476,7 +731,15 @@ fn cmd_secret(ctx: &Ctx, c: SecretCmd) -> Result<i32> {
 
 fn cmd_import(ctx: &Ctx, c: ImportCmd) -> Result<i32> {
     match c {
-        ImportCmd::Dotenv { file, map, namespace, env, keys, dry_run, yes } => {
+        ImportCmd::Dotenv {
+            file,
+            map,
+            namespace,
+            env,
+            keys,
+            dry_run,
+            yes,
+        } => {
             if !dry_run {
                 human_guard("aegis import")?;
             }
@@ -485,7 +748,10 @@ fn cmd_import(ctx: &Ctx, c: ImportCmd) -> Result<i32> {
             let mut mapping: Vec<(String, String)> = kv_pairs(&map, "--map")?.into_iter().collect();
             if let Some(ns) = namespace {
                 let env = env.ok_or_else(|| Error::invalid("--namespace requires --env"))?;
-                let content = Zeroizing::new(std::fs::read_to_string(&file).map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &file))?);
+                let content = Zeroizing::new(
+                    std::fs::read_to_string(&file)
+                        .map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &file))?,
+                );
                 let parsed = aegis_core::discovery::dotenv::parse(&content);
                 for item in parsed.entries.iter() {
                     if !keys.is_empty() && !keys.contains(&item.key) {
@@ -499,15 +765,31 @@ fn cmd_import(ctx: &Ctx, c: ImportCmd) -> Result<i32> {
                 }
             }
             if mapping.is_empty() {
-                return Err(Error::invalid("nothing to import: give --map KEY=aegis://ns/env/path or --namespace/--env"));
+                return Err(Error::invalid(
+                    "nothing to import: give --map KEY=aegis://ns/env/path or --namespace/--env",
+                ));
             }
             if !dry_run {
-                confirm(&format!("import {} keys from {} into the vault (the file is not modified)", mapping.len(), file.display()), yes)?;
+                confirm(
+                    &format!(
+                        "import {} keys from {} into the vault (the file is not modified)",
+                        mapping.len(),
+                        file.display()
+                    ),
+                    yes,
+                )?;
             }
             let items = aegis_core::secrets::import_dotenv(&reg, &v, &file, &mapping, dry_run)?;
             if !dry_run {
                 reg.rebuild_search_index()?;
-                let _ = audit::record(&reg, &Actor::human(), "secret.import", Some(&file.display().to_string()), "ok", json!({"count": items.len()}));
+                let _ = audit::record(
+                    &reg,
+                    &Actor::human(),
+                    "secret.import",
+                    Some(&file.display().to_string()),
+                    "ok",
+                    json!({"count": items.len()}),
+                );
             }
             ctx.emit(&json!({"dry_run": dry_run, "items": items}), |_| {
                 for i in &items {
@@ -522,7 +804,12 @@ fn cmd_import(ctx: &Ctx, c: ImportCmd) -> Result<i32> {
     }
 }
 
-fn fetch_value(reg: &Registry, vault: &mut Option<Vault>, home: &AegisHome, r: &str) -> Result<SecretValue> {
+fn fetch_value(
+    reg: &Registry,
+    vault: &mut Option<Vault>,
+    home: &AegisHome,
+    r: &str,
+) -> Result<SecretValue> {
     match aegis_core::secrets::remote_target(reg, r)? {
         None => {
             if vault.is_none() {
@@ -537,21 +824,49 @@ fn fetch_value(reg: &Registry, vault: &mut Option<Vault>, home: &AegisHome, r: &
     }
 }
 
-fn cmd_run(ctx: &Ctx, env: Option<String>, profile: Option<String>, manifest: Option<PathBuf>, dry_run: bool, argv: Vec<String>) -> Result<i32> {
+fn cmd_run(
+    ctx: &Ctx,
+    env: Option<String>,
+    profile: Option<String>,
+    manifest: Option<PathBuf>,
+    dry_run: bool,
+    argv: Vec<String>,
+) -> Result<i32> {
     let reg = ctx.reg()?;
     let path = manifest_path(manifest.as_deref())?;
     let mut resolved = aegis_core::manifest::resolve(&path, env.as_deref())?;
     let prof = match &profile {
-        Some(p) => Some(aegis_core::manifest::load(&path)?.profiles.get(p).cloned().ok_or_else(|| Error::not_found(format!("profile '{p}' is not defined in {}", path.display())))?),
+        Some(p) => Some(
+            aegis_core::manifest::load(&path)?
+                .profiles
+                .get(p)
+                .cloned()
+                .ok_or_else(|| {
+                    Error::not_found(format!(
+                        "profile '{p}' is not defined in {}",
+                        path.display()
+                    ))
+                })?,
+        ),
         None => None,
     };
-    if let (None, Some(pe)) = (env.as_ref(), prof.as_ref().and_then(|p| p.environment.clone())) {
+    if let (None, Some(pe)) = (
+        env.as_ref(),
+        prof.as_ref().and_then(|p| p.environment.clone()),
+    ) {
         resolved = aegis_core::manifest::resolve(&path, Some(&pe))?;
     }
-    let argv = match (argv.is_empty(), prof.as_ref().and_then(|p| p.command.clone())) {
+    let argv = match (
+        argv.is_empty(),
+        prof.as_ref().and_then(|p| p.command.clone()),
+    ) {
         (true, Some(c)) => c,
         (true, None) if dry_run => vec![],
-        (true, None) => return Err(Error::invalid("no command given: aegis run [--env E] -- <command> [args…]")),
+        (true, None) => {
+            return Err(Error::invalid(
+                "no command given: aegis run [--env E] -- <command> [args…]",
+            ));
+        }
         (false, _) => argv,
     };
     aegis_core::runtime::check_agent_guard(prof.as_ref(), &argv)?;
@@ -564,21 +879,54 @@ fn cmd_run(ctx: &Ctx, env: Option<String>, profile: Option<String>, manifest: Op
         let d = aegis_core::session::authorize(
             &reg,
             &s,
-            aegis_core::policy::Request { operation: "runtime.inject".into(), project: Some(resolved.project.clone()), environment: Some(resolved.environment.clone()), ..Default::default() },
+            aegis_core::policy::Request {
+                operation: "runtime.inject".into(),
+                project: Some(resolved.project.clone()),
+                environment: Some(resolved.environment.clone()),
+                ..Default::default()
+            },
         )?;
         if !d.allowed {
-            let _ = audit::record(&reg, &Actor { kind: s.kind, name: s.principal.clone(), session_id: Some(s.id.clone()) }, "runtime.inject", Some(&resolved.project), "denied", json!({"reason": d.reason}));
+            let _ = audit::record(
+                &reg,
+                &Actor {
+                    kind: s.kind,
+                    name: s.principal.clone(),
+                    session_id: Some(s.id.clone()),
+                },
+                "runtime.inject",
+                Some(&resolved.project),
+                "denied",
+                json!({"reason": d.reason}),
+            );
             return Err(Error::denied(d.reason));
         }
-        Actor { kind: s.kind, name: s.principal.clone(), session_id: Some(s.id) }
+        Actor {
+            kind: s.kind,
+            name: s.principal.clone(),
+            session_id: Some(s.id),
+        }
     };
     if let Some(err) = resolved.errors().next() {
-        return Err(Error::invalid(format!("manifest has errors: {} ({})", err.message, err.code)).with_hint("run `aegis validate`"));
+        return Err(Error::invalid(format!(
+            "manifest has errors: {} ({})",
+            err.message, err.code
+        ))
+        .with_hint("run `aegis validate`"));
     }
     let mut vault = None;
-    let plan = aegis_core::runtime::plan(&resolved, prof.as_ref(), |r| fetch_value(&reg, &mut vault, &ctx.home, r))?;
+    let plan = aegis_core::runtime::plan(&resolved, prof.as_ref(), |r| {
+        fetch_value(&reg, &mut vault, &ctx.home, r)
+    })?;
     let details = json!({"environment": plan.environment, "injected": plan.injected, "skipped_brokered": plan.skipped_brokered, "command": argv.first(), "dry_run": dry_run});
-    let _ = audit::record(&reg, &actor, "runtime.inject", Some(&plan.project), "ok", details);
+    let _ = audit::record(
+        &reg,
+        &actor,
+        "runtime.inject",
+        Some(&plan.project),
+        "ok",
+        details,
+    );
     if dry_run {
         ctx.emit(&plan, |p| {
             println!("project {} / {}", p.project, p.environment);
@@ -587,7 +935,10 @@ fn cmd_run(ctx: &Ctx, env: Option<String>, profile: Option<String>, manifest: Op
                 println!("brokered (not injected): {}", p.skipped_brokered.join(", "));
             }
             if !p.skipped_optional_missing.is_empty() {
-                println!("optional, missing: {}", p.skipped_optional_missing.join(", "));
+                println!(
+                    "optional, missing: {}",
+                    p.skipped_optional_missing.join(", ")
+                );
             }
             println!("inherited: {}", p.inherited.join(", "));
         })?;
@@ -601,7 +952,12 @@ fn cmd_run(ctx: &Ctx, env: Option<String>, profile: Option<String>, manifest: Op
 fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
     let reg = ctx.reg()?;
     match c {
-        ProvidersCmd::Add { name, config, kind, path } => {
+        ProvidersCmd::Add {
+            name,
+            config,
+            kind,
+            path,
+        } => {
             let cfg: aegis_core::providers::ProviderConfig = match (config, kind) {
                 (Some(f), None) => {
                     let text = if f.as_os_str() == "-" {
@@ -609,23 +965,45 @@ fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
                         std::io::stdin().take(64 * 1024).read_to_string(&mut s)?;
                         s
                     } else {
-                        std::fs::read_to_string(&f).map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &f))?
+                        std::fs::read_to_string(&f)
+                            .map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &f))?
                     };
-                    serde_norway::from_str(&text).map_err(|e| Error::invalid(format!("invalid provider config: {e}")))?
+                    serde_norway::from_str(&text)
+                        .map_err(|e| Error::invalid(format!("invalid provider config: {e}")))?
                 }
                 (None, Some(k)) => {
                     let p = path.ok_or_else(|| Error::invalid("--path is required with --kind"))?;
-                    let p = std::fs::canonicalize(&p).map_err(|e| aegis_core::error::io_ctx(e, "cannot resolve", &p))?;
+                    let p = std::fs::canonicalize(&p)
+                        .map_err(|e| aegis_core::error::io_ctx(e, "cannot resolve", &p))?;
                     match k.as_str() {
-                        "dotenv" => aegis_core::providers::ProviderConfig::Dotenv { path: p.display().to_string() },
-                        "sops" => aegis_core::providers::ProviderConfig::Sops { path: p.display().to_string() },
-                        _ => return Err(Error::invalid("--kind shorthand supports dotenv and sops; use --config for remote providers")),
+                        "dotenv" => aegis_core::providers::ProviderConfig::Dotenv {
+                            path: p.display().to_string(),
+                        },
+                        "sops" => aegis_core::providers::ProviderConfig::Sops {
+                            path: p.display().to_string(),
+                        },
+                        _ => {
+                            return Err(Error::invalid(
+                                "--kind shorthand supports dotenv and sops; use --config for remote providers",
+                            ));
+                        }
                     }
                 }
-                _ => return Err(Error::invalid("give --config <file> or --kind dotenv|sops --path <file>")),
+                _ => {
+                    return Err(Error::invalid(
+                        "give --config <file> or --kind dotenv|sops --path <file>",
+                    ));
+                }
             };
             aegis_core::providers::add(&reg, &name, &cfg)?;
-            let _ = audit::record(&reg, &Actor::human(), "provider.add", Some(&name), "ok", json!({"kind": cfg.kind()}));
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "provider.add",
+                Some(&name),
+                "ok",
+                json!({"kind": cfg.kind()}),
+            );
             ctx.emit(&json!({"added": name, "kind": cfg.kind(), "capabilities": aegis_core::providers::capabilities(cfg.kind())}), |_| println!("added provider {name} ({})", cfg.kind()))?;
         }
         ProvidersCmd::List => {
@@ -635,7 +1013,11 @@ fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
         ProvidersCmd::Sync { name } => {
             let names: Vec<String> = match name {
                 Some(n) => vec![n],
-                None => aegis_core::providers::list(&reg)?.into_iter().filter(|p| p.kind != "aegis-vault").map(|p| p.name).collect(),
+                None => aegis_core::providers::list(&reg)?
+                    .into_iter()
+                    .filter(|p| p.kind != "aegis-vault")
+                    .map(|p| p.name)
+                    .collect(),
             };
             let mut out = vec![];
             for n in names {
@@ -645,14 +1027,23 @@ fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
                 }
             }
             reg.rebuild_search_index()?;
-            let _ = audit::record(&reg, &Actor::human(), "provider.sync", None, "ok", json!({"providers": out.len()}));
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "provider.sync",
+                None,
+                "ok",
+                json!({"providers": out.len()}),
+            );
             ctx.emit(&out, human::pretty)?;
         }
         ProvidersCmd::Check { name } => {
             let cfg = aegis_core::providers::get(&reg, &name)?;
             let r = aegis_core::providers::block_on(aegis_core::providers::check(&cfg))?;
             match r {
-                Ok(n) => ctx.emit(&json!({"provider": name, "ok": true, "items": n}), |_| println!("{name}: ok ({n} items visible)"))?,
+                Ok(n) => ctx.emit(&json!({"provider": name, "ok": true, "items": n}), |_| {
+                    println!("{name}: ok ({n} items visible)")
+                })?,
                 Err(e) => {
                     let _ = aegis_core::providers::mark_error(&reg, &name, &e);
                     return Err(e);
@@ -662,17 +1053,41 @@ fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
         ProvidersCmd::Caps { kind } => {
             let kinds = match kind {
                 Some(k) => vec![k],
-                None => ["aegis-vault", "dotenv", "sops", "aws-ssm", "aws-secrets-manager", "github", "cloudflare", "openbao"].iter().map(|s| s.to_string()).collect(),
+                None => [
+                    "aegis-vault",
+                    "dotenv",
+                    "sops",
+                    "aws-ssm",
+                    "aws-secrets-manager",
+                    "github",
+                    "cloudflare",
+                    "openbao",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             };
-            let caps: Vec<_> = kinds.iter().map(|k| aegis_core::providers::capabilities(k)).collect();
+            let caps: Vec<_> = kinds
+                .iter()
+                .map(|k| aegis_core::providers::capabilities(k))
+                .collect();
             ctx.emit(&caps, human::pretty)?;
         }
         ProvidersCmd::Remove { name } => {
             if !aegis_core::providers::remove(&reg, &name)? {
                 return Err(Error::not_found("provider not found"));
             }
-            let _ = audit::record(&reg, &Actor::human(), "provider.remove", Some(&name), "ok", json!({}));
-            ctx.emit(&json!({"removed": name}), |_| println!("removed provider {name} (remote data untouched)"))?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "provider.remove",
+                Some(&name),
+                "ok",
+                json!({}),
+            );
+            ctx.emit(&json!({"removed": name}), |_| {
+                println!("removed provider {name} (remote data untouched)")
+            })?;
         }
     }
     Ok(0)
@@ -686,26 +1101,64 @@ fn cmd_key(ctx: &Ctx, c: KeyCmd) -> Result<i32> {
             confirm("re-encrypt every vault value to a new identity", yes)?;
             let mut v = ctx.vault()?;
             let n = v.rotate()?;
-            let _ = audit::record(&reg, &Actor::human(), "key.rotate", None, "ok", json!({"reencrypted": n}));
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "key.rotate",
+                None,
+                "ok",
+                json!({"reencrypted": n}),
+            );
             ctx.emit(&json!({"reencrypted": n}), |_| println!("rotated identity; {n} files re-encrypted. Export the new identity (`aegis key export`); old identities stay until `aegis key retire`"))?;
         }
         KeyCmd::Retire { yes } => {
-            confirm("delete retired identities (backups encrypted to them become unreadable)", yes)?;
+            confirm(
+                "delete retired identities (backups encrypted to them become unreadable)",
+                yes,
+            )?;
             let mut v = ctx.vault()?;
             let n = v.retire_old_identities()?;
-            let _ = audit::record(&reg, &Actor::human(), "key.retire", None, "ok", json!({"retired": n}));
-            ctx.emit(&json!({"retired": n}), |_| println!("retired {n} old identities"))?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "key.retire",
+                None,
+                "ok",
+                json!({"retired": n}),
+            );
+            ctx.emit(&json!({"retired": n}), |_| {
+                println!("retired {n} old identities")
+            })?;
         }
-        KeyCmd::Export { out, passphrase_file } => {
+        KeyCmd::Export {
+            out,
+            passphrase_file,
+        } => {
             if out.exists() {
                 return Err(Error::conflict(format!("{} already exists", out.display())));
             }
             let v = ctx.vault()?;
-            let pass = read_passphrase(passphrase_file.as_deref(), "Export passphrase (min 12 chars): ", true)?;
+            let pass = read_passphrase(
+                passphrase_file.as_deref(),
+                "Export passphrase (min 12 chars): ",
+                true,
+            )?;
             let data = v.export_identity(&pass)?;
             aegis_core::paths::write_atomic(&out, &data)?;
-            let _ = audit::record(&reg, &Actor::human(), "key.export", Some(&out.display().to_string()), "ok", json!({}));
-            ctx.emit(&json!({"written": out}), |_| println!("identity exported (passphrase-encrypted) to {}", out.display()))?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "key.export",
+                Some(&out.display().to_string()),
+                "ok",
+                json!({}),
+            );
+            ctx.emit(&json!({"written": out}), |_| {
+                println!(
+                    "identity exported (passphrase-encrypted) to {}",
+                    out.display()
+                )
+            })?;
         }
         KeyCmd::Recipient => {
             let v = ctx.vault()?;
@@ -723,7 +1176,16 @@ fn parse_ttl(s: &str) -> Result<i64> {
 fn cmd_session(ctx: &Ctx, c: SessionCmd) -> Result<i32> {
     let reg = ctx.reg()?;
     match c {
-        SessionCmd::Create { agent, ci, app, ttl, project, env, service, note } => {
+        SessionCmd::Create {
+            agent,
+            ci,
+            app,
+            ttl,
+            project,
+            env,
+            service,
+            note,
+        } => {
             human_guard("aegis session create")?;
             let (kind, name) = match (agent, ci, app) {
                 (Some(a), None, None) => (PrincipalKind::Agent, a),
@@ -731,14 +1193,46 @@ fn cmd_session(ctx: &Ctx, c: SessionCmd) -> Result<i32> {
                 (None, None, Some(a)) => (PrincipalKind::App, a),
                 _ => return Err(Error::invalid("give exactly one of --agent, --ci or --app")),
             };
-            let scope = aegis_core::session::Scope { projects: project, environments: env, services: service };
-            let issued = aegis_core::session::create(&reg, kind, &name, parse_ttl(&ttl)?, scope, &Actor::human().name, note.as_deref())?;
-            let _ = audit::record(&reg, &Actor::human(), "session.create", Some(&issued.session.id), "ok", json!({"principal": name, "kind": kind.as_str(), "expires_at": issued.session.expires_at}));
+            let scope = aegis_core::session::Scope {
+                projects: project,
+                environments: env,
+                services: service,
+            };
+            let issued = aegis_core::session::create(
+                &reg,
+                kind,
+                &name,
+                parse_ttl(&ttl)?,
+                scope,
+                &Actor::human().name,
+                note.as_deref(),
+            )?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "session.create",
+                Some(&issued.session.id),
+                "ok",
+                json!({"principal": name, "kind": kind.as_str(), "expires_at": issued.session.expires_at}),
+            );
             if ctx.json {
-                println!("{}", serde_json::to_string_pretty(&json!({"session": issued.session, "token": issued.token.as_str()}))?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &json!({"session": issued.session, "token": issued.token.as_str()})
+                    )?
+                );
             } else {
-                eprintln!("session {} for {} {} (expires {})", issued.session.id, kind.as_str(), name, issued.session.expires_at);
-                eprintln!("the token is shown once; give it to the agent's MCP config as AEGIS_SESSION_TOKEN:");
+                eprintln!(
+                    "session {} for {} {} (expires {})",
+                    issued.session.id,
+                    kind.as_str(),
+                    name,
+                    issued.session.expires_at
+                );
+                eprintln!(
+                    "the token is shown once; give it to the agent's MCP config as AEGIS_SESSION_TOKEN:"
+                );
                 println!("{}", issued.token.as_str());
             }
         }
@@ -748,8 +1242,20 @@ fn cmd_session(ctx: &Ctx, c: SessionCmd) -> Result<i32> {
         }
         SessionCmd::Revoke { id } => {
             let s = aegis_core::session::revoke(&reg, &id)?;
-            let _ = audit::record(&reg, &Actor::human(), "session.revoke", Some(&id), "ok", json!({}));
-            ctx.emit(&s, |s| println!("revoked session {} ({}). Upstream credentials are not rotated by this.", s.id, s.principal))?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "session.revoke",
+                Some(&id),
+                "ok",
+                json!({}),
+            );
+            ctx.emit(&s, |s| {
+                println!(
+                    "revoked session {} ({}). Upstream credentials are not rotated by this.",
+                    s.id, s.principal
+                )
+            })?;
         }
     }
     Ok(0)
@@ -759,21 +1265,48 @@ fn cmd_access(ctx: &Ctx, c: AccessCmd) -> Result<i32> {
     let reg = ctx.reg()?;
     match c {
         AccessCmd::List { status, session } => {
-            let l = aegis_core::session::list_requests(&reg, session.as_deref(), status.as_deref())?;
+            let l =
+                aegis_core::session::list_requests(&reg, session.as_deref(), status.as_deref())?;
             ctx.emit(&l, human::requests)?;
         }
         AccessCmd::Approve { id, yes } => {
             human_guard("aegis access approve")?;
             let r = aegis_core::session::get_request(&reg, &id)?;
-            confirm(&format!("approve {} on {} {} for {} ({})", r.operation, r.target_kind, r.target, r.principal, r.reason.as_deref().unwrap_or("no reason")), yes)?;
+            confirm(
+                &format!(
+                    "approve {} on {} {} for {} ({})",
+                    r.operation,
+                    r.target_kind,
+                    r.target,
+                    r.principal,
+                    r.reason.as_deref().unwrap_or("no reason")
+                ),
+                yes,
+            )?;
             let r = aegis_core::session::decide(&reg, &id, true, &Actor::human().name)?;
-            let _ = audit::record(&reg, &Actor::human(), "access.approve", Some(&id), "ok", json!({"target": r.target, "operation": r.operation}));
-            ctx.emit(&r, |r| println!("approved {} ({} {})", r.id, r.operation, r.target))?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "access.approve",
+                Some(&id),
+                "ok",
+                json!({"target": r.target, "operation": r.operation}),
+            );
+            ctx.emit(&r, |r| {
+                println!("approved {} ({} {})", r.id, r.operation, r.target)
+            })?;
         }
         AccessCmd::Deny { id, yes: _ } => {
             // denying only reduces access, so Studio may do it too (no human guard)
             let r = aegis_core::session::decide(&reg, &id, false, &Actor::human().name)?;
-            let _ = audit::record(&reg, &Actor::human(), "access.deny", Some(&id), "ok", json!({}));
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "access.deny",
+                Some(&id),
+                "ok",
+                json!({}),
+            );
             ctx.emit(&r, |r| println!("denied {}", r.id))?;
         }
     }
@@ -783,7 +1316,10 @@ fn cmd_access(ctx: &Ctx, c: AccessCmd) -> Result<i32> {
 fn read_file(p: &Path) -> Result<String> {
     let meta = std::fs::metadata(p).map_err(|e| aegis_core::error::io_ctx(e, "cannot read", p))?;
     if meta.len() > 1024 * 1024 {
-        return Err(Error::invalid(format!("{} is larger than 1 MiB", p.display())));
+        return Err(Error::invalid(format!(
+            "{} is larger than 1 MiB",
+            p.display()
+        )));
     }
     std::fs::read_to_string(p).map_err(|e| aegis_core::error::io_ctx(e, "cannot read", p))
 }
@@ -795,13 +1331,27 @@ fn cmd_policy(ctx: &Ctx, c: PolicyCmd) -> Result<i32> {
             human_guard("aegis policy apply")?;
             let content = read_file(&file)?;
             let a = aegis_core::policy::apply(&reg, &content, &Actor::human().name)?;
-            let _ = audit::record(&reg, &Actor::human(), "policy.apply", Some(&a.sha256), "ok", json!({"rules": a.rules}));
-            ctx.emit(&a, |a| println!("applied policy {} ({} rules)", &a.sha256[..12], a.rules))?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "policy.apply",
+                Some(&a.sha256),
+                "ok",
+                json!({"rules": a.rules}),
+            );
+            ctx.emit(&a, |a| {
+                println!("applied policy {} ({} rules)", &a.sha256[..12], a.rules)
+            })?;
         }
         PolicyCmd::Show => {
             let info = aegis_core::policy::active_info(&reg)?;
             let p = aegis_core::policy::active(&reg)?;
-            ctx.emit(&json!({"applied": info, "policy": p}), |v| println!("{}", serde_norway::to_string(&v["policy"]).unwrap_or_default()))?;
+            ctx.emit(&json!({"applied": info, "policy": p}), |v| {
+                println!(
+                    "{}",
+                    serde_norway::to_string(&v["policy"]).unwrap_or_default()
+                )
+            })?;
         }
         PolicyCmd::Test { suite, policy } => {
             let p = match policy {
@@ -812,7 +1362,12 @@ fn cmd_policy(ctx: &Ctx, c: PolicyCmd) -> Result<i32> {
             let failed = results.iter().filter(|r| !r.passed).count();
             ctx.emit(&results, |rs| {
                 for r in rs {
-                    println!("{} {} ({})", if r.passed { "PASS" } else { "FAIL" }, r.name, r.decision.reason);
+                    println!(
+                        "{} {} ({})",
+                        if r.passed { "PASS" } else { "FAIL" },
+                        r.name,
+                        r.decision.reason
+                    );
                 }
                 println!("{} passed, {failed} failed", rs.len() - failed);
             })?;
@@ -827,13 +1382,28 @@ fn cmd_service(ctx: &Ctx, c: ServiceCmd) -> Result<i32> {
     match c {
         ServiceCmd::Apply { file } => {
             human_guard("aegis service apply")?;
-            let m: aegis_core::services::ServiceManifest = serde_norway::from_str(&read_file(&file)?).map_err(|e| Error::invalid(format!("invalid service manifest: {e}")))?;
-            if !aegis_core::secrets::exists(&reg, &aegis_core::manifest::normalize_ref(&m.credential.reference)?)? {
-                return Err(Error::not_found(format!("credential {} is not in the registry", m.credential.reference)));
+            let m: aegis_core::services::ServiceManifest =
+                serde_norway::from_str(&read_file(&file)?)
+                    .map_err(|e| Error::invalid(format!("invalid service manifest: {e}")))?;
+            if !aegis_core::secrets::exists(
+                &reg,
+                &aegis_core::manifest::normalize_ref(&m.credential.reference)?,
+            )? {
+                return Err(Error::not_found(format!(
+                    "credential {} is not in the registry",
+                    m.credential.reference
+                )));
             }
             let sha = aegis_core::services::apply(&reg, &m)?;
             reg.rebuild_search_index()?;
-            let _ = audit::record(&reg, &Actor::human(), "service.apply", Some(&m.name), "ok", json!({"sha256": sha, "allow_private_network": m.allow_private_network, "allow_insecure_http": m.allow_insecure_http}));
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "service.apply",
+                Some(&m.name),
+                "ok",
+                json!({"sha256": sha, "allow_private_network": m.allow_private_network, "allow_insecure_http": m.allow_insecure_http}),
+            );
             ctx.emit(&json!({"service": m.name, "sha256": sha}), |_| {
                 println!("applied service {}", m.name);
                 if m.allow_private_network || m.allow_insecure_http {
@@ -842,10 +1412,18 @@ fn cmd_service(ctx: &Ctx, c: ServiceCmd) -> Result<i32> {
             })?;
         }
         ServiceCmd::List => {
-            let l: Vec<Value> = aegis_core::services::list(&reg)?.iter().map(|m| m.summary()).collect();
+            let l: Vec<Value> = aegis_core::services::list(&reg)?
+                .iter()
+                .map(|m| m.summary())
+                .collect();
             ctx.emit(&l, |l| {
                 for s in l {
-                    println!("{}\t{}\t{}", s["name"].as_str().unwrap_or(""), s["environment"].as_str().unwrap_or(""), s["base_url"].as_str().unwrap_or(""));
+                    println!(
+                        "{}\t{}\t{}",
+                        s["name"].as_str().unwrap_or(""),
+                        s["environment"].as_str().unwrap_or(""),
+                        s["base_url"].as_str().unwrap_or("")
+                    );
                 }
             })?;
         }
@@ -862,8 +1440,17 @@ fn cmd_service(ctx: &Ctx, c: ServiceCmd) -> Result<i32> {
                 return Err(Error::not_found("service not found"));
             }
             reg.rebuild_search_index()?;
-            let _ = audit::record(&reg, &Actor::human(), "service.remove", Some(&name), "ok", json!({}));
-            ctx.emit(&json!({"removed": name}), |_| println!("removed service {name}"))?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "service.remove",
+                Some(&name),
+                "ok",
+                json!({}),
+            );
+            ctx.emit(&json!({"removed": name}), |_| {
+                println!("removed service {name}")
+            })?;
         }
     }
     Ok(0)
@@ -871,35 +1458,81 @@ fn cmd_service(ctx: &Ctx, c: ServiceCmd) -> Result<i32> {
 
 fn cmd_gateway(ctx: &Ctx, c: GatewayCmd) -> Result<i32> {
     match c {
-        GatewayCmd::Serve { allow_weak_isolation, socket } => {
+        GatewayCmd::Serve {
+            allow_weak_isolation,
+            socket,
+        } => {
             human_guard("aegis gateway serve")?;
             ctx.reg()?;
-            let gw = aegis_gateway::server::Gateway::new(aegis_gateway::server::GatewayConfig { home: ctx.home.clone(), allow_weak_isolation, allowed_uids: vec![], max_connections: 64 })?;
+            let gw = aegis_gateway::server::Gateway::new(aegis_gateway::server::GatewayConfig {
+                home: ctx.home.clone(),
+                allow_weak_isolation,
+                allowed_uids: vec![],
+                max_connections: 64,
+            })?;
             let socket = socket.unwrap_or_else(|| ctx.home.socket_path());
             let iso = gw.isolation();
-            eprintln!("aegis gateway listening on {} (isolation: {:?})", socket.display(), iso);
+            eprintln!(
+                "aegis gateway listening on {} (isolation: {:?})",
+                socket.display(),
+                iso
+            );
             if iso == aegis_core::vault::Isolation::None {
-                eprintln!("warning: the vault identity is a file readable by your user; agents running as your user could read it directly.");
-                eprintln!("         use the keychain backend or run the gateway as a separate user (docs/agent-integration.md).");
+                eprintln!(
+                    "warning: the vault identity is a file readable by your user; agents running as your user could read it directly."
+                );
+                eprintln!(
+                    "         use the keychain backend or run the gateway as a separate user (docs/agent-integration.md)."
+                );
                 if !allow_weak_isolation {
-                    eprintln!("         services with `sensitivity: high` will be refused (override: --allow-weak-isolation).");
+                    eprintln!(
+                        "         services with `sensitivity: high` will be refused (override: --allow-weak-isolation)."
+                    );
                 }
             }
-            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
             let reg = ctx.reg()?;
-            let _ = audit::record(&reg, &Actor::human(), "gateway.start", Some(&socket.display().to_string()), "ok", json!({"isolation": format!("{iso:?}")}));
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "gateway.start",
+                Some(&socket.display().to_string()),
+                "ok",
+                json!({"isolation": format!("{iso:?}")}),
+            );
             rt.block_on(gw.serve(&socket, async {
                 let _ = tokio::signal::ctrl_c().await;
             }))?;
             let _ = audit::record(&reg, &Actor::human(), "gateway.stop", None, "ok", json!({}));
             Ok(0)
         }
-        GatewayCmd::Invoke { service, operation, param, query, header, body, socket } => {
-            let token = std::env::var(aegis_core::session::TOKEN_ENV).map_err(|_| Error::denied("AEGIS_SESSION_TOKEN is not set"))?;
+        GatewayCmd::Invoke {
+            service,
+            operation,
+            param,
+            query,
+            header,
+            body,
+            socket,
+        } => {
+            let token = std::env::var(aegis_core::session::TOKEN_ENV)
+                .map_err(|_| Error::denied("AEGIS_SESSION_TOKEN is not set"))?;
             let body = body.map(|b| serde_json::from_str(&b).unwrap_or(Value::String(b)));
-            let req = aegis_gateway::InvokeRequest { session_token: token, service, operation, path_params: kv_pairs(&param, "--param")?, query: kv_pairs(&query, "--query")?, headers: kv_pairs(&header, "--header")?, body };
+            let req = aegis_gateway::InvokeRequest {
+                session_token: token,
+                service,
+                operation,
+                path_params: kv_pairs(&param, "--param")?,
+                query: kv_pairs(&query, "--query")?,
+                headers: kv_pairs(&header, "--header")?,
+                body,
+            };
             let socket = socket.unwrap_or_else(|| ctx.home.socket_path());
-            let resp = aegis_gateway::client::invoke(&socket, &req, std::time::Duration::from_secs(60)).map_err(Error::unsupported)?;
+            let resp =
+                aegis_gateway::client::invoke(&socket, &req, std::time::Duration::from_secs(60))
+                    .map_err(Error::unsupported)?;
             println!("{}", serde_json::to_string_pretty(&resp)?);
             Ok(if resp.ok { 0 } else { 1 })
         }
@@ -909,8 +1542,22 @@ fn cmd_gateway(ctx: &Ctx, c: GatewayCmd) -> Result<i32> {
 fn cmd_audit(ctx: &Ctx, c: AuditCmd) -> Result<i32> {
     let reg = ctx.reg()?;
     match c {
-        AuditCmd::List { action, session, outcome, limit } => {
-            let ev = audit::query(&reg, &audit::AuditQuery { action, session_id: session, outcome, since_id: None, limit: Some(limit) })?;
+        AuditCmd::List {
+            action,
+            session,
+            outcome,
+            limit,
+        } => {
+            let ev = audit::query(
+                &reg,
+                &audit::AuditQuery {
+                    action,
+                    session_id: session,
+                    outcome,
+                    since_id: None,
+                    limit: Some(limit),
+                },
+            )?;
             ctx.emit(&ev, human::audit)?;
             Ok(0)
         }

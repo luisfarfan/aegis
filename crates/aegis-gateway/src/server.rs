@@ -1,6 +1,6 @@
 //! Gateway server.
 
-use crate::net::{is_public, GuardedResolver};
+use crate::net::{GuardedResolver, is_public};
 use crate::protocol::{InvokeRequest, InvokeResponse, MAX_REQUEST_LINE};
 use aegis_core::audit::{self, Actor};
 use aegis_core::error::Error;
@@ -8,7 +8,7 @@ use aegis_core::paths::AegisHome;
 use aegis_core::policy::Request;
 use aegis_core::registry::Registry;
 use aegis_core::secret::SecretValue;
-use aegis_core::services::{BodyKind, Scheme, ServiceManifest, Sensitivity};
+use aegis_core::services::{BodyKind, Scheme, Sensitivity, ServiceManifest};
 use aegis_core::vault::{Isolation, Vault};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
@@ -18,10 +18,19 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 
-static SAFE_PARAM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._~-]{1,128}$").unwrap());
+static SAFE_PARAM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._~-]{1,128}$").unwrap());
 static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9_-]{1,64}$").unwrap());
 
-const RESPONSE_HEADER_ALLOWLIST: &[&str] = &["content-type", "content-language", "retry-after", "x-request-id", "etag", "last-modified", "cache-control"];
+const RESPONSE_HEADER_ALLOWLIST: &[&str] = &[
+    "content-type",
+    "content-language",
+    "retry-after",
+    "x-request-id",
+    "etag",
+    "last-modified",
+    "cache-control",
+];
 
 #[derive(Debug, Clone)]
 pub struct GatewayConfig {
@@ -74,17 +83,24 @@ impl Gateway {
     }
 
     /// Bind the socket (0600 inside the 0700 run dir) and serve until `shutdown` resolves.
-    pub async fn serve(&self, socket: &std::path::Path, shutdown: impl std::future::Future<Output = ()>) -> aegis_core::Result<()> {
+    pub async fn serve(
+        &self,
+        socket: &std::path::Path,
+        shutdown: impl std::future::Future<Output = ()>,
+    ) -> aegis_core::Result<()> {
         if let Some(dir) = socket.parent() {
             aegis_core::paths::ensure_private_dir(dir)?;
         }
         if socket.exists() {
             if UnixStream::connect(socket).await.is_ok() {
-                return Err(Error::conflict("another gateway is already listening on this socket"));
+                return Err(Error::conflict(
+                    "another gateway is already listening on this socket",
+                ));
             }
             std::fs::remove_file(socket)?;
         }
-        let listener = UnixListener::bind(socket).map_err(|e| aegis_core::error::io_ctx(e, "cannot bind", socket))?;
+        let listener = UnixListener::bind(socket)
+            .map_err(|e| aegis_core::error::io_ctx(e, "cannot bind", socket))?;
         aegis_core::paths::set_private_file(socket)?;
         tokio::pin!(shutdown);
         loop {
@@ -120,7 +136,13 @@ async fn handle(st: Arc<State>, mut stream: UnixStream) {
     let rid = format!("gw_{}", uuid_like());
     let peer = stream.peer_cred().map(|c| c.uid()).unwrap_or(u32::MAX);
     if peer != st.own_uid && !st.cfg.allowed_uids.contains(&peer) {
-        let _ = stream.write_all(&line(&InvokeResponse::err(&rid, "forbidden_peer", "connection from an unauthorized local user"))).await;
+        let _ = stream
+            .write_all(&line(&InvokeResponse::err(
+                &rid,
+                "forbidden_peer",
+                "connection from an unauthorized local user",
+            )))
+            .await;
         return;
     }
     let (rd, mut wr) = stream.split();
@@ -130,9 +152,15 @@ async fn handle(st: Arc<State>, mut stream: UnixStream) {
     let resp = match read {
         Err(_) => InvokeResponse::err(&rid, "timeout", "request not received in time"),
         Ok(Err(_)) => InvokeResponse::err(&rid, "invalid_request", "could not read request"),
-        Ok(Ok(n)) if n > MAX_REQUEST_LINE => InvokeResponse::err(&rid, "too_large", "request exceeds the gateway limit"),
+        Ok(Ok(n)) if n > MAX_REQUEST_LINE => {
+            InvokeResponse::err(&rid, "too_large", "request exceeds the gateway limit")
+        }
         Ok(Ok(_)) => match serde_json::from_str::<InvokeRequest>(buf.trim_end()) {
-            Err(_) => InvokeResponse::err(&rid, "invalid_request", "request is not a valid gateway request"),
+            Err(_) => InvokeResponse::err(
+                &rid,
+                "invalid_request",
+                "request is not a valid gateway request",
+            ),
             Ok(req) => {
                 buf.clear();
                 process(&st, req, peer, &rid).await
@@ -145,7 +173,10 @@ async fn handle(st: Arc<State>, mut stream: UnixStream) {
 
 fn uuid_like() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     format!("{:x}{:04x}", n & 0xffff_ffff_ffff, rand_u16())
 }
 
@@ -180,9 +211,22 @@ fn denied(rid: &str, e: &Error) -> InvokeResponse {
     InvokeResponse::err(rid, code, e.message.clone())
 }
 
-fn audit_event(home: &AegisHome, actor: &Actor, target: &str, outcome: &str, details: serde_json::Value) {
+fn audit_event(
+    home: &AegisHome,
+    actor: &Actor,
+    target: &str,
+    outcome: &str,
+    details: serde_json::Value,
+) {
     if let Ok(reg) = Registry::open(home) {
-        let _ = audit::record(&reg, actor, "service.invoke", Some(target), outcome, details);
+        let _ = audit::record(
+            &reg,
+            actor,
+            "service.invoke",
+            Some(target),
+            outcome,
+            details,
+        );
     }
 }
 
@@ -196,7 +240,11 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
     let home = st.cfg.home.clone();
     let token = req.session_token.clone();
     let service = req.service.clone();
-    let isolation = if peer_uid != st.own_uid { Isolation::SeparateUser } else { st.vault.isolation() };
+    let isolation = if peer_uid != st.own_uid {
+        Isolation::SeparateUser
+    } else {
+        st.vault.isolation()
+    };
     let allow_weak = st.cfg.allow_weak_isolation;
     let st2 = st.clone();
     let prep = tokio::task::spawn_blocking(move || -> Result<(Prepared, Option<(aegis_core::providers::ProviderConfig, String)>), (Actor, Error)> {
@@ -230,17 +278,33 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
     let (mut prep, remote) = match prep {
         Err(_) => return InvokeResponse::err(rid, "internal", "internal error"),
         Ok(Err((actor, e))) => {
-            audit_event(&st.cfg.home, &actor, &target, "denied", serde_json::json!({"request_id": rid, "reason": e.message}));
+            audit_event(
+                &st.cfg.home,
+                &actor,
+                &target,
+                "denied",
+                serde_json::json!({"request_id": rid, "reason": e.message}),
+            );
             return denied(rid, &e);
         }
         Ok(Ok(p)) => p,
     };
-    let actor = Actor { kind: prep.principal_kind, name: prep.principal.clone(), session_id: Some(prep.session_id.clone()) };
+    let actor = Actor {
+        kind: prep.principal_kind,
+        name: prep.principal.clone(),
+        session_id: Some(prep.session_id.clone()),
+    };
     if let Some((cfg, ext)) = remote {
         match aegis_core::providers::read(&cfg, &ext).await {
             Ok(v) => prep.secret = v,
             Err(e) => {
-                audit_event(&st.cfg.home, &actor, &target, "error", serde_json::json!({"request_id": rid, "reason": "credential provider error"}));
+                audit_event(
+                    &st.cfg.home,
+                    &actor,
+                    &target,
+                    "error",
+                    serde_json::json!({"request_id": rid, "reason": "credential provider error"}),
+                );
                 return denied(rid, &e);
             }
         }
@@ -249,14 +313,26 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
     {
         let rpm = prep.manifest.limits.requests_per_minute as f64;
         let mut b = st.buckets.lock().unwrap();
-        let e = b.entry(format!("{}:{}", prep.session_id, prep.manifest.name)).or_insert((rpm, Instant::now()));
+        let e = b
+            .entry(format!("{}:{}", prep.session_id, prep.manifest.name))
+            .or_insert((rpm, Instant::now()));
         let refill = e.1.elapsed().as_secs_f64() * rpm / 60.0;
         e.0 = (e.0 + refill).min(rpm);
         e.1 = Instant::now();
         if e.0 < 1.0 {
             drop(b);
-            audit_event(&st.cfg.home, &actor, &target, "denied", serde_json::json!({"request_id": rid, "reason": "rate limited"}));
-            return InvokeResponse::err(rid, "rate_limited", "request rate limit exceeded for this session");
+            audit_event(
+                &st.cfg.home,
+                &actor,
+                &target,
+                "denied",
+                serde_json::json!({"request_id": rid, "reason": "rate limited"}),
+            );
+            return InvokeResponse::err(
+                rid,
+                "rate_limited",
+                "request rate limit exceeded for this session",
+            );
         }
         e.0 -= 1.0;
     }
@@ -309,9 +385,23 @@ fn client(st: &State, allow_private: bool, allow_http: bool) -> Result<reqwest::
 
 /// Build, send and scrub. Returns (response, request bytes, response bytes).
 #[allow(clippy::result_large_err)]
-async fn forward(st: &State, p: &Prepared, req: &InvokeRequest, rid: &str) -> Result<(InvokeResponse, usize, usize), InvokeResponse> {
+async fn forward(
+    st: &State,
+    p: &Prepared,
+    req: &InvokeRequest,
+    rid: &str,
+) -> Result<(InvokeResponse, usize, usize), InvokeResponse> {
     let m = &p.manifest;
-    let op = m.operations.get(&req.operation).ok_or_else(|| InvokeResponse::err(rid, "not_found", format!("operation '{}' is not declared by service '{}'", req.operation, m.name)))?;
+    let op = m.operations.get(&req.operation).ok_or_else(|| {
+        InvokeResponse::err(
+            rid,
+            "not_found",
+            format!(
+                "operation '{}' is not declared by service '{}'",
+                req.operation, m.name
+            ),
+        )
+    })?;
     // path
     let params = aegis_core::services::template_params(&op.path);
     for k in req.path_params.keys() {
@@ -321,44 +411,73 @@ async fn forward(st: &State, p: &Prepared, req: &InvokeRequest, rid: &str) -> Re
     }
     let mut path = op.path.clone();
     for name in &params {
-        let v = req.path_params.get(name).ok_or_else(|| bad(rid, format!("missing path parameter '{name}'")))?;
+        let v = req
+            .path_params
+            .get(name)
+            .ok_or_else(|| bad(rid, format!("missing path parameter '{name}'")))?;
         if !SAFE_PARAM.is_match(v) || v == "." || v == ".." {
-            return Err(bad(rid, format!("path parameter '{name}' contains forbidden characters")));
+            return Err(bad(
+                rid,
+                format!("path parameter '{name}' contains forbidden characters"),
+            ));
         }
-        if let Some(re) = op.params.get(name) {
-            if !Regex::new(re).map(|r| r.is_match(v)).unwrap_or(false) {
-                return Err(bad(rid, format!("path parameter '{name}' does not match the service contract")));
-            }
+        if let Some(re) = op.params.get(name)
+            && !Regex::new(re).map(|r| r.is_match(v)).unwrap_or(false)
+        {
+            return Err(bad(
+                rid,
+                format!("path parameter '{name}' does not match the service contract"),
+            ));
         }
         path = path.replace(&format!("{{{name}}}"), v);
     }
-    let base = url::Url::parse(&m.base_url).map_err(|_| InvokeResponse::err(rid, "internal", "invalid service base URL"))?;
+    let base = url::Url::parse(&m.base_url)
+        .map_err(|_| InvokeResponse::err(rid, "internal", "invalid service base URL"))?;
     let mut u = base.clone();
     let joined = format!("{}{}", base.path().trim_end_matches('/'), path);
     u.set_path(&joined);
-    if u.host_str() != base.host_str() || u.port_or_known_default() != base.port_or_known_default() || u.scheme() != base.scheme() {
+    if u.host_str() != base.host_str()
+        || u.port_or_known_default() != base.port_or_known_default()
+        || u.scheme() != base.scheme()
+    {
         return Err(bad(rid, "destination mismatch"));
     }
     // IP-literal hosts bypass DNS: check them here
-    if let Some(url::Host::Ipv4(ip)) = u.host() {
-        if !m.allow_private_network && !is_public(ip.into()) {
-            return Err(InvokeResponse::err(rid, "denied", "destination is not a public address"));
-        }
+    if let Some(url::Host::Ipv4(ip)) = u.host()
+        && !m.allow_private_network
+        && !is_public(ip.into())
+    {
+        return Err(InvokeResponse::err(
+            rid,
+            "denied",
+            "destination is not a public address",
+        ));
     }
-    if let Some(url::Host::Ipv6(ip)) = u.host() {
-        if !m.allow_private_network && !is_public(ip.into()) {
-            return Err(InvokeResponse::err(rid, "denied", "destination is not a public address"));
-        }
+    if let Some(url::Host::Ipv6(ip)) = u.host()
+        && !m.allow_private_network
+        && !is_public(ip.into())
+    {
+        return Err(InvokeResponse::err(
+            rid,
+            "denied",
+            "destination is not a public address",
+        ));
     }
     // query
     {
         let mut qp = u.query_pairs_mut();
         for (k, v) in &req.query {
             if !op.query.contains(k) {
-                return Err(bad(rid, format!("query parameter '{k}' is not allowed by the service contract")));
+                return Err(bad(
+                    rid,
+                    format!("query parameter '{k}' is not allowed by the service contract"),
+                ));
             }
             if !clean_value(v) {
-                return Err(bad(rid, format!("query parameter '{k}' has an invalid value")));
+                return Err(bad(
+                    rid,
+                    format!("query parameter '{k}' has an invalid value"),
+                ));
             }
             qp.append_pair(k, v);
         }
@@ -366,40 +485,73 @@ async fn forward(st: &State, p: &Prepared, req: &InvokeRequest, rid: &str) -> Re
     if u.query() == Some("") {
         u.set_query(None);
     }
-    let secret_str = p.secret.expose_str().ok_or_else(|| InvokeResponse::err(rid, "internal", "credential is not valid UTF-8"))?;
+    let secret_str = p
+        .secret
+        .expose_str()
+        .ok_or_else(|| InvokeResponse::err(rid, "internal", "credential is not valid UTF-8"))?;
     if !clean_value(secret_str) || secret_str.is_empty() {
-        return Err(InvokeResponse::err(rid, "internal", "credential has an invalid format for HTTP"));
+        return Err(InvokeResponse::err(
+            rid,
+            "internal",
+            "credential has an invalid format for HTTP",
+        ));
     }
     if m.credential.scheme == Scheme::Query {
-        u.query_pairs_mut().append_pair(m.credential.query_param.as_deref().unwrap_or("key"), secret_str);
+        u.query_pairs_mut().append_pair(
+            m.credential.query_param.as_deref().unwrap_or("key"),
+            secret_str,
+        );
     }
     // headers
     let mut headers = reqwest::header::HeaderMap::new();
     for (k, v) in &req.headers {
         let lk = k.to_ascii_lowercase();
-        if !op.headers.iter().any(|h| h.eq_ignore_ascii_case(&lk)) || aegis_core::services::FORBIDDEN_HEADERS.contains(&lk.as_str()) {
-            return Err(bad(rid, format!("header '{k}' is not allowed by the service contract")));
+        if !op.headers.iter().any(|h| h.eq_ignore_ascii_case(&lk))
+            || aegis_core::services::FORBIDDEN_HEADERS.contains(&lk.as_str())
+        {
+            return Err(bad(
+                rid,
+                format!("header '{k}' is not allowed by the service contract"),
+            ));
         }
         if !clean_value(v) {
             return Err(bad(rid, format!("header '{k}' has an invalid value")));
         }
-        let name = reqwest::header::HeaderName::from_bytes(lk.as_bytes()).map_err(|_| bad(rid, "invalid header name"))?;
-        let val = reqwest::header::HeaderValue::from_str(v).map_err(|_| bad(rid, format!("header '{k}' has an invalid value")))?;
+        let name = reqwest::header::HeaderName::from_bytes(lk.as_bytes())
+            .map_err(|_| bad(rid, "invalid header name"))?;
+        let val = reqwest::header::HeaderValue::from_str(v)
+            .map_err(|_| bad(rid, format!("header '{k}' has an invalid value")))?;
         headers.insert(name, val);
     }
     let mut cred = match m.credential.scheme {
         Scheme::Bearer => Some(("authorization".to_string(), format!("Bearer {secret_str}"))),
-        Scheme::Header => Some((m.credential.header.clone().unwrap_or_default().to_ascii_lowercase(), secret_str.to_string())),
+        Scheme::Header => Some((
+            m.credential
+                .header
+                .clone()
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+            secret_str.to_string(),
+        )),
         Scheme::Basic => {
             use base64::Engine;
             let user = m.credential.username.clone().unwrap_or_default();
-            Some(("authorization".to_string(), format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{user}:{secret_str}")))))
+            Some((
+                "authorization".to_string(),
+                format!(
+                    "Basic {}",
+                    base64::engine::general_purpose::STANDARD
+                        .encode(format!("{user}:{secret_str}"))
+                ),
+            ))
         }
         Scheme::Query => None,
     };
     if let Some((name, value)) = cred.take() {
-        let hn = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| InvokeResponse::err(rid, "internal", "invalid credential header"))?;
-        let mut hv = reqwest::header::HeaderValue::from_str(&value).map_err(|_| InvokeResponse::err(rid, "internal", "invalid credential value"))?;
+        let hn = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| InvokeResponse::err(rid, "internal", "invalid credential header"))?;
+        let mut hv = reqwest::header::HeaderValue::from_str(&value)
+            .map_err(|_| InvokeResponse::err(rid, "internal", "invalid credential value"))?;
         hv.set_sensitive(true);
         headers.insert(hn, hv);
         let mut value = value;
@@ -410,7 +562,10 @@ async fn forward(st: &State, p: &Prepared, req: &InvokeRequest, rid: &str) -> Re
         (BodyKind::None, None) => None,
         (BodyKind::None, Some(_)) => return Err(bad(rid, "this operation does not accept a body")),
         (BodyKind::Json, Some(v)) => {
-            headers.insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
+            headers.insert(
+                reqwest::header::CONTENT_TYPE,
+                reqwest::header::HeaderValue::from_static("application/json"),
+            );
             Some(serde_json::to_vec(v).map_err(|_| bad(rid, "invalid JSON body"))?)
         }
         (BodyKind::Text, Some(serde_json::Value::String(s))) => Some(s.clone().into_bytes()),
@@ -419,24 +574,41 @@ async fn forward(st: &State, p: &Prepared, req: &InvokeRequest, rid: &str) -> Re
     };
     let req_bytes = body.as_ref().map(|b| b.len()).unwrap_or(0);
     if req_bytes > m.limits.max_request_bytes {
-        return Err(InvokeResponse::err(rid, "too_large", "request body exceeds the service limit"));
+        return Err(InvokeResponse::err(
+            rid,
+            "too_large",
+            "request body exceeds the service limit",
+        ));
     }
-    let cl = client(st, m.allow_private_network, m.allow_insecure_http).map_err(|_| InvokeResponse::err(rid, "internal", "cannot build HTTP client"))?;
-    let method = reqwest::Method::from_bytes(op.method.as_bytes()).map_err(|_| InvokeResponse::err(rid, "internal", "invalid method"))?;
-    let mut rb = cl.request(method, u).headers(headers).timeout(Duration::from_millis(m.limits.timeout_ms));
+    let cl = client(st, m.allow_private_network, m.allow_insecure_http)
+        .map_err(|_| InvokeResponse::err(rid, "internal", "cannot build HTTP client"))?;
+    let method = reqwest::Method::from_bytes(op.method.as_bytes())
+        .map_err(|_| InvokeResponse::err(rid, "internal", "invalid method"))?;
+    let mut rb = cl
+        .request(method, u)
+        .headers(headers)
+        .timeout(Duration::from_millis(m.limits.timeout_ms));
     if let Some(b) = body {
         rb = rb.body(b);
     }
     let sem = {
         let mut sl = st.service_limits.lock().unwrap();
-        sl.entry(m.name.clone()).or_insert_with(|| Arc::new(Semaphore::new(m.limits.concurrency as usize))).clone()
+        sl.entry(m.name.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(m.limits.concurrency as usize)))
+            .clone()
     };
-    let _permit = sem.acquire_owned().await.map_err(|_| InvokeResponse::err(rid, "internal", "gateway shutting down"))?;
+    let _permit = sem
+        .acquire_owned()
+        .await
+        .map_err(|_| InvokeResponse::err(rid, "internal", "gateway shutting down"))?;
     let mut resp = rb.send().await.map_err(|e| {
         let (code, msg) = if e.is_timeout() {
             ("timeout", "upstream did not respond in time")
         } else if e.is_connect() {
-            ("upstream_unreachable", "could not connect to the service (or destination blocked)")
+            (
+                "upstream_unreachable",
+                "could not connect to the service (or destination blocked)",
+            )
         } else {
             ("upstream_error", "request to the service failed")
         };
@@ -446,17 +618,25 @@ async fn forward(st: &State, p: &Prepared, req: &InvokeRequest, rid: &str) -> Re
     let mut out_headers = BTreeMap::new();
     for (k, v) in resp.headers() {
         let lk = k.as_str().to_ascii_lowercase();
-        if RESPONSE_HEADER_ALLOWLIST.contains(&lk.as_str()) || lk.starts_with("x-ratelimit") || lk.starts_with("ratelimit") {
-            if let Ok(s) = v.to_str() {
-                out_headers.insert(lk, s.to_string());
-            }
+        if (RESPONSE_HEADER_ALLOWLIST.contains(&lk.as_str())
+            || lk.starts_with("x-ratelimit")
+            || lk.starts_with("ratelimit"))
+            && let Ok(s) = v.to_str()
+        {
+            out_headers.insert(lk, s.to_string());
         }
     }
     let mut data = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|_| InvokeResponse::err(rid, "upstream_error", "failed reading the service response"))? {
+    while let Some(chunk) = resp.chunk().await.map_err(|_| {
+        InvokeResponse::err(rid, "upstream_error", "failed reading the service response")
+    })? {
         data.extend_from_slice(&chunk);
         if data.len() > m.limits.max_response_bytes {
-            return Err(InvokeResponse::err(rid, "too_large", "service response exceeds the limit"));
+            return Err(InvokeResponse::err(
+                rid,
+                "too_large",
+                "service response exceeds the limit",
+            ));
         }
     }
     let resp_bytes = data.len();
@@ -468,7 +648,10 @@ async fn forward(st: &State, p: &Prepared, req: &InvokeRequest, rid: &str) -> Re
         *v = s;
         redactions += n;
     }
-    let is_json = out_headers.get("content-type").map(|c| c.contains("json")).unwrap_or(false);
+    let is_json = out_headers
+        .get("content-type")
+        .map(|c| c.contains("json"))
+        .unwrap_or(false);
     let (body, json) = match String::from_utf8(data) {
         Ok(s) if is_json => match serde_json::from_str::<serde_json::Value>(&s) {
             Ok(v) => (None, Some(v)),
@@ -478,10 +661,26 @@ async fn forward(st: &State, p: &Prepared, req: &InvokeRequest, rid: &str) -> Re
         Err(e) => {
             use base64::Engine;
             out_headers.insert("x-aegis-body-encoding".into(), "base64".into());
-            (Some(base64::engine::general_purpose::STANDARD.encode(e.into_bytes())), None)
+            (
+                Some(base64::engine::general_purpose::STANDARD.encode(e.into_bytes())),
+                None,
+            )
         }
     };
-    Ok((InvokeResponse { ok: (200..300).contains(&status), request_id: rid.into(), status: Some(status), headers: out_headers, body, json, redactions, error: None }, req_bytes, resp_bytes))
+    Ok((
+        InvokeResponse {
+            ok: (200..300).contains(&status),
+            request_id: rid.into(),
+            status: Some(status),
+            headers: out_headers,
+            body,
+            json,
+            redactions,
+            error: None,
+        },
+        req_bytes,
+        resp_bytes,
+    ))
 }
 
 fn zeroize_string(s: &mut str) {

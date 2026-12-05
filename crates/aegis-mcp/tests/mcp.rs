@@ -2,13 +2,13 @@
 
 use aegis_core::paths::AegisHome;
 use aegis_core::providers::testkit;
-use aegis_core::registry::model::PrincipalKind;
 use aegis_core::registry::Registry;
+use aegis_core::registry::model::PrincipalKind;
 use aegis_core::secret::SecretValue;
 use aegis_core::session::{self, Scope};
 use aegis_core::vault::{KeyBackend, Vault};
-use aegis_mcp::{Server, LATEST, META_VERSION};
-use serde_json::{json, Value};
+use aegis_mcp::{LATEST, META_VERSION, Server};
+use serde_json::{Value, json};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -40,17 +40,49 @@ struct T {
 }
 
 fn setup() -> T {
-    let d = tempfile::Builder::new().prefix("amcp").tempdir_in("/tmp").unwrap();
+    let d = tempfile::Builder::new()
+        .prefix("amcp")
+        .tempdir_in("/tmp")
+        .unwrap();
     let home = AegisHome::at(d.path().join("h"));
     Vault::init(&home, KeyBackend::File).unwrap();
     let v = Vault::unlock(&home).unwrap();
     let reg = Registry::open(&home).unwrap();
-    aegis_core::secrets::put_value(&reg, &v, DEV_REF, &SecretValue::from_str_value(CANARY_DEV), "test", None).unwrap();
-    aegis_core::secrets::put_value(&reg, &v, PROD_REF, &SecretValue::from_str_value(CANARY_PROD), "test", None).unwrap();
+    aegis_core::secrets::put_value(
+        &reg,
+        &v,
+        DEV_REF,
+        &SecretValue::from_str_value(CANARY_DEV),
+        "test",
+        None,
+    )
+    .unwrap();
+    aegis_core::secrets::put_value(
+        &reg,
+        &v,
+        PROD_REF,
+        &SecretValue::from_str_value(CANARY_PROD),
+        "test",
+        None,
+    )
+    .unwrap();
     aegis_core::policy::apply(&reg, POLICY, "admin").unwrap();
     reg.rebuild_search_index().unwrap();
-    let s = session::create(&reg, PrincipalKind::Agent, "claude-code", 3600, Scope::default(), "admin", None).unwrap();
-    T { _d: d, home, token: s.token.to_string() }
+    let s = session::create(
+        &reg,
+        PrincipalKind::Agent,
+        "claude-code",
+        3600,
+        Scope::default(),
+        "admin",
+        None,
+    )
+    .unwrap();
+    T {
+        _d: d,
+        home,
+        token: s.token.to_string(),
+    }
 }
 
 fn server(t: &T) -> Server {
@@ -60,7 +92,10 @@ fn server(t: &T) -> Server {
 fn send(s: &mut Server, v: Value) -> Value {
     let out = s.handle_line(&v.to_string()).expect("response");
     let raw = out.to_string();
-    assert!(!raw.contains(CANARY_DEV) && !raw.contains(CANARY_PROD), "canary leaked: {raw}");
+    assert!(
+        !raw.contains(CANARY_DEV) && !raw.contains(CANARY_PROD),
+        "canary leaked: {raw}"
+    );
     out
 }
 
@@ -71,7 +106,10 @@ fn modern(method: &str, params: Value) -> Value {
 }
 
 fn call(s: &mut Server, tool: &str, args: Value) -> Value {
-    let r = send(s, modern("tools/call", json!({"name": tool, "arguments": args})));
+    let r = send(
+        s,
+        modern("tools/call", json!({"name": tool, "arguments": args})),
+    );
     r["result"].clone()
 }
 
@@ -79,21 +117,39 @@ fn call(s: &mut Server, tool: &str, args: Value) -> Value {
 fn legacy_handshake() {
     let t = setup();
     let mut s = server(&t);
-    let r = send(&mut s, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
-    assert_eq!(r["error"]["code"], -32600, "tools/list before initialize must fail");
-    let r = send(&mut s, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}));
+    let r = send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    );
+    assert_eq!(
+        r["error"]["code"], -32600,
+        "tools/list before initialize must fail"
+    );
+    let r = send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}),
+    );
     assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(r["result"]["serverInfo"]["name"], "aegis");
     assert!(r["result"]["capabilities"]["tools"].is_object());
-    assert!(s.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
-    let r = send(&mut s, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    assert!(
+        s.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            .is_none()
+    );
+    let r = send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    );
     assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 9);
     assert!(r["result"].get("resultType").is_none());
     let r = send(&mut s, json!({"jsonrpc": "2.0", "id": 3, "method": "ping"}));
     assert_eq!(r["result"], json!({}));
     // unknown client version → server proposes its own
     let mut s2 = server(&t);
-    let r = send(&mut s2, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "1999-01-01"}}));
+    let r = send(
+        &mut s2,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "1999-01-01"}}),
+    );
     assert_eq!(r["result"]["protocolVersion"], "2025-11-25");
 }
 
@@ -101,20 +157,37 @@ fn legacy_handshake() {
 fn modern_stateless_protocol() {
     let t = setup();
     let mut s = server(&t);
-    let r = send(&mut s, json!({"jsonrpc": "2.0", "id": "d", "method": "server/discover", "params": {}}));
+    let r = send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": "d", "method": "server/discover", "params": {}}),
+    );
     assert_eq!(r["result"]["resultType"], "complete");
-    assert!(r["result"]["supportedVersions"].as_array().unwrap().contains(&json!(LATEST)));
-    assert_eq!(r["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "aegis");
+    assert!(
+        r["result"]["supportedVersions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(LATEST))
+    );
+    assert_eq!(
+        r["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "aegis"
+    );
     let r = send(&mut s, modern("tools/list", json!({})));
     assert_eq!(r["result"]["resultType"], "complete");
     assert!(r["result"]["ttlMs"].is_number());
     assert_eq!(r["result"]["cacheScope"], "public");
-    let r = send(&mut s, json!({"jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {"_meta": {META_VERSION: "1900-01-01"}}}));
+    let r = send(
+        &mut s,
+        json!({"jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {"_meta": {META_VERSION: "1900-01-01"}}}),
+    );
     assert_eq!(r["error"]["code"], -32022);
     assert_eq!(r["error"]["data"]["requested"], "1900-01-01");
     let r = send(&mut s, modern("resources/list", json!({})));
     assert_eq!(r["error"]["code"], -32601);
-    let r = send(&mut s, modern("tools/call", json!({"name": "get_secret", "arguments": {}})));
+    let r = send(
+        &mut s,
+        modern("tools/call", json!({"name": "get_secret", "arguments": {}})),
+    );
     assert_eq!(r["error"]["code"], -32602);
 }
 
@@ -124,7 +197,11 @@ fn malformed_messages() {
     let mut s = server(&t);
     assert_eq!(s.handle_line("{not json").unwrap()["error"]["code"], -32700);
     assert_eq!(s.handle_line("[1,2]").unwrap()["error"]["code"], -32600);
-    assert_eq!(s.handle_line(r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#).unwrap()["error"]["code"], -32600);
+    assert_eq!(
+        s.handle_line(r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#)
+            .unwrap()["error"]["code"],
+        -32600
+    );
 }
 
 #[test]
@@ -134,7 +211,16 @@ fn no_value_or_exec_tools_and_strict_schemas() {
     let r = send(&mut s, modern("tools/list", json!({})));
     for tool in r["result"]["tools"].as_array().unwrap() {
         let name = tool["name"].as_str().unwrap();
-        for bad in ["get_secret", "read", "reveal", "value", "exec", "run", "shell", "command"] {
+        for bad in [
+            "get_secret",
+            "read",
+            "reveal",
+            "value",
+            "exec",
+            "run",
+            "shell",
+            "command",
+        ] {
             assert!(!name.contains(bad), "forbidden tool name {name}");
         }
         assert_eq!(tool["inputSchema"]["type"], "object");
@@ -166,16 +252,30 @@ fn describe_respects_policy() {
     assert!(r["structuredContent"].get("value").is_none());
     let r = call(&mut s, "secrets_describe", json!({"ref": PROD_REF}));
     assert_eq!(r["isError"], true);
-    assert!(r["structuredContent"]["error"].as_str().unwrap().starts_with("denied"));
+    assert!(
+        r["structuredContent"]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("denied")
+    );
 }
 
 #[test]
 fn invalid_arguments_rejected() {
     let t = setup();
     let mut s = server(&t);
-    let r = call(&mut s, "secrets_describe", json!({"ref": DEV_REF, "include_value": true}));
+    let r = call(
+        &mut s,
+        "secrets_describe",
+        json!({"ref": DEV_REF, "include_value": true}),
+    );
     assert_eq!(r["isError"], true);
-    assert!(r["structuredContent"]["error"].as_str().unwrap().contains("invalid arguments"));
+    assert!(
+        r["structuredContent"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid arguments")
+    );
     let r = call(&mut s, "secrets_search", json!({}));
     assert_eq!(r["isError"], true);
 }
@@ -186,22 +286,51 @@ fn unauthenticated_and_revoked_sessions_denied() {
     let mut s = Server::new(t.home.clone(), None);
     let r = call(&mut s, "secrets_search", json!({"query": "acme"}));
     assert_eq!(r["isError"], true);
-    assert!(r["structuredContent"]["error"].as_str().unwrap().contains("no AEGIS session"));
-    let mut s = Server::new(t.home.clone(), Some(Zeroizing::new("aegis_st_forged".into())));
-    assert_eq!(call(&mut s, "secrets_search", json!({"query": "acme"}))["isError"], true);
+    assert!(
+        r["structuredContent"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("no AEGIS session")
+    );
+    let mut s = Server::new(
+        t.home.clone(),
+        Some(Zeroizing::new("aegis_st_forged".into())),
+    );
+    assert_eq!(
+        call(&mut s, "secrets_search", json!({"query": "acme"}))["isError"],
+        true
+    );
     let reg = Registry::open(&t.home).unwrap();
     let sess = session::authenticate(&reg, &t.token).unwrap();
     session::revoke(&reg, &sess.id).unwrap();
     let mut s = server(&t);
-    assert_eq!(call(&mut s, "secrets_search", json!({"query": "acme"}))["isError"], true);
+    assert_eq!(
+        call(&mut s, "secrets_search", json!({"query": "acme"}))["isError"],
+        true
+    );
 }
 
 #[test]
 fn scoped_session_sees_less() {
     let t = setup();
     let reg = Registry::open(&t.home).unwrap();
-    let scoped = session::create(&reg, PrincipalKind::Agent, "claude-code", 3600, Scope { environments: vec!["staging".into()], ..Default::default() }, "admin", None).unwrap();
-    let mut s = Server::new(t.home.clone(), Some(Zeroizing::new(scoped.token.to_string())));
+    let scoped = session::create(
+        &reg,
+        PrincipalKind::Agent,
+        "claude-code",
+        3600,
+        Scope {
+            environments: vec!["staging".into()],
+            ..Default::default()
+        },
+        "admin",
+        None,
+    )
+    .unwrap();
+    let mut s = Server::new(
+        t.home.clone(),
+        Some(Zeroizing::new(scoped.token.to_string())),
+    );
     let r = call(&mut s, "secrets_describe", json!({"ref": DEV_REF}));
     assert_eq!(r["isError"], true);
 }
@@ -223,21 +352,41 @@ fn output_guard_withholds_credentials() {
 fn access_request_flow() {
     let t = setup();
     let mut s = server(&t);
-    let r = call(&mut s, "secrets_request_access", json!({"target_kind": "service", "target": "llm", "operation": "service.invoke", "environment": "development", "reason": "summarize docs"}));
+    let r = call(
+        &mut s,
+        "secrets_request_access",
+        json!({"target_kind": "service", "target": "llm", "operation": "service.invoke", "environment": "development", "reason": "summarize docs"}),
+    );
     assert_eq!(r["isError"], false, "{r}");
-    let id = r["structuredContent"]["request"]["id"].as_str().unwrap().to_string();
+    let id = r["structuredContent"]["request"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let r = call(&mut s, "secrets_access_status", json!({"request_id": id}));
     assert_eq!(r["structuredContent"]["request"]["status"], "pending");
-    let r = call(&mut s, "secrets_request_access", json!({"target_kind": "secret", "target": DEV_REF, "operation": "secret.read", "reason": "x"}));
+    let r = call(
+        &mut s,
+        "secrets_request_access",
+        json!({"target_kind": "secret", "target": DEV_REF, "operation": "secret.read", "reason": "x"}),
+    );
     assert_eq!(r["isError"], true, "secret.read is not requestable");
-    let r = call(&mut s, "secrets_request_access", json!({"target_kind": "secret", "target": PROD_REF, "operation": "runtime.inject", "reason": "x"}));
+    let r = call(
+        &mut s,
+        "secrets_request_access",
+        json!({"target_kind": "secret", "target": PROD_REF, "operation": "runtime.inject", "reason": "x"}),
+    );
     assert_eq!(r["isError"], true, "production denied by policy");
 }
 
 #[test]
 fn invoke_goes_through_gateway_and_never_returns_credential() {
     let t = setup();
-    let mock = testkit::start(|r| testkit::Response::json(200, json!({"echo_auth": r.header("authorization"), "path": r.path})));
+    let mock = testkit::start(|r| {
+        testkit::Response::json(
+            200,
+            json!({"echo_auth": r.header("authorization"), "path": r.path}),
+        )
+    });
     let reg = Registry::open(&t.home).unwrap();
     let m: aegis_core::services::ServiceManifest = serde_json::from_value(json!({
         "version": 1, "name": "llm", "base_url": mock.url(), "environment": "development",
@@ -247,12 +396,28 @@ fn invoke_goes_through_gateway_and_never_returns_credential() {
     }))
     .unwrap();
     aegis_core::services::apply(&reg, &m).unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(1).build().unwrap();
-    let gw = aegis_gateway::server::Gateway::new(aegis_gateway::server::GatewayConfig { home: t.home.clone(), allow_weak_isolation: true, allowed_uids: vec![], max_connections: 4 }).unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let gw = aegis_gateway::server::Gateway::new(aegis_gateway::server::GatewayConfig {
+        home: t.home.clone(),
+        allow_weak_isolation: true,
+        allowed_uids: vec![],
+        max_connections: 4,
+    })
+    .unwrap();
     let sock = t.home.socket_path();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let s2 = sock.clone();
-    rt.spawn(async move { gw.serve(&s2, async { let _ = rx.await; }).await.unwrap() });
+    rt.spawn(async move {
+        gw.serve(&s2, async {
+            let _ = rx.await;
+        })
+        .await
+        .unwrap()
+    });
     for _ in 0..100 {
         if sock.exists() {
             break;
@@ -262,10 +427,17 @@ fn invoke_goes_through_gateway_and_never_returns_credential() {
     let mut s = server(&t);
     let r = call(&mut s, "services_list", json!({}));
     assert_eq!(r["structuredContent"]["services"][0]["name"], "llm", "{r}");
-    let r = call(&mut s, "services_invoke", json!({"service": "llm", "operation": "models"}));
+    let r = call(
+        &mut s,
+        "services_invoke",
+        json!({"service": "llm", "operation": "models"}),
+    );
     assert_eq!(r["isError"], false, "{r}");
     assert_eq!(r["structuredContent"]["status"], 200);
-    assert_eq!(mock.requests()[0].header("authorization"), Some(format!("Bearer {CANARY_DEV}").as_str()));
+    assert_eq!(
+        mock.requests()[0].header("authorization"),
+        Some(format!("Bearer {CANARY_DEV}").as_str())
+    );
     let _ = tx.send(());
     // audit: MCP calls recorded, no canary anywhere in the chain
     let events = aegis_core::audit::query(&reg, &Default::default()).unwrap();

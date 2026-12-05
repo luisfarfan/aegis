@@ -15,7 +15,7 @@
 mod tools;
 
 use aegis_core::paths::AegisHome;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use zeroize::Zeroizing;
@@ -76,7 +76,12 @@ fn supported() -> Vec<&'static str> {
 impl Server {
     pub fn new(home: AegisHome, token: Option<Zeroizing<String>>) -> Self {
         let socket = home.socket_path();
-        Self { home, token, socket, legacy_version: None }
+        Self {
+            home,
+            token,
+            socket,
+            legacy_version: None,
+        }
     }
 
     pub fn with_socket(mut self, socket: PathBuf) -> Self {
@@ -91,10 +96,20 @@ impl Server {
             Err(_) => return Some(rpc_error(Value::Null, ERR_PARSE, "Parse error", None)),
         };
         let Some(obj) = msg.as_object() else {
-            return Some(rpc_error(Value::Null, ERR_INVALID_REQUEST, "Invalid Request: batches are not supported", None));
+            return Some(rpc_error(
+                Value::Null,
+                ERR_INVALID_REQUEST,
+                "Invalid Request: batches are not supported",
+                None,
+            ));
         };
         if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-            return Some(rpc_error(obj.get("id").cloned().unwrap_or(Value::Null), ERR_INVALID_REQUEST, "Invalid Request", None));
+            return Some(rpc_error(
+                obj.get("id").cloned().unwrap_or(Value::Null),
+                ERR_INVALID_REQUEST,
+                "Invalid Request",
+                None,
+            ));
         }
         let method = obj.get("method").and_then(Value::as_str).unwrap_or("");
         let params = obj.get("params").cloned().unwrap_or(json!({}));
@@ -110,8 +125,15 @@ impl Server {
 
     fn dispatch(&mut self, id: Value, method: &str, params: &Value) -> Value {
         if method == "initialize" {
-            let requested = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
-            let v = if LEGACY.contains(&requested) { requested } else { LEGACY[0] };
+            let requested = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let v = if LEGACY.contains(&requested) {
+                requested
+            } else {
+                LEGACY[0]
+            };
             self.legacy_version = Some(v.to_string());
             return rpc_result(
                 id,
@@ -130,11 +152,23 @@ impl Server {
             Some(Value::String(v)) if v == LATEST => Era::Modern,
             Some(Value::String(v)) if LEGACY.contains(&v.as_str()) => Era::Legacy,
             Some(other) => {
-                return rpc_error(id, ERR_UNSUPPORTED_VERSION, "Unsupported protocol version", Some(json!({"supported": supported(), "requested": other})));
+                return rpc_error(
+                    id,
+                    ERR_UNSUPPORTED_VERSION,
+                    "Unsupported protocol version",
+                    Some(json!({"supported": supported(), "requested": other})),
+                );
             }
             None if self.legacy_version.is_some() => Era::Legacy,
             None if method == "ping" => Era::Legacy,
-            None => return rpc_error(id, ERR_INVALID_REQUEST, "Server not initialized: send initialize, or use the 2026-07-28 per-request _meta protocol version", None),
+            None => {
+                return rpc_error(
+                    id,
+                    ERR_INVALID_REQUEST,
+                    "Server not initialized: send initialize, or use the 2026-07-28 per-request _meta protocol version",
+                    None,
+                );
+            }
         };
         let finish = |mut r: Value| {
             if era == Era::Modern {
@@ -184,7 +218,8 @@ impl Server {
         let mut buf = Vec::new();
         loop {
             buf.clear();
-            let n = std::io::Read::take(&mut input, MAX_LINE as u64 + 1).read_until(b'\n', &mut buf)?;
+            let n =
+                std::io::Read::take(&mut input, MAX_LINE as u64 + 1).read_until(b'\n', &mut buf)?;
             if n == 0 {
                 return Ok(());
             }
@@ -217,10 +252,16 @@ pub fn guard_output(payload: Value, is_error: bool) -> (Value, bool) {
     let hits = aegis_core::discovery::classify::detect_in_text(&s.replace("\\n", "\n"));
     if !hits.is_empty() {
         let kinds: Vec<&str> = hits.iter().map(|(k, _)| *k).collect();
-        return (json!({"error": "output withheld: it matched a credential pattern", "detectors": kinds}), true);
+        return (
+            json!({"error": "output withheld: it matched a credential pattern", "detectors": kinds}),
+            true,
+        );
     }
     if s.len() > MAX_OUTPUT {
-        return (json!({"error": "output too large; narrow the query (use limit or filters)"}), true);
+        return (
+            json!({"error": "output too large; narrow the query (use limit or filters)"}),
+            true,
+        );
     }
     (payload, is_error)
 }

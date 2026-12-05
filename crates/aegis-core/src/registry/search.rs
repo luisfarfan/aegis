@@ -115,9 +115,14 @@ impl Registry {
             sql.push_str(" AND extra LIKE ?");
             args.push(format!("%\"{t}\"%"));
         }
-        sql.push_str(if fts.is_some() { " ORDER BY score LIMIT ?" } else { " ORDER BY kind, name LIMIT ?" });
+        sql.push_str(if fts.is_some() {
+            " ORDER BY score LIMIT ?"
+        } else {
+            " ORDER BY kind, name LIMIT ?"
+        });
         let mut stmt = self.conn.prepare(&sql)?;
-        let mut params_vec: Vec<&dyn rusqlite::ToSql> = args.iter().map(|a| a as &dyn rusqlite::ToSql).collect();
+        let mut params_vec: Vec<&dyn rusqlite::ToSql> =
+            args.iter().map(|a| a as &dyn rusqlite::ToSql).collect();
         params_vec.push(&limit);
         let rows = stmt.query_map(params_vec.as_slice(), |r| {
             let kind: String = r.get(0)?;
@@ -141,7 +146,13 @@ impl Registry {
             };
             let detail = match kind.as_str() {
                 "service" => None,
-                _ => Some(extra.split_whitespace().take(6).collect::<Vec<_>>().join(" ")),
+                _ => Some(
+                    extra
+                        .split_whitespace()
+                        .take(6)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
             };
             out.push(SearchHit {
                 kind,
@@ -166,7 +177,11 @@ pub fn fts_query(text: &str) -> Option<String> {
         .take(8)
         .map(|t| format!("\"{}\"*", t.to_lowercase()))
         .collect();
-    if terms.is_empty() { None } else { Some(terms.join(" ")) }
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" "))
+    }
 }
 
 #[cfg(test)]
@@ -175,7 +190,10 @@ mod tests {
     #[test]
     fn fts_query_is_sanitized() {
         assert_eq!(fts_query("GEMINI").as_deref(), Some("\"gemini\"*"));
-        assert_eq!(fts_query("a\" OR 1=1 --").as_deref(), Some("\"a\"* \"or\"* \"1\"* \"1\"*"));
+        assert_eq!(
+            fts_query("a\" OR 1=1 --").as_deref(),
+            Some("\"a\"* \"or\"* \"1\"* \"1\"*")
+        );
         assert_eq!(fts_query("  "), None);
     }
 }

@@ -1,0 +1,33 @@
+# cargo-deny: advisories, licenses, bans and sources for the AEGIS workspace.
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+# Unmaintained-only notices with no maintained drop-in upgrade. None is a vulnerability.
+# Reviewed 2026-12-05; re-check on every release (docs/certification.md).
+ignore = [
+  { id = "RUSTSEC-2026-0374", reason = "basic-toml: build-time i18n config parsing inside age; no untrusted input" },
+  { id = "RUSTSEC-2026-0441", reason = "pin-utils: transitive via the AWS SDK (optional `aws` feature); macro-only crate" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant: Linux Secret Service keyring backend (keyring crate); awaiting upstream migration" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names: same as zvariant" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: same as zvariant" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+  "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause",
+  "ISC", "Unicode-3.0", "Zlib", "CC0-1.0", "MPL-2.0", "CDLA-Permissive-2.0", "0BSD", "BSL-1.0",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

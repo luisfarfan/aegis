@@ -63,16 +63,21 @@ pub fn rebuild_edges(reg: &Registry) -> Result<()> {
     )?;
     // services → secret (from applied service manifests)
     let mut st = c.prepare("SELECT name, manifest FROM services")?;
-    let svcs: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let svcs: Vec<(String, String)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     drop(st);
     for (name, manifest) in svcs {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&manifest) {
-            if let Some(r) = v.get("credential").and_then(|c| c.get("ref")).and_then(|r| r.as_str()) {
-                c.execute(
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&manifest)
+            && let Some(r) = v
+                .get("credential")
+                .and_then(|c| c.get("ref"))
+                .and_then(|r| r.as_str())
+        {
+            c.execute(
                     "INSERT OR IGNORE INTO edges VALUES('service', ?1, 'uses', 'secret', ?2, 'confirmed', 'service manifest')",
                     params![name, r],
                 )?;
-            }
         }
     }
     c.execute(
@@ -117,7 +122,9 @@ fn worktrees_of(reg: &Registry, project_id: i64) -> Result<Vec<String>> {
     let mut st = reg.conn.prepare(
         "SELECT DISTINCT w.path FROM files f JOIN worktrees w ON w.id=f.worktree_id WHERE f.project_id=?1 AND f.deleted=0 AND w.missing=0 ORDER BY 1",
     )?;
-    let v = st.query_map([project_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let v = st
+        .query_map([project_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(v)
 }
 
@@ -125,18 +132,32 @@ fn worktrees_of(reg: &Registry, project_id: i64) -> Result<Vec<String>> {
 pub fn impact(reg: &Registry, secret_ref: &str) -> Result<Impact> {
     let (provider, fp): (String, Option<String>) = reg
         .conn
-        .query_row("SELECT provider, fingerprint FROM secrets WHERE ref=?1", [secret_ref], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row(
+            "SELECT provider, fingerprint FROM secrets WHERE ref=?1",
+            [secret_ref],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .map_err(|_| Error::not_found(format!("secret {secret_ref} not found")))?;
     let mut consumers = vec![];
     let mut st = reg.conn.prepare(
         "SELECT CAST(e.src_id AS INTEGER), p.name, e.rel, e.confidence, e.evidence FROM edges e JOIN projects p ON p.id=CAST(e.src_id AS INTEGER)
          WHERE e.src_kind='project' AND e.dst_kind='secret' AND e.dst_id=?1",
     )?;
-    let rows: Vec<(i64, String, String, String, Option<String>)> =
-        st.query_map([secret_ref], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+    let rows: Vec<(i64, String, String, String, Option<String>)> = st
+        .query_map([secret_ref], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     drop(st);
     for (pid, name, rel, conf, ev) in rows {
-        consumers.push(Consumer { project_id: pid, project: name, relation: rel, confidence: conf, evidence: ev, worktrees: worktrees_of(reg, pid)? });
+        consumers.push(Consumer {
+            project_id: pid,
+            project: name,
+            relation: rel,
+            confidence: conf,
+            evidence: ev,
+            worktrees: worktrees_of(reg, pid)?,
+        });
     }
     let mut copies = vec![];
     if let Some(fp) = &fp {
@@ -144,27 +165,54 @@ pub fn impact(reg: &Registry, secret_ref: &str) -> Result<Impact> {
             "SELECT p.id, p.name, f.path, o.line, o.name, o.environment FROM occurrences o JOIN files f ON f.id=o.file_id AND f.deleted=0
              LEFT JOIN projects p ON p.id=o.project_id WHERE o.fingerprint=?1 ORDER BY f.path",
         )?;
-        let rows: Vec<(Option<i64>, Option<String>, String, Option<i64>, String, Option<String>)> =
-            st.query_map([fp], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<rusqlite::Result<_>>()?;
+        let rows: Vec<(
+            Option<i64>,
+            Option<String>,
+            String,
+            Option<i64>,
+            String,
+            Option<String>,
+        )> = st
+            .query_map([fp], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
         drop(st);
         for (pid, pname, file, line, name, env) in rows {
-            if let Some(pid) = pid {
-                if !consumers.iter().any(|c| c.project_id == pid) {
-                    consumers.push(Consumer {
-                        project_id: pid,
-                        project: pname.clone().unwrap_or_default(),
-                        relation: "holds_copy".into(),
-                        confidence: "inferred".into(),
-                        evidence: Some(format!("{name} has the same value")),
-                        worktrees: worktrees_of(reg, pid)?,
-                    });
-                }
+            if let Some(pid) = pid
+                && !consumers.iter().any(|c| c.project_id == pid)
+            {
+                consumers.push(Consumer {
+                    project_id: pid,
+                    project: pname.clone().unwrap_or_default(),
+                    relation: "holds_copy".into(),
+                    confidence: "inferred".into(),
+                    evidence: Some(format!("{name} has the same value")),
+                    worktrees: worktrees_of(reg, pid)?,
+                });
             }
-            copies.push(Location { project: pname, file, line, name, environment: env });
+            copies.push(Location {
+                project: pname,
+                file,
+                line,
+                name,
+                environment: env,
+            });
         }
     }
-    let mut st = reg.conn.prepare("SELECT src_id FROM edges WHERE src_kind='service' AND dst_kind='secret' AND dst_id=?1")?;
-    let services = st.query_map([secret_ref], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut st = reg.conn.prepare(
+        "SELECT src_id FROM edges WHERE src_kind='service' AND dst_kind='secret' AND dst_id=?1",
+    )?;
+    let services = st
+        .query_map([secret_ref], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Impact {
         reference: secret_ref.to_string(),
         provider,
@@ -186,14 +234,20 @@ pub struct Requirement {
 }
 
 /// "What does this project need?" with satisfaction status for an environment.
-pub fn project_requirements(reg: &Registry, project_id: i64, environment: Option<&str>) -> Result<Vec<Requirement>> {
+pub fn project_requirements(
+    reg: &Registry,
+    project_id: i64,
+    environment: Option<&str>,
+) -> Result<Vec<Requirement>> {
     let env = environment.map(crate::registry::model::normalize_env);
     let mut reqs: BTreeMap<String, Requirement> = BTreeMap::new();
     let mut st = reg.conn.prepare(
         "SELECT o.name, f.kind, o.role FROM occurrences o JOIN files f ON f.id=o.file_id AND f.deleted=0
          WHERE o.project_id=?1 AND o.role IN ('requirement','reference')",
     )?;
-    let rows: Vec<(String, String, String)> = st.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    let rows: Vec<(String, String, String)> = st
+        .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     drop(st);
     for (name, kind, role) in rows {
         let e = reqs.entry(name.clone()).or_insert(Requirement {
@@ -212,15 +266,27 @@ pub fn project_requirements(reg: &Registry, project_id: i64, environment: Option
         }
     }
     // manifest bindings are requirements too
-    let mut st = reg.conn.prepare("SELECT key, environment, ref, access, required FROM bindings WHERE project_id=?1")?;
-    let binds: Vec<(String, String, Option<String>, String, bool)> =
-        st.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? != 0)))?.collect::<rusqlite::Result<_>>()?;
+    let mut st = reg.conn.prepare(
+        "SELECT key, environment, ref, access, required FROM bindings WHERE project_id=?1",
+    )?;
+    let binds: Vec<(String, String, Option<String>, String, bool)> = st
+        .query_map([project_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get::<_, i64>(4)? != 0,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     drop(st);
     for (key, benv, r, access, required) in binds {
-        if let Some(e) = &env {
-            if &benv != e && benv != "any" {
-                continue;
-            }
+        if let Some(e) = &env
+            && &benv != e
+            && benv != "any"
+        {
+            continue;
         }
         let e = reqs.entry(key.clone()).or_insert(Requirement {
             name: key,
@@ -234,7 +300,10 @@ pub fn project_requirements(reg: &Registry, project_id: i64, environment: Option
         if !e.sources.contains(&"aegis_manifest".to_string()) {
             e.sources.push("aegis_manifest".into());
         }
-        e.bound = Some(r.map(|r| format!("{access}:{r}")).unwrap_or_else(|| format!("{access}:literal")));
+        e.bound = Some(
+            r.map(|r| format!("{access}:{r}"))
+                .unwrap_or_else(|| format!("{access}:literal")),
+        );
         if !required && e.status == "missing" {
             e.status = "optional".into();
         }
@@ -243,8 +312,11 @@ pub fn project_requirements(reg: &Registry, project_id: i64, environment: Option
         "SELECT o.name, f.path, o.environment, o.value_kind FROM occurrences o JOIN files f ON f.id=o.file_id AND f.deleted=0
          WHERE o.project_id=?1 AND o.role='definition'",
     )?;
-    let defs: Vec<(String, String, Option<String>, Option<String>)> =
-        st.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+    let defs: Vec<(String, String, Option<String>, Option<String>)> = st
+        .query_map([project_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     for (name, path, denv, vk) in defs {
         if let Some(r) = reqs.get_mut(&name) {
             let env_ok = match (&env, &denv) {
@@ -287,8 +359,25 @@ pub fn duplicates(reg: &Registry) -> Result<Vec<DuplicateGroup>> {
                                  WHERE o2.fingerprint IS NOT NULL GROUP BY o2.fingerprint HAVING COUNT(DISTINCT o2.file_id) > 1)
          ORDER BY o.fingerprint, f.path",
     )?;
-    let rows: Vec<(String, Option<String>, String, Option<i64>, String, Option<String>)> =
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<rusqlite::Result<_>>()?;
+    let rows: Vec<(
+        String,
+        Option<String>,
+        String,
+        Option<i64>,
+        String,
+        Option<String>,
+    )> = st
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     let mut groups: BTreeMap<String, DuplicateGroup> = BTreeMap::new();
     for (fp, project, file, line, name, env) in rows {
         let g = groups.entry(fp.clone()).or_insert(DuplicateGroup {
@@ -301,16 +390,26 @@ pub fn duplicates(reg: &Registry) -> Result<Vec<DuplicateGroup>> {
         if !g.names.contains(&name) {
             g.names.push(name.clone());
         }
-        if let Some(p) = &project {
-            if !g.projects.contains(p) {
-                g.projects.push(p.clone());
-            }
+        if let Some(p) = &project
+            && !g.projects.contains(p)
+        {
+            g.projects.push(p.clone());
         }
-        g.locations.push(Location { project, file, line, name, environment: env });
+        g.locations.push(Location {
+            project,
+            file,
+            line,
+            name,
+            environment: env,
+        });
     }
     for (fp, g) in groups.iter_mut() {
-        let mut st = reg.conn.prepare("SELECT ref FROM secrets WHERE fingerprint=?1")?;
-        g.secret_refs = st.query_map([fp], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = reg
+            .conn
+            .prepare("SELECT ref FROM secrets WHERE fingerprint=?1")?;
+        g.secret_refs = st
+            .query_map([fp], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
     }
     Ok(groups.into_values().collect())
 }
@@ -367,7 +466,9 @@ pub fn name_collisions(reg: &Registry) -> Result<Vec<NameCollision>> {
         Ok(NameCollision {
             name: r.get(0)?,
             distinct_values: r.get::<_, i64>(1)? as usize,
-            projects: p.map(|p| p.split(',').map(str::to_string).collect()).unwrap_or_default(),
+            projects: p
+                .map(|p| p.split(',').map(str::to_string).collect())
+                .unwrap_or_default(),
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -403,8 +504,18 @@ pub fn export(reg: &Registry, focus: Option<&str>, limit: usize) -> Result<Graph
         "SELECT e.src_kind, e.src_id, e.rel, e.dst_kind, e.dst_id, e.confidence FROM edges e
          WHERE e.dst_kind != 'name' OR EXISTS (SELECT 1 FROM occurrences o WHERE o.name=e.dst_id AND o.classification='credential')",
     )?;
-    let all: Vec<(String, String, String, String, String, String)> =
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<rusqlite::Result<_>>()?;
+    let all: Vec<(String, String, String, String, String, String)> = st
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     let id = |k: &str, i: &str| format!("{k}:{i}");
     let mut keep: Vec<&(String, String, String, String, String, String)> = all.iter().collect();
     if let Some(f) = focus {
@@ -428,11 +539,17 @@ pub fn export(reg: &Registry, focus: Option<&str>, limit: usize) -> Result<Graph
     keep.truncate(limit);
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     let mut st = reg.conn.prepare("SELECT id, name FROM projects")?;
-    let projects: BTreeMap<String, String> =
-        st.query_map([], |r| Ok((r.get::<_, i64>(0)?.to_string(), r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let projects: BTreeMap<String, String> = st
+        .query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?.to_string(), r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     let mut st = reg.conn.prepare("SELECT id, path FROM files")?;
-    let files: BTreeMap<String, String> =
-        st.query_map([], |r| Ok((r.get::<_, i64>(0)?.to_string(), r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let files: BTreeMap<String, String> = st
+        .query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?.to_string(), r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     let mut nodes = BTreeMap::new();
     let mut edges = vec![];
     for e in keep {
@@ -440,18 +557,36 @@ pub fn export(reg: &Registry, focus: Option<&str>, limit: usize) -> Result<Graph
             let nid = id(k, i);
             let label = match k.as_str() {
                 "project" => projects.get(i).cloned().unwrap_or_else(|| i.clone()),
-                "file" => files.get(i).and_then(|p| p.rsplit('/').next().map(str::to_string)).unwrap_or_else(|| i.clone()),
+                "file" => files
+                    .get(i)
+                    .and_then(|p| p.rsplit('/').next().map(str::to_string))
+                    .unwrap_or_else(|| i.clone()),
                 "value" => format!("value #{}", &i[..i.len().min(8)]),
                 _ => i.clone(),
             };
             names.insert(nid.clone(), label.clone());
-            nodes.entry(nid.clone()).or_insert(GraphNode { id: nid, kind: k.clone(), label });
+            nodes.entry(nid.clone()).or_insert(GraphNode {
+                id: nid,
+                kind: k.clone(),
+                label,
+            });
         }
-        edges.push(GraphEdge { source: id(&e.0, &e.1), target: id(&e.3, &e.4), rel: e.2.clone(), confidence: e.5.clone() });
+        edges.push(GraphEdge {
+            source: id(&e.0, &e.1),
+            target: id(&e.3, &e.4),
+            rel: e.2.clone(),
+            confidence: e.5.clone(),
+        });
     }
-    Ok(GraphView { nodes: nodes.into_values().collect(), edges, truncated })
+    Ok(GraphView {
+        nodes: nodes.into_values().collect(),
+        edges,
+        truncated,
+    })
 }
 
 pub fn edge_count(reg: &Registry) -> Result<i64> {
-    Ok(reg.conn.query_row("SELECT COUNT(*) FROM edges", params![], |r| r.get(0))?)
+    Ok(reg
+        .conn
+        .query_row("SELECT COUNT(*) FROM edges", params![], |r| r.get(0))?)
 }

@@ -22,16 +22,23 @@ impl std::fmt::Debug for Fingerprinter {
 impl Fingerprinter {
     /// Fingerprints for secret values (key lives encrypted in the vault).
     pub fn for_values(key: [u8; 32]) -> Self {
-        Self { key: Zeroizing::new(key), domain: b"aegis.fp.v1\0" }
+        Self {
+            key: Zeroizing::new(key),
+            domain: b"aegis.fp.v1\0",
+        }
     }
     /// Digests for change detection of scanned files (key in keys/scan.key).
     pub fn for_files(key: [u8; 32]) -> Self {
-        Self { key: Zeroizing::new(key), domain: b"aegis.file.v1\0" }
+        Self {
+            key: Zeroizing::new(key),
+            domain: b"aegis.file.v1\0",
+        }
     }
 
     /// 128-bit hex fingerprint.
     pub fn fingerprint(&self, value: &[u8]) -> String {
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(&self.key[..]).expect("hmac accepts any key length");
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(&self.key[..])
+            .expect("hmac accepts any key length");
         mac.update(self.domain);
         mac.update(value);
         let out = mac.finalize().into_bytes();
@@ -64,6 +71,9 @@ mod tests {
         // not a plain sha256 of the value
         assert!(!sha256_hex(b"hunter2").starts_with(&a.fingerprint(b"hunter2")));
         // domain separation between value fingerprints and file digests
-        assert_ne!(Fingerprinter::for_files([1; 32]).fingerprint(b"x"), a.fingerprint(b"x"));
+        assert_ne!(
+            Fingerprinter::for_files([1; 32]).fingerprint(b"x"),
+            a.fingerprint(b"x")
+        );
     }
 }

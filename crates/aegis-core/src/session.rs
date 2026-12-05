@@ -7,10 +7,10 @@
 use crate::error::{Code, Error, Result};
 use crate::fingerprint::sha256_hex;
 use crate::policy::{self, Decision, Request};
-use crate::registry::model::{normalize_env, PrincipalKind};
 use crate::registry::Registry;
+use crate::registry::model::{PrincipalKind, normalize_env};
 use base64::Engine;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -52,7 +52,10 @@ fn new_token() -> Zeroizing<String> {
     use rand::RngCore;
     let mut b = [0u8; 32];
     rand::rng().fill_bytes(&mut b);
-    let t = Zeroizing::new(format!("{TOKEN_PREFIX}{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)));
+    let t = Zeroizing::new(format!(
+        "{TOKEN_PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+    ));
     b.iter_mut().for_each(|x| *x = 0);
     t
 }
@@ -86,46 +89,87 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
     })
 }
 
-const COLS: &str = "id, kind, principal, scope, created_at, expires_at, revoked_at, created_by, note";
+const COLS: &str =
+    "id, kind, principal, scope, created_at, expires_at, revoked_at, created_by, note";
 
 /// Issue a session. Only humans issue sessions; `kind` must be agent or ci.
-pub fn create(reg: &Registry, kind: PrincipalKind, principal: &str, ttl_secs: i64, scope: Scope, created_by: &str, note: Option<&str>) -> Result<IssuedSession> {
+pub fn create(
+    reg: &Registry,
+    kind: PrincipalKind,
+    principal: &str,
+    ttl_secs: i64,
+    scope: Scope,
+    created_by: &str,
+    note: Option<&str>,
+) -> Result<IssuedSession> {
     if !matches!(kind, PrincipalKind::Agent | PrincipalKind::Ci) {
-        return Err(Error::invalid("sessions can only be issued to agents or CI pipelines"));
+        return Err(Error::invalid(
+            "sessions can only be issued to agents or CI pipelines",
+        ));
     }
-    if principal.is_empty() || principal.len() > 64 || !principal.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
-        return Err(Error::invalid("principal name must be 1-64 chars of [A-Za-z0-9._-]"));
+    if principal.is_empty()
+        || principal.len() > 64
+        || !principal
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(Error::invalid(
+            "principal name must be 1-64 chars of [A-Za-z0-9._-]",
+        ));
     }
     if !(60..=30 * 86400).contains(&ttl_secs) {
-        return Err(Error::invalid("session TTL must be between 1 minute and 30 days"));
+        return Err(Error::invalid(
+            "session TTL must be between 1 minute and 30 days",
+        ));
     }
     let token = new_token();
     let id = format!("ses_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let now = crate::paths::now();
     let exp = now + time::Duration::seconds(ttl_secs);
-    let scope = Scope { environments: scope.environments.iter().map(|e| normalize_env(e)).collect(), ..scope };
+    let scope = Scope {
+        environments: scope
+            .environments
+            .iter()
+            .map(|e| normalize_env(e))
+            .collect(),
+        ..scope
+    };
     reg.conn.execute(
         "INSERT INTO sessions(id, token_hash, kind, principal, scope, created_at, expires_at, created_by, note) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![id, sha256_hex(token.as_bytes()), kind.as_str(), principal, serde_json::to_string(&scope)?, crate::paths::fmt_ts(now), crate::paths::fmt_ts(exp), created_by, note],
     )?;
-    Ok(IssuedSession { session: get(reg, &id)?, token })
+    Ok(IssuedSession {
+        session: get(reg, &id)?,
+        token,
+    })
 }
 
 pub fn get(reg: &Registry, id: &str) -> Result<Session> {
     reg.conn
-        .query_row(&format!("SELECT {COLS} FROM sessions WHERE id=?1"), [id], row)
+        .query_row(
+            &format!("SELECT {COLS} FROM sessions WHERE id=?1"),
+            [id],
+            row,
+        )
         .optional()?
         .ok_or_else(|| Error::not_found(format!("session {id} not found")))
 }
 
 pub fn list(reg: &Registry, include_inactive: bool) -> Result<Vec<Session>> {
-    let mut st = reg.conn.prepare(&format!("SELECT {COLS} FROM sessions ORDER BY created_at DESC LIMIT 500"))?;
+    let mut st = reg.conn.prepare(&format!(
+        "SELECT {COLS} FROM sessions ORDER BY created_at DESC LIMIT 500"
+    ))?;
     let v: Vec<Session> = st.query_map([], row)?.collect::<rusqlite::Result<_>>()?;
-    Ok(v.into_iter().filter(|s| include_inactive || s.status == "active").collect())
+    Ok(v.into_iter()
+        .filter(|s| include_inactive || s.status == "active")
+        .collect())
 }
 
 pub fn revoke(reg: &Registry, id: &str) -> Result<Session> {
-    let n = reg.conn.execute("UPDATE sessions SET revoked_at=?1 WHERE id=?2 AND revoked_at IS NULL", params![crate::paths::now_rfc3339(), id])?;
+    let n = reg.conn.execute(
+        "UPDATE sessions SET revoked_at=?1 WHERE id=?2 AND revoked_at IS NULL",
+        params![crate::paths::now_rfc3339(), id],
+    )?;
     if n == 0 {
         get(reg, id)?; // not found → error
     }
@@ -139,7 +183,11 @@ pub fn authenticate(reg: &Registry, token: &str) -> Result<Session> {
     }
     let s = reg
         .conn
-        .query_row(&format!("SELECT {COLS} FROM sessions WHERE token_hash=?1"), [sha256_hex(token.as_bytes())], row)
+        .query_row(
+            &format!("SELECT {COLS} FROM sessions WHERE token_hash=?1"),
+            [sha256_hex(token.as_bytes())],
+            row,
+        )
         .optional()?
         .ok_or_else(|| Error::denied("invalid session token"))?;
     match s.status.as_str() {
@@ -170,24 +218,37 @@ pub fn authorize(reg: &Registry, s: &Session, mut req: Request) -> Result<Decisi
         || !in_scope(&s.scope.environments, req.environment.as_deref(), true)
         || !in_scope(&s.scope.services, req.service.as_deref(), false)
     {
-        return Ok(Decision { allowed: false, rule: None, requires_approval: false, max_session_ttl_secs: None, reason: "outside the session scope".into() });
+        return Ok(Decision {
+            allowed: false,
+            rule: None,
+            requires_approval: false,
+            max_session_ttl_secs: None,
+            reason: "outside the session scope".into(),
+        });
     }
     let p = policy::active(reg)?;
     let mut d = p.evaluate(&req);
     if !d.allowed {
         return Ok(d);
     }
-    if let Some(max) = d.max_session_ttl_secs {
-        if let Some(created) = crate::paths::parse_ts(&s.created_at) {
-            if crate::paths::now() > created + time::Duration::seconds(max) {
-                d.allowed = false;
-                d.reason = format!("session exceeds the maximum TTL allowed by rule '{}'", d.rule.clone().unwrap_or_default());
-                return Ok(d);
-            }
-        }
+    if let Some(max) = d.max_session_ttl_secs
+        && let Some(created) = crate::paths::parse_ts(&s.created_at)
+        && crate::paths::now() > created + time::Duration::seconds(max)
+    {
+        d.allowed = false;
+        d.reason = format!(
+            "session exceeds the maximum TTL allowed by rule '{}'",
+            d.rule.clone().unwrap_or_default()
+        );
+        return Ok(d);
     }
-    if d.requires_approval && req.operation != "access.request" && req.operation != "inventory.read" {
-        let target = req.service.clone().or(req.secret.clone()).unwrap_or_default();
+    if d.requires_approval && req.operation != "access.request" && req.operation != "inventory.read"
+    {
+        let target = req
+            .service
+            .clone()
+            .or(req.secret.clone())
+            .unwrap_or_default();
         let approved: Option<String> = reg
             .conn
             .query_row(
@@ -223,12 +284,22 @@ pub struct AccessRequest {
     pub decided_by: Option<String>,
 }
 
-pub fn request_access(reg: &Registry, s: &Session, target_kind: &str, target: &str, operation: &str, environment: Option<&str>, reason: Option<&str>) -> Result<AccessRequest> {
+pub fn request_access(
+    reg: &Registry,
+    s: &Session,
+    target_kind: &str,
+    target: &str,
+    operation: &str,
+    environment: Option<&str>,
+    reason: Option<&str>,
+) -> Result<AccessRequest> {
     if !matches!(target_kind, "service" | "secret") {
         return Err(Error::invalid("target_kind must be 'service' or 'secret'"));
     }
     if operation == "secret.read" && s.kind == PrincipalKind::Agent {
-        return Err(Error::denied("agents cannot request secret values; request a brokered service instead"));
+        return Err(Error::denied(
+            "agents cannot request secret values; request a brokered service instead",
+        ));
     }
     if target.is_empty() || target.len() > 256 {
         return Err(Error::invalid("invalid target"));
@@ -280,23 +351,37 @@ pub fn get_request(reg: &Registry, id: &str) -> Result<AccessRequest> {
         .ok_or_else(|| Error::not_found(format!("access request {id} not found")))
 }
 
-pub fn list_requests(reg: &Registry, session_id: Option<&str>, status_filter: Option<&str>) -> Result<Vec<AccessRequest>> {
+pub fn list_requests(
+    reg: &Registry,
+    session_id: Option<&str>,
+    status_filter: Option<&str>,
+) -> Result<Vec<AccessRequest>> {
     let mut st = reg.conn.prepare(&format!(
         "SELECT {RCOLS} FROM access_requests a JOIN sessions s ON s.id=a.session_id
          WHERE (?1 IS NULL OR a.session_id=?1) AND (?2 IS NULL OR a.status=?2) ORDER BY a.created_at DESC LIMIT 500"
     ))?;
-    let v = st.query_map(params![session_id, status_filter], rrow)?.collect::<rusqlite::Result<_>>()?;
+    let v = st
+        .query_map(params![session_id, status_filter], rrow)?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(v)
 }
 
 pub fn decide(reg: &Registry, id: &str, approve: bool, by: &str) -> Result<AccessRequest> {
     let r = get_request(reg, id)?;
     if r.status != "pending" {
-        return Err(Error::new(Code::Conflict, format!("request {id} is already {}", r.status)));
+        return Err(Error::new(
+            Code::Conflict,
+            format!("request {id} is already {}", r.status),
+        ));
     }
     reg.conn.execute(
         "UPDATE access_requests SET status=?1, decided_at=?2, decided_by=?3 WHERE id=?4",
-        params![if approve { "approved" } else { "denied" }, crate::paths::now_rfc3339(), by, id],
+        params![
+            if approve { "approved" } else { "denied" },
+            crate::paths::now_rfc3339(),
+            by,
+            id
+        ],
     )?;
     get_request(reg, id)
 }
@@ -307,18 +392,41 @@ mod tests {
     const P: &str = "version: 1\nrules:\n  - {id: a, effect: allow, principals: [{kind: agent, name: claude-code}], operations: [service.invoke, access.request, inventory.read], environments: [development], services: [gemini], require_approval: true}\n";
 
     fn req() -> Request {
-        Request { operation: "service.invoke".into(), environment: Some("dev".into()), service: Some("gemini".into()), ..Default::default() }
+        Request {
+            operation: "service.invoke".into(),
+            environment: Some("dev".into()),
+            service: Some("gemini".into()),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn lifecycle() {
         let reg = Registry::in_memory().unwrap();
         policy::apply(&reg, P, "t").unwrap();
-        let issued = create(&reg, PrincipalKind::Agent, "claude-code", 3600, Scope::default(), "admin", None).unwrap();
+        let issued = create(
+            &reg,
+            PrincipalKind::Agent,
+            "claude-code",
+            3600,
+            Scope::default(),
+            "admin",
+            None,
+        )
+        .unwrap();
         let s = authenticate(&reg, &issued.token).unwrap();
         // approval required
         assert!(!authorize(&reg, &s, req()).unwrap().allowed);
-        let ar = request_access(&reg, &s, "service", "gemini", "service.invoke", Some("development"), Some("tests")).unwrap();
+        let ar = request_access(
+            &reg,
+            &s,
+            "service",
+            "gemini",
+            "service.invoke",
+            Some("development"),
+            Some("tests"),
+        )
+        .unwrap();
         assert_eq!(ar.status, "pending");
         decide(&reg, &ar.id, true, "admin").unwrap();
         assert!(authorize(&reg, &s, req()).unwrap().allowed);
@@ -327,16 +435,35 @@ mod tests {
         let e = authenticate(&reg, &issued.token).unwrap_err();
         assert!(e.message.contains("revoked"));
         // stored hash only
-        let stored: String = reg.conn.query_row("SELECT token_hash FROM sessions", [], |r| r.get(0)).unwrap();
+        let stored: String = reg
+            .conn
+            .query_row("SELECT token_hash FROM sessions", [], |r| r.get(0))
+            .unwrap();
         assert!(!stored.contains(TOKEN_PREFIX));
     }
 
     #[test]
     fn expired_session_denied() {
         let reg = Registry::in_memory().unwrap();
-        let issued = create(&reg, PrincipalKind::Agent, "claude-code", 60, Scope::default(), "admin", None).unwrap();
-        reg.conn.execute("UPDATE sessions SET expires_at='2000-01-01T00:00:00Z'", []).unwrap();
-        assert!(authenticate(&reg, &issued.token).unwrap_err().message.contains("expired"));
+        let issued = create(
+            &reg,
+            PrincipalKind::Agent,
+            "claude-code",
+            60,
+            Scope::default(),
+            "admin",
+            None,
+        )
+        .unwrap();
+        reg.conn
+            .execute("UPDATE sessions SET expires_at='2000-01-01T00:00:00Z'", [])
+            .unwrap();
+        assert!(
+            authenticate(&reg, &issued.token)
+                .unwrap_err()
+                .message
+                .contains("expired")
+        );
         assert!(authenticate(&reg, "aegis_st_forged").is_err());
         assert!(authenticate(&reg, "not-a-token").is_err());
     }
@@ -345,10 +472,36 @@ mod tests {
     fn scope_restricts() {
         let reg = Registry::in_memory().unwrap();
         policy::apply(&reg, P, "t").unwrap();
-        let scope = Scope { services: vec!["other".into()], ..Default::default() };
-        let issued = create(&reg, PrincipalKind::Agent, "claude-code", 3600, scope, "admin", None).unwrap();
+        let scope = Scope {
+            services: vec!["other".into()],
+            ..Default::default()
+        };
+        let issued = create(
+            &reg,
+            PrincipalKind::Agent,
+            "claude-code",
+            3600,
+            scope,
+            "admin",
+            None,
+        )
+        .unwrap();
         let s = authenticate(&reg, &issued.token).unwrap();
-        assert_eq!(authorize(&reg, &s, req()).unwrap().reason, "outside the session scope");
-        assert!(request_access(&reg, &s, "secret", "aegis://x/development/y", "secret.read", None, None).is_err());
+        assert_eq!(
+            authorize(&reg, &s, req()).unwrap().reason,
+            "outside the session scope"
+        );
+        assert!(
+            request_access(
+                &reg,
+                &s,
+                "secret",
+                "aegis://x/development/y",
+                "secret.read",
+                None,
+                None
+            )
+            .is_err()
+        );
     }
 }

@@ -12,7 +12,7 @@
 
 use crate::discovery::classify;
 use crate::error::{Error, Result};
-use crate::registry::model::{normalize_env, Access, Classification};
+use crate::registry::model::{Access, Classification, normalize_env};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -37,7 +37,10 @@ impl ValueType {
             ValueType::String => true,
             ValueType::Url => url::Url::parse(v).is_ok(),
             ValueType::Integer => v.trim().parse::<i64>().is_ok(),
-            ValueType::Boolean => matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "false" | "1" | "0" | "yes" | "no"),
+            ValueType::Boolean => matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "true" | "false" | "1" | "0" | "yes" | "no"
+            ),
             ValueType::Port => v.trim().parse::<u16>().map(|p| p > 0).unwrap_or(false),
             ValueType::Json => serde_json::from_str::<serde_json::Value>(v).is_ok(),
         }
@@ -57,7 +60,11 @@ impl ValueType {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
-    #[serde(default, deserialize_with = "scalar_opt", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "scalar_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub value: Option<String>,
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
@@ -74,7 +81,11 @@ pub struct Entry {
     pub source: Source,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required: Option<bool>,
-    #[serde(default, deserialize_with = "scalar_opt", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "scalar_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub default: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
@@ -132,7 +143,9 @@ pub struct Manifest {
     pub profiles: BTreeMap<String, Profile>,
 }
 
-fn scalar_opt<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+fn scalar_opt<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
     let v: Option<serde_json::Value> = Option::deserialize(d)?;
     Ok(match v {
         None | Some(serde_json::Value::Null) => None,
@@ -155,12 +168,19 @@ pub struct SecretRef {
 
 impl SecretRef {
     pub fn to_uri(&self) -> String {
-        format!("{}://{}/{}/{}", self.scheme, self.namespace, self.environment, self.path)
+        format!(
+            "{}://{}/{}/{}",
+            self.scheme, self.namespace, self.environment, self.path
+        )
     }
 }
 
 fn valid_segment(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.')) && !s.starts_with('.')
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
+        && !s.starts_with('.')
 }
 
 /// Parse `aegis://<namespace>/<env>/<path...>`.
@@ -168,10 +188,16 @@ pub fn parse_ref(s: &str) -> Result<SecretRef> {
     if s.len() > 256 {
         return Err(Error::invalid("reference too long"));
     }
-    let rest = s.strip_prefix("aegis://").ok_or_else(|| Error::invalid(format!("unsupported reference scheme in '{s}' (expected aegis://)")))?;
+    let rest = s.strip_prefix("aegis://").ok_or_else(|| {
+        Error::invalid(format!(
+            "unsupported reference scheme in '{s}' (expected aegis://)"
+        ))
+    })?;
     let parts: Vec<&str> = rest.split('/').collect();
     if parts.len() < 3 || parts.iter().any(|p| !valid_segment(p)) {
-        return Err(Error::invalid(format!("invalid reference '{s}': expected aegis://<namespace>/<environment>/<path> with lowercase segments")));
+        return Err(Error::invalid(format!(
+            "invalid reference '{s}': expected aegis://<namespace>/<environment>/<path> with lowercase segments"
+        )));
     }
     Ok(SecretRef {
         scheme: "aegis".into(),
@@ -199,29 +225,49 @@ fn env_compatible(source_env: &str, target_env: &str) -> bool {
 // ---------------------------------------------------------------- loading
 
 pub fn load(path: &Path) -> Result<Manifest> {
-    let meta = std::fs::metadata(path).map_err(|e| crate::error::io_ctx(e, "cannot read manifest", path))?;
+    let meta = std::fs::metadata(path)
+        .map_err(|e| crate::error::io_ctx(e, "cannot read manifest", path))?;
     if meta.len() > MAX_MANIFEST_BYTES {
-        return Err(Error::invalid(format!("{} exceeds {} bytes", path.display(), MAX_MANIFEST_BYTES)));
+        return Err(Error::invalid(format!(
+            "{} exceeds {} bytes",
+            path.display(),
+            MAX_MANIFEST_BYTES
+        )));
     }
-    let s = std::fs::read_to_string(path).map_err(|e| crate::error::io_ctx(e, "cannot read manifest", path))?;
+    let s = std::fs::read_to_string(path)
+        .map_err(|e| crate::error::io_ctx(e, "cannot read manifest", path))?;
     parse(&s).map_err(|e| Error::invalid(format!("{}: {}", path.display(), e.message)))
 }
 
 pub fn parse(s: &str) -> Result<Manifest> {
     let m: Manifest = serde_norway::from_str(s).map_err(|e| {
-        let loc = e.location().map(|l| format!(" at line {}", l.line())).unwrap_or_default();
+        let loc = e
+            .location()
+            .map(|l| format!(" at line {}", l.line()))
+            .unwrap_or_default();
         // serde_norway messages name fields/types, never values of other fields
-        Error::invalid(format!("invalid aegis.yaml{loc}: {}", sanitize_yaml_error(&e.to_string())))
+        Error::invalid(format!(
+            "invalid aegis.yaml{loc}: {}",
+            sanitize_yaml_error(&e.to_string())
+        ))
     })?;
     if m.version != 1 {
-        return Err(Error::invalid(format!("unsupported manifest version {} (supported: 1)", m.version)));
+        return Err(Error::invalid(format!(
+            "unsupported manifest version {} (supported: 1)",
+            m.version
+        )));
     }
     Ok(m)
 }
 
 fn sanitize_yaml_error(s: &str) -> String {
     // Drop anything after "found" / quoting of input to avoid echoing values.
-    s.split(" at line").next().unwrap_or(s).chars().take(200).collect()
+    s.split(" at line")
+        .next()
+        .unwrap_or(s)
+        .chars()
+        .take(200)
+        .collect()
 }
 
 /// Locate the manifest for a directory: walks up to the enclosing worktree root.
@@ -251,58 +297,115 @@ pub struct Issue {
 }
 
 fn issue(sev: &str, key: Option<&str>, code: &str, msg: String) -> Issue {
-    Issue { severity: sev.into(), key: key.map(str::to_string), code: code.into(), message: msg }
+    Issue {
+        severity: sev.into(),
+        key: key.map(str::to_string),
+        code: code.into(),
+        message: msg,
+    }
 }
 
 /// Static validation of one manifest (no imports, no registry).
 pub fn validate_static(m: &Manifest) -> Vec<Issue> {
     let mut out = vec![];
     if !valid_project(&m.project) {
-        out.push(issue("error", None, "invalid_project", format!("project name '{}' must match [a-z0-9][a-z0-9._-]*", m.project)));
+        out.push(issue(
+            "error",
+            None,
+            "invalid_project",
+            format!(
+                "project name '{}' must match [a-z0-9][a-z0-9._-]*",
+                m.project
+            ),
+        ));
     }
-    let declared_envs: Option<BTreeSet<String>> = m.environments.as_ref().map(|v| v.iter().map(|e| normalize_env(e)).collect());
+    let declared_envs: Option<BTreeSet<String>> = m
+        .environments
+        .as_ref()
+        .map(|v| v.iter().map(|e| normalize_env(e)).collect());
     for (key, e) in &m.configuration {
         if !crate::discovery::dotenv::is_valid_key(key) || key.contains('.') || key.contains('-') {
-            out.push(issue("error", Some(key), "invalid_key", format!("'{key}' is not a valid environment variable name")));
+            out.push(issue(
+                "error",
+                Some(key),
+                "invalid_key",
+                format!("'{key}' is not a valid environment variable name"),
+            ));
         }
         check_source(&mut out, key, &e.source, e.value_type);
-        if e.alias.is_some() && (e.source != Source::default() || e.environments.is_some() || e.default.is_some()) {
-            out.push(issue("error", Some(key), "alias_with_source", format!("{key}: an alias cannot also define a source")));
+        if e.alias.is_some()
+            && (e.source != Source::default() || e.environments.is_some() || e.default.is_some())
+        {
+            out.push(issue(
+                "error",
+                Some(key),
+                "alias_with_source",
+                format!("{key}: an alias cannot also define a source"),
+            ));
         }
-        if let Some(a) = &e.alias {
-            if !m.configuration.contains_key(a) {
-                out.push(issue("error", Some(key), "broken_alias", format!("{key}: alias target '{a}' is not declared")));
-            }
+        if let Some(a) = &e.alias
+            && !m.configuration.contains_key(a)
+        {
+            out.push(issue(
+                "error",
+                Some(key),
+                "broken_alias",
+                format!("{key}: alias target '{a}' is not declared"),
+            ));
         }
         if let Some(d) = &e.default {
             if e.source.reference.is_some() {
-                out.push(issue("error", Some(key), "default_with_ref", format!("{key}: a ref cannot have a default (no implicit fallback)")));
+                out.push(issue(
+                    "error",
+                    Some(key),
+                    "default_with_ref",
+                    format!("{key}: a ref cannot have a default (no implicit fallback)"),
+                ));
             }
             let (class, _, det) = classify::classify(key, Some(d));
             if det.is_some() || class == Classification::Credential {
-                out.push(issue("error", Some(key), "secret_in_manifest", format!("{key}: defaults must not contain credentials")));
+                out.push(issue(
+                    "error",
+                    Some(key),
+                    "secret_in_manifest",
+                    format!("{key}: defaults must not contain credentials"),
+                ));
             }
-            if let Some(t) = e.value_type {
-                if !t.check(d) {
-                    out.push(issue("error", Some(key), "type_mismatch", format!("{key}: default is not a valid {}", t.as_str())));
-                }
+            if let Some(t) = e.value_type
+                && !t.check(d)
+            {
+                out.push(issue(
+                    "error",
+                    Some(key),
+                    "type_mismatch",
+                    format!("{key}: default is not a valid {}", t.as_str()),
+                ));
             }
         }
         if let Some(envs) = &e.environments {
             for (env, src) in envs {
                 let ne = normalize_env(env);
-                if let Some(decl) = &declared_envs {
-                    if !decl.contains(&ne) {
-                        out.push(issue("error", Some(key), "undeclared_environment", format!("{key}: environment '{env}' is not in `environments`")));
-                    }
+                if let Some(decl) = &declared_envs
+                    && !decl.contains(&ne)
+                {
+                    out.push(issue(
+                        "error",
+                        Some(key),
+                        "undeclared_environment",
+                        format!("{key}: environment '{env}' is not in `environments`"),
+                    ));
                 }
                 check_source(&mut out, key, src, e.value_type);
-                if let Some(r) = &src.reference {
-                    if let Some(re) = ref_environment(r) {
-                        if !env_compatible(&re, &ne) {
-                            out.push(issue("error", Some(key), "environment_mismatch", format!("{key}: environments.{env} points to a '{re}' reference")));
-                        }
-                    }
+                if let Some(r) = &src.reference
+                    && let Some(re) = ref_environment(r)
+                    && !env_compatible(&re, &ne)
+                {
+                    out.push(issue(
+                        "error",
+                        Some(key),
+                        "environment_mismatch",
+                        format!("{key}: environments.{env} points to a '{re}' reference"),
+                    ));
                 }
             }
         }
@@ -313,69 +416,125 @@ pub fn validate_static(m: &Manifest) -> Vec<Issue> {
         let mut cur = key.as_str();
         while let Some(next) = m.configuration.get(cur).and_then(|e| e.alias.as_deref()) {
             if !seen.insert(cur.to_string()) || next == key {
-                out.push(issue("error", Some(key), "alias_cycle", format!("{key}: alias cycle detected")));
+                out.push(issue(
+                    "error",
+                    Some(key),
+                    "alias_cycle",
+                    format!("{key}: alias cycle detected"),
+                ));
                 break;
             }
             cur = next;
         }
     }
     for (name, p) in &m.profiles {
-        if let Some(cmd) = &p.command {
-            if cmd.is_empty() {
-                out.push(issue("error", None, "empty_command", format!("profile {name}: command must not be empty")));
-            }
+        if let Some(cmd) = &p.command
+            && cmd.is_empty()
+        {
+            out.push(issue(
+                "error",
+                None,
+                "empty_command",
+                format!("profile {name}: command must not be empty"),
+            ));
         }
         if let Some(keys) = &p.keys {
             for k in keys {
                 if !m.configuration.contains_key(k) {
-                    out.push(issue("error", Some(k), "unknown_key", format!("profile {name}: key {k} is not declared")));
+                    out.push(issue(
+                        "error",
+                        Some(k),
+                        "unknown_key",
+                        format!("profile {name}: key {k} is not declared"),
+                    ));
                 }
             }
         }
     }
     for k in &m.exports {
         if !m.configuration.contains_key(k) {
-            out.push(issue("error", Some(k), "unknown_export", format!("export {k} is not declared")));
+            out.push(issue(
+                "error",
+                Some(k),
+                "unknown_export",
+                format!("export {k} is not declared"),
+            ));
         }
     }
     out
 }
 
 fn valid_project(p: &str) -> bool {
-    !p.is_empty() && p.len() <= 128 && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | '/'))
+    !p.is_empty()
+        && p.len() <= 128
+        && p.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | '/'))
 }
 
 fn check_source(out: &mut Vec<Issue>, key: &str, s: &Source, t: Option<ValueType>) {
     if s.value.is_some() && s.reference.is_some() {
-        out.push(issue("error", Some(key), "value_and_ref", format!("{key}: use either `value` or `ref`, not both")));
+        out.push(issue(
+            "error",
+            Some(key),
+            "value_and_ref",
+            format!("{key}: use either `value` or `ref`, not both"),
+        ));
     }
-    if let Some(r) = &s.reference {
-        if let Err(e) = parse_ref(r) {
-            out.push(issue("error", Some(key), "invalid_ref", format!("{key}: {}", e.message)));
-        }
+    if let Some(r) = &s.reference
+        && let Err(e) = parse_ref(r)
+    {
+        out.push(issue(
+            "error",
+            Some(key),
+            "invalid_ref",
+            format!("{key}: {}", e.message),
+        ));
     }
     match (s.access, &s.reference, &s.value) {
-        (Some(Access::Brokered | Access::Runtime), None, _) => {
-            out.push(issue("error", Some(key), "access_without_ref", format!("{key}: access runtime/brokered requires a `ref`")))
-        }
-        (Some(Access::Value), Some(_), _) => out.push(issue("error", Some(key), "ref_with_value_access", format!("{key}: refs use access runtime or brokered"))),
+        (Some(Access::Brokered | Access::Runtime), None, _) => out.push(issue(
+            "error",
+            Some(key),
+            "access_without_ref",
+            format!("{key}: access runtime/brokered requires a `ref`"),
+        )),
+        (Some(Access::Value), Some(_), _) => out.push(issue(
+            "error",
+            Some(key),
+            "ref_with_value_access",
+            format!("{key}: refs use access runtime or brokered"),
+        )),
         _ => {}
     }
     if s.service.is_some() && s.access != Some(Access::Brokered) {
-        out.push(issue("error", Some(key), "service_without_brokered", format!("{key}: `service` requires access: brokered")));
+        out.push(issue(
+            "error",
+            Some(key),
+            "service_without_brokered",
+            format!("{key}: `service` requires access: brokered"),
+        ));
     }
     if s.access == Some(Access::Brokered) && s.service.is_none() {
-        out.push(issue("warning", Some(key), "brokered_without_service", format!("{key}: brokered entries should name the gateway `service`")));
+        out.push(issue(
+            "warning",
+            Some(key),
+            "brokered_without_service",
+            format!("{key}: brokered entries should name the gateway `service`"),
+        ));
     }
     if let Some(v) = &s.value {
         let (class, _, det) = classify::classify(key, Some(v));
         if det.is_some() || (class == Classification::Credential && !v.is_empty()) {
             out.push(issue("error", Some(key), "secret_in_manifest", format!("{key}: aegis.yaml must not contain secret values; store it with `aegis import` and use `ref`")));
         }
-        if let Some(t) = t {
-            if !t.check(v) {
-                out.push(issue("error", Some(key), "type_mismatch", format!("{key}: value is not a valid {}", t.as_str())));
-            }
+        if let Some(t) = t
+            && !t.check(v)
+        {
+            out.push(issue(
+                "error",
+                Some(key),
+                "type_mismatch",
+                format!("{key}: value is not a valid {}", t.as_str()),
+            ));
         }
     }
 }
@@ -386,9 +545,13 @@ fn check_source(out: &mut Vec<Issue>, key: &str, s: &Source, t: Option<ValueType
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Resolution {
     /// Non-secret literal from the manifest.
-    Value { value: String },
+    Value {
+        value: String,
+    },
     /// Non-secret default (only for optional entries).
-    Default { value: String },
+    Default {
+        value: String,
+    },
     Ref {
         #[serde(rename = "ref")]
         reference: String,
@@ -428,7 +591,9 @@ impl Resolved {
         self.entries
             .iter()
             .filter_map(|e| match &e.resolution {
-                Resolution::Ref { reference, access, .. } => Some((e.key.as_str(), reference.as_str(), *access)),
+                Resolution::Ref {
+                    reference, access, ..
+                } => Some((e.key.as_str(), reference.as_str(), *access)),
                 _ => None,
             })
             .collect()
@@ -438,9 +603,15 @@ impl Resolved {
 fn resolve_source(src: &Source) -> Option<Resolution> {
     if let Some(r) = &src.reference {
         let access = src.access.unwrap_or(Access::Runtime);
-        return Some(Resolution::Ref { reference: normalize_ref(r).unwrap_or_else(|_| r.clone()), access, service: src.service.clone() });
+        return Some(Resolution::Ref {
+            reference: normalize_ref(r).unwrap_or_else(|_| r.clone()),
+            access,
+            service: src.service.clone(),
+        });
     }
-    src.value.as_ref().map(|v| Resolution::Value { value: v.clone() })
+    src.value
+        .as_ref()
+        .map(|v| Resolution::Value { value: v.clone() })
 }
 
 /// Resolve `manifest_path` for `environment` (defaults to the manifest's `environment`).
@@ -449,23 +620,44 @@ pub fn resolve(manifest_path: &Path, environment: Option<&str>) -> Result<Resolv
     resolve_inner(manifest_path, environment, &mut stack)
 }
 
-fn resolve_inner(manifest_path: &Path, environment: Option<&str>, stack: &mut Vec<PathBuf>) -> Result<Resolved> {
-    let canon = std::fs::canonicalize(manifest_path).map_err(|e| crate::error::io_ctx(e, "cannot read manifest", manifest_path))?;
+fn resolve_inner(
+    manifest_path: &Path,
+    environment: Option<&str>,
+    stack: &mut Vec<PathBuf>,
+) -> Result<Resolved> {
+    let canon = std::fs::canonicalize(manifest_path)
+        .map_err(|e| crate::error::io_ctx(e, "cannot read manifest", manifest_path))?;
     if stack.contains(&canon) {
-        let chain: Vec<String> = stack.iter().chain([&canon]).map(|p| p.display().to_string()).collect();
-        return Err(Error::invalid(format!("import cycle detected: {}", chain.join(" -> "))));
+        let chain: Vec<String> = stack
+            .iter()
+            .chain([&canon])
+            .map(|p| p.display().to_string())
+            .collect();
+        return Err(Error::invalid(format!(
+            "import cycle detected: {}",
+            chain.join(" -> ")
+        )));
     }
     if stack.len() > 16 {
         return Err(Error::invalid("imports nested too deeply (max 16)"));
     }
     stack.push(canon.clone());
     let m = load(&canon)?;
-    let env = normalize_env(environment.or(m.environment.as_deref()).unwrap_or("development"));
+    let env = normalize_env(
+        environment
+            .or(m.environment.as_deref())
+            .unwrap_or("development"),
+    );
     let mut issues = validate_static(&m);
     if let Some(declared) = &m.environments {
         let declared: BTreeSet<String> = declared.iter().map(|e| normalize_env(e)).collect();
         if !declared.contains(&env) {
-            issues.push(issue("error", None, "environment_not_allowed", format!("environment '{env}' is not declared by {}", m.project)));
+            issues.push(issue(
+                "error",
+                None,
+                "environment_not_allowed",
+                format!("environment '{env}' is not declared by {}", m.project),
+            ));
         }
     }
     // imports
@@ -477,7 +669,12 @@ fn resolve_inner(manifest_path: &Path, environment: Option<&str>, stack: &mut Ve
             Ok(s) => s,
             Err(e) if e.message.starts_with("import cycle") => return Err(e),
             Err(e) => {
-                issues.push(issue("error", None, "broken_import", format!("import {}: {}", imp.path, e.message)));
+                issues.push(issue(
+                    "error",
+                    None,
+                    "broken_import",
+                    format!("import {}: {}", imp.path, e.message),
+                ));
                 continue;
             }
         };
@@ -486,20 +683,33 @@ fn resolve_inner(manifest_path: &Path, environment: Option<&str>, stack: &mut Ve
             if !sub_m.exports.contains(&se.key) {
                 continue; // only explicitly exported keys can be shared
             }
-            if let Some(keys) = &imp.keys {
-                if !keys.contains(&se.key) {
-                    continue;
-                }
+            if let Some(keys) = &imp.keys
+                && !keys.contains(&se.key)
+            {
+                continue;
             }
-            imported.entry(se.key.clone()).or_default().push((se, sub.project.clone()));
+            imported
+                .entry(se.key.clone())
+                .or_default()
+                .push((se, sub.project.clone()));
         }
         for i in sub.issues.into_iter().filter(|i| i.severity == "error") {
-            issues.push(issue("error", i.key.as_deref(), &i.code, format!("(via {}) {}", sub.project, i.message)));
+            issues.push(issue(
+                "error",
+                i.key.as_deref(),
+                &i.code,
+                format!("(via {}) {}", sub.project, i.message),
+            ));
         }
         if let Some(keys) = &imp.keys {
             for k in keys {
                 if !sub_m.exports.contains(k) {
-                    issues.push(issue("error", Some(k), "not_exported", format!("{k} is not exported by {}", sub_m.project)));
+                    issues.push(issue(
+                        "error",
+                        Some(k),
+                        "not_exported",
+                        format!("{k} is not exported by {}", sub_m.project),
+                    ));
                 }
             }
         }
@@ -512,49 +722,67 @@ fn resolve_inner(manifest_path: &Path, environment: Option<&str>, stack: &mut Ve
         }
         let required = e.required.unwrap_or(e.default.is_none());
         let mut res: Option<Resolution> = None;
-        if let Some(envs) = &e.environments {
-            if let Some((_, src)) = envs.iter().find(|(k, _)| normalize_env(k) == env) {
-                res = resolve_source(src);
-            }
+        if let Some(envs) = &e.environments
+            && let Some((_, src)) = envs.iter().find(|(k, _)| normalize_env(k) == env)
+        {
+            res = resolve_source(src);
         }
-        if res.is_none() {
-            if let Some(r) = resolve_source(&e.source) {
-                if let Resolution::Ref { reference, .. } = &r {
-                    match ref_environment(reference) {
-                        Some(re) if !env_compatible(&re, &env) => {
-                            issues.push(issue(
+        if res.is_none()
+            && let Some(r) = resolve_source(&e.source)
+        {
+            if let Resolution::Ref { reference, .. } = &r {
+                match ref_environment(reference) {
+                    Some(re) if !env_compatible(&re, &env) => {
+                        issues.push(issue(
                                 "error",
                                 Some(key),
                                 "environment_mismatch",
                                 format!("{key}: reference targets '{re}' but resolving '{env}' (no cross-environment fallback)"),
                             ));
-                            res = Some(Resolution::Missing);
-                        }
-                        _ => res = Some(r),
+                        res = Some(Resolution::Missing);
                     }
-                } else {
-                    res = Some(r);
+                    _ => res = Some(r),
                 }
+            } else {
+                res = Some(r);
             }
         }
-        if res.is_none() {
-            if let Some(d) = &e.default {
-                res = Some(Resolution::Default { value: d.clone() });
-            }
+        if res.is_none()
+            && let Some(d) = &e.default
+        {
+            res = Some(Resolution::Default { value: d.clone() });
         }
-        if res.is_none() {
-            if let Some(cands) = imported.get(key) {
-                if cands.len() == 1 {
-                    res = Some(cands[0].0.resolution.clone());
-                } else {
-                    let from: Vec<&str> = cands.iter().map(|c| c.1.as_str()).collect();
-                    issues.push(issue("error", Some(key), "ambiguous", format!("{key}: provided by several imports ({}) — declare it locally", from.join(", "))));
-                }
+        if res.is_none()
+            && let Some(cands) = imported.get(key)
+        {
+            if cands.len() == 1 {
+                res = Some(cands[0].0.resolution.clone());
+            } else {
+                let from: Vec<&str> = cands.iter().map(|c| c.1.as_str()).collect();
+                issues.push(issue(
+                    "error",
+                    Some(key),
+                    "ambiguous",
+                    format!(
+                        "{key}: provided by several imports ({}) — declare it locally",
+                        from.join(", ")
+                    ),
+                ));
             }
         }
         let res = res.unwrap_or(Resolution::Missing);
-        if res == Resolution::Missing && required && !issues.iter().any(|i| i.key.as_deref() == Some(key) && i.code == "environment_mismatch") {
-            issues.push(issue("error", Some(key), "missing", format!("{key}: required but has no source for '{env}'")));
+        if res == Resolution::Missing
+            && required
+            && !issues
+                .iter()
+                .any(|i| i.key.as_deref() == Some(key) && i.code == "environment_mismatch")
+        {
+            issues.push(issue(
+                "error",
+                Some(key),
+                "missing",
+                format!("{key}: required but has no source for '{env}'"),
+            ));
         }
         entries.push(ResolvedEntry {
             key: key.clone(),
@@ -572,7 +800,15 @@ fn resolve_inner(manifest_path: &Path, environment: Option<&str>, stack: &mut Ve
         }
         if cands.len() > 1 {
             let from: Vec<&str> = cands.iter().map(|c| c.1.as_str()).collect();
-            issues.push(issue("error", Some(key), "ambiguous", format!("{key}: provided by several imports ({}) — declare it locally", from.join(", "))));
+            issues.push(issue(
+                "error",
+                Some(key),
+                "ambiguous",
+                format!(
+                    "{key}: provided by several imports ({}) — declare it locally",
+                    from.join(", ")
+                ),
+            ));
             continue;
         }
         let mut e = cands[0].0.clone();
@@ -592,18 +828,31 @@ fn resolve_inner(manifest_path: &Path, environment: Option<&str>, stack: &mut Ve
                 }
             }
             if let Some(te) = entries.iter().find(|x| x.key == t).cloned() {
-                entries.push(ResolvedEntry { key: key.clone(), via_alias: Some(t), ..te });
+                entries.push(ResolvedEntry {
+                    key: key.clone(),
+                    via_alias: Some(t),
+                    ..te
+                });
             }
         }
     }
     entries.sort_by(|a, b| a.key.cmp(&b.key));
     stack.pop();
-    Ok(Resolved { project: m.project, environment: env, manifest: origin, entries, issues })
+    Ok(Resolved {
+        project: m.project,
+        environment: env,
+        manifest: origin,
+        entries,
+        issues,
+    })
 }
 
 /// Generate a `.env.example` without real values.
 pub fn generate_example(m: &Manifest) -> String {
-    let mut out = format!("# Generated by AEGIS from aegis.yaml (project: {}). Contains no secret values.\n", m.project);
+    let mut out = format!(
+        "# Generated by AEGIS from aegis.yaml (project: {}). Contains no secret values.\n",
+        m.project
+    );
     for (key, e) in &m.configuration {
         let mut notes = vec![];
         if let Some(t) = e.value_type {
@@ -618,12 +867,21 @@ pub fn generate_example(m: &Manifest) -> String {
         if let Some(a) = &e.alias {
             notes.push(format!("alias of {a}"));
         }
-        notes.push(if e.required.unwrap_or(e.default.is_none()) { "required".into() } else { "optional".into() });
+        notes.push(if e.required.unwrap_or(e.default.is_none()) {
+            "required".into()
+        } else {
+            "optional".into()
+        });
         if let Some(d) = &e.description {
             out.push_str(&format!("# {}\n", d.replace('\n', " ")));
         }
         out.push_str(&format!("# {}\n", notes.join(", ")));
-        let public = e.source.value.as_ref().or(e.default.as_ref()).filter(|v| classify::classify(key, Some(v)).0 == Classification::Public);
+        let public = e
+            .source
+            .value
+            .as_ref()
+            .or(e.default.as_ref())
+            .filter(|v| classify::classify(key, Some(v)).0 == Classification::Public);
         out.push_str(&format!("{key}={}\n", public.cloned().unwrap_or_default()));
     }
     out
@@ -671,7 +929,14 @@ configuration:
         let r = resolve(&p, None).unwrap();
         assert!(r.is_ok(), "{:?}", r.issues);
         let db = r.entries.iter().find(|e| e.key == "DATABASE_URL").unwrap();
-        assert_eq!(db.resolution, Resolution::Ref { reference: "aegis://proxima/development/studio/database".into(), access: Access::Runtime, service: None });
+        assert_eq!(
+            db.resolution,
+            Resolution::Ref {
+                reference: "aegis://proxima/development/studio/database".into(),
+                access: Access::Runtime,
+                service: None
+            }
+        );
         let alias = r.entries.iter().find(|e| e.key == "OLD_DB").unwrap();
         assert_eq!(alias.via_alias.as_deref(), Some("DATABASE_URL"));
     }
@@ -682,11 +947,19 @@ configuration:
         let p = write(t.path(), "a/aegis.yaml", BASE);
         let r = resolve(&p, Some("prod")).unwrap();
         // GEMINI ref is dev-only: must not be used for production
-        let g = r.entries.iter().find(|e| e.key == "GEMINI_API_KEY").unwrap();
+        let g = r
+            .entries
+            .iter()
+            .find(|e| e.key == "GEMINI_API_KEY")
+            .unwrap();
         assert_eq!(g.resolution, Resolution::Missing);
-        assert!(r.issues.iter().any(|i| i.code == "environment_mismatch" && i.key.as_deref() == Some("GEMINI_API_KEY")));
+        assert!(r.issues.iter().any(
+            |i| i.code == "environment_mismatch" && i.key.as_deref() == Some("GEMINI_API_KEY")
+        ));
         let db = r.entries.iter().find(|e| e.key == "DATABASE_URL").unwrap();
-        assert!(matches!(&db.resolution, Resolution::Ref { reference, .. } if reference.contains("/production/")));
+        assert!(
+            matches!(&db.resolution, Resolution::Ref { reference, .. } if reference.contains("/production/"))
+        );
     }
 
     #[test]
@@ -696,14 +969,26 @@ configuration:
         let r = resolve(&p, Some("staging")).unwrap();
         assert!(r.issues.iter().any(|i| i.code == "environment_not_allowed"));
         let bad = parse("version: 1\nproject: x\nconfiguration:\n  API_TOKEN:\n    value: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n").unwrap();
-        assert!(validate_static(&bad).iter().any(|i| i.code == "secret_in_manifest"));
+        assert!(
+            validate_static(&bad)
+                .iter()
+                .any(|i| i.code == "secret_in_manifest")
+        );
     }
 
     #[test]
     fn detects_cycles_and_broken_refs() {
         let t = tempfile::tempdir().unwrap();
-        write(t.path(), "a/aegis.yaml", "version: 1\nproject: a\nimports: [{path: ../b}]\nexports: [X]\nconfiguration:\n  X: {value: '1'}\n");
-        let b = write(t.path(), "b/aegis.yaml", "version: 1\nproject: b\nimports: [{path: ../a}]\nconfiguration: {}\n");
+        write(
+            t.path(),
+            "a/aegis.yaml",
+            "version: 1\nproject: a\nimports: [{path: ../b}]\nexports: [X]\nconfiguration:\n  X: {value: '1'}\n",
+        );
+        let b = write(
+            t.path(),
+            "b/aegis.yaml",
+            "version: 1\nproject: b\nimports: [{path: ../a}]\nconfiguration: {}\n",
+        );
         let e = resolve(&b, None).unwrap_err();
         assert!(e.message.contains("import cycle"));
         let m = parse("version: 1\nproject: c\nconfiguration:\n  A: {alias: B}\n  B: {alias: A}\n  C: {ref: 'aegis://BAD'}\n").unwrap();
@@ -715,13 +1000,32 @@ configuration:
     #[test]
     fn imports_shared_and_ambiguity() {
         let t = tempfile::tempdir().unwrap();
-        write(t.path(), "shared/aegis.yaml", "version: 1\nproject: shared\nexports: [GEMINI_API_KEY]\nconfiguration:\n  GEMINI_API_KEY: {ref: aegis://shared/dev/google-ai, access: brokered, service: gemini}\n  PRIVATE: {value: '1'}\n");
-        write(t.path(), "other/aegis.yaml", "version: 1\nproject: other\nexports: [GEMINI_API_KEY]\nconfiguration:\n  GEMINI_API_KEY: {ref: aegis://other/dev/google-ai, access: brokered, service: gemini}\n");
-        let app = write(t.path(), "app/aegis.yaml", "version: 1\nproject: app\nimports: [{path: ../shared}]\nconfiguration: {}\n");
+        write(
+            t.path(),
+            "shared/aegis.yaml",
+            "version: 1\nproject: shared\nexports: [GEMINI_API_KEY]\nconfiguration:\n  GEMINI_API_KEY: {ref: aegis://shared/dev/google-ai, access: brokered, service: gemini}\n  PRIVATE: {value: '1'}\n",
+        );
+        write(
+            t.path(),
+            "other/aegis.yaml",
+            "version: 1\nproject: other\nexports: [GEMINI_API_KEY]\nconfiguration:\n  GEMINI_API_KEY: {ref: aegis://other/dev/google-ai, access: brokered, service: gemini}\n",
+        );
+        let app = write(
+            t.path(),
+            "app/aegis.yaml",
+            "version: 1\nproject: app\nimports: [{path: ../shared}]\nconfiguration: {}\n",
+        );
         let r = resolve(&app, None).unwrap();
         assert!(r.is_ok(), "{:?}", r.issues);
-        assert_eq!(r.entries.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), vec!["GEMINI_API_KEY"]);
-        let amb = write(t.path(), "amb/aegis.yaml", "version: 1\nproject: amb\nimports: [{path: ../shared}, {path: ../other}]\nconfiguration: {}\n");
+        assert_eq!(
+            r.entries.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
+            vec!["GEMINI_API_KEY"]
+        );
+        let amb = write(
+            t.path(),
+            "amb/aegis.yaml",
+            "version: 1\nproject: amb\nimports: [{path: ../shared}, {path: ../other}]\nconfiguration: {}\n",
+        );
         let r = resolve(&amb, None).unwrap();
         assert!(r.issues.iter().any(|i| i.code == "ambiguous"));
     }

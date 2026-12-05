@@ -2,7 +2,12 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "aegis", version, about = "AEGIS — agent-native secrets & configuration manager (local-first)", propagate_version = true)]
+#[command(
+    name = "aegis",
+    version,
+    about = "AEGIS — agent-native secrets & configuration manager (local-first)",
+    propagate_version = true
+)]
 pub struct Cli {
     /// Machine-readable JSON output
     #[arg(long, global = true)]
@@ -203,7 +208,9 @@ pub enum RootsCmd {
         force: bool,
     },
     List,
-    Remove { path: PathBuf },
+    Remove {
+        path: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -300,11 +307,19 @@ pub enum ProvidersCmd {
     },
     List,
     /// List remote metadata (no values)
-    Sync { name: Option<String> },
-    Check { name: String },
+    Sync {
+        name: Option<String>,
+    },
+    Check {
+        name: String,
+    },
     /// Capability matrix
-    Caps { kind: Option<String> },
-    Remove { name: String },
+    Caps {
+        kind: Option<String>,
+    },
+    Remove {
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -354,7 +369,9 @@ pub enum SessionCmd {
         #[arg(long)]
         all: bool,
     },
-    Revoke { id: String },
+    Revoke {
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -379,7 +396,9 @@ pub enum AccessCmd {
 
 #[derive(Subcommand)]
 pub enum PolicyCmd {
-    Apply { file: PathBuf },
+    Apply {
+        file: PathBuf,
+    },
     Show,
     /// Run a policy test suite (YAML cases)
     Test {

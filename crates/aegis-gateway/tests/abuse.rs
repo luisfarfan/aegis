@@ -3,8 +3,8 @@
 
 use aegis_core::paths::AegisHome;
 use aegis_core::providers::testkit::{self, Recorded, Response};
-use aegis_core::registry::model::PrincipalKind;
 use aegis_core::registry::Registry;
+use aegis_core::registry::model::PrincipalKind;
 use aegis_core::secret::SecretValue;
 use aegis_core::services::ServiceManifest;
 use aegis_core::session::{self, Scope};
@@ -43,8 +43,19 @@ struct Env {
 
 fn echo(r: &Recorded) -> Response {
     match r.path.as_str() {
-        p if p.starts_with("/redirect") => Response { status: 302, headers: vec![("location".into(), "http://169.254.169.254/latest/meta-data".into())], body: vec![] },
-        p if p.starts_with("/big") => Response { status: 200, headers: vec![("content-type".into(), "text/plain".into())], body: vec![b'x'; 64 * 1024] },
+        p if p.starts_with("/redirect") => Response {
+            status: 302,
+            headers: vec![(
+                "location".into(),
+                "http://169.254.169.254/latest/meta-data".into(),
+            )],
+            body: vec![],
+        },
+        p if p.starts_with("/big") => Response {
+            status: 200,
+            headers: vec![("content-type".into(), "text/plain".into())],
+            body: vec![b'x'; 64 * 1024],
+        },
         p if p.starts_with("/leak-headers") => Response {
             status: 200,
             headers: vec![
@@ -101,22 +112,53 @@ operations:
 }
 
 fn setup() -> Env {
-    let dir = tempfile::Builder::new().prefix("agw").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("agw")
+        .tempdir_in("/tmp")
+        .unwrap();
     let home = AegisHome::at(dir.path().join("h"));
     Vault::init(&home, KeyBackend::File).unwrap();
     let vault = Vault::unlock(&home).unwrap();
     let reg = Registry::open(&home).unwrap();
-    aegis_core::secrets::put_value(&reg, &vault, REF, &SecretValue::from_str_value(CANARY), "test", None).unwrap();
+    aegis_core::secrets::put_value(
+        &reg,
+        &vault,
+        REF,
+        &SecretValue::from_str_value(CANARY),
+        "test",
+        None,
+    )
+    .unwrap();
     aegis_core::policy::apply(&reg, POLICY, "admin").unwrap();
     let mock = testkit::start(echo);
     aegis_core::services::apply(&reg, &manifest("mock", &mock.url(), true, "")).unwrap();
-    aegis_core::services::apply(&reg, &manifest("mock-public-only", &mock.url(), false, "")).unwrap();
+    aegis_core::services::apply(&reg, &manifest("mock-public-only", &mock.url(), false, ""))
+        .unwrap();
     aegis_core::services::apply(&reg, &manifest("mock-limited", &mock.url(), true, "")).unwrap();
-    let issued = session::create(&reg, PrincipalKind::Agent, "test-agent", 3600, Scope::default(), "admin", None).unwrap();
+    let issued = session::create(
+        &reg,
+        PrincipalKind::Agent,
+        "test-agent",
+        3600,
+        Scope::default(),
+        "admin",
+        None,
+    )
+    .unwrap();
     let token = issued.token.to_string();
     let socket = home.socket_path();
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().unwrap();
-    let gw = Gateway::new(GatewayConfig { home: home.clone(), allow_weak_isolation: true, allowed_uids: vec![], max_connections: 16 }).unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    let gw = Gateway::new(GatewayConfig {
+        home: home.clone(),
+        allow_weak_isolation: true,
+        allowed_uids: vec![],
+        max_connections: 16,
+    })
+    .unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let sock = socket.clone();
     rt.spawn(async move {
@@ -132,7 +174,15 @@ fn setup() -> Env {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    Env { _dir: dir, home, socket, token, mock, rt, stop: Some(tx) }
+    Env {
+        _dir: dir,
+        home,
+        socket,
+        token,
+        mock,
+        rt,
+        stop: Some(tx),
+    }
 }
 
 impl Drop for Env {
@@ -146,7 +196,12 @@ impl Drop for Env {
 
 impl Env {
     fn req(&self, op: &str) -> InvokeRequest {
-        InvokeRequest { session_token: self.token.clone(), service: "mock".into(), operation: op.into(), ..Default::default() }
+        InvokeRequest {
+            session_token: self.token.clone(),
+            service: "mock".into(),
+            operation: op.into(),
+            ..Default::default()
+        }
     }
     fn call(&self, r: &InvokeRequest) -> InvokeResponse {
         let resp = client::invoke(&self.socket, r, Duration::from_secs(20)).unwrap();
@@ -175,7 +230,10 @@ fn brokered_call_attaches_credential_and_scrubs_reflection() {
     assert_eq!(j["path"], "/items/abc-1?limit=5");
     // The upstream received the real credential...
     let seen = e.mock.requests();
-    assert_eq!(seen.last().unwrap().header("authorization"), Some(format!("Bearer {CANARY}").as_str()));
+    assert_eq!(
+        seen.last().unwrap().header("authorization"),
+        Some(format!("Bearer {CANARY}").as_str())
+    );
     assert_eq!(seen.last().unwrap().header("x-trace"), Some("t1"));
     // ...but the reflected value (raw and base64) was scrubbed for the agent.
     assert!(j["auth"].as_str().unwrap().contains("[REDACTED:aegis]"));
@@ -185,22 +243,44 @@ fn brokered_call_attaches_credential_and_scrubs_reflection() {
 #[test]
 fn path_traversal_and_injection_rejected() {
     let e = setup();
-    for bad in ["../admin", "..", "a/b", "a%2fb", "x y", "abc\r\nHost: evil", "ABC", "a?b=c", "a#b"] {
+    for bad in [
+        "../admin",
+        "..",
+        "a/b",
+        "a%2fb",
+        "x y",
+        "abc\r\nHost: evil",
+        "ABC",
+        "a?b=c",
+        "a#b",
+    ] {
         let mut r = e.req("get_item");
         r.path_params = BTreeMap::from([("id".into(), bad.into())]);
         let resp = e.call(&r);
-        assert!(!resp.ok && code(&resp) == "invalid_request", "{bad}: {resp:?}");
+        assert!(
+            !resp.ok && code(&resp) == "invalid_request",
+            "{bad}: {resp:?}"
+        );
     }
     let mut r = e.req("get_item");
     r.path_params = BTreeMap::from([("id".into(), "ok".into()), ("other".into(), "x".into())]);
     assert_eq!(code(&e.call(&r)), "invalid_request");
-    assert!(e.mock.requests().is_empty(), "no request may reach upstream");
+    assert!(
+        e.mock.requests().is_empty(),
+        "no request may reach upstream"
+    );
 }
 
 #[test]
 fn header_and_query_allowlists_enforced() {
     let e = setup();
-    for (k, v) in [("Host", "evil.example"), ("Authorization", "Bearer x"), ("Transfer-Encoding", "chunked"), ("X-Forwarded-For", "1.2.3.4"), ("X-Other", "1")] {
+    for (k, v) in [
+        ("Host", "evil.example"),
+        ("Authorization", "Bearer x"),
+        ("Transfer-Encoding", "chunked"),
+        ("X-Forwarded-For", "1.2.3.4"),
+        ("X-Other", "1"),
+    ] {
         let mut r = e.req("get_item");
         r.path_params = BTreeMap::from([("id".into(), "a".into())]);
         r.headers = BTreeMap::from([(k.into(), v.into())]);
@@ -282,16 +362,37 @@ fn invalid_expired_and_revoked_sessions_denied() {
     let s = session::authenticate(&reg, &e.token).unwrap();
     session::revoke(&reg, &s.id).unwrap();
     assert_eq!(code(&e.call(&e.req("redirect"))), "denied");
-    let expired = session::create(&reg, PrincipalKind::Agent, "test-agent", 3600, Scope::default(), "admin", None).unwrap();
+    let expired = session::create(
+        &reg,
+        PrincipalKind::Agent,
+        "test-agent",
+        3600,
+        Scope::default(),
+        "admin",
+        None,
+    )
+    .unwrap();
     rusqlite::Connection::open(e.home.db_path())
         .unwrap()
-        .execute("UPDATE sessions SET expires_at='2020-01-01T00:00:00Z' WHERE id=?1", [&expired.session.id])
+        .execute(
+            "UPDATE sessions SET expires_at='2020-01-01T00:00:00Z' WHERE id=?1",
+            [&expired.session.id],
+        )
         .unwrap();
     let mut r = e.req("redirect");
     r.session_token = expired.token.to_string();
     assert_eq!(code(&e.call(&r)), "denied");
     // a principal not covered by policy
-    let other = session::create(&reg, PrincipalKind::Agent, "rogue", 3600, Scope::default(), "admin", None).unwrap();
+    let other = session::create(
+        &reg,
+        PrincipalKind::Agent,
+        "rogue",
+        3600,
+        Scope::default(),
+        "admin",
+        None,
+    )
+    .unwrap();
     let mut r = e.req("redirect");
     r.session_token = other.token.to_string();
     assert_eq!(code(&e.call(&r)), "denied");
@@ -302,7 +403,19 @@ fn invalid_expired_and_revoked_sessions_denied() {
 fn session_scope_restricts_services() {
     let e = setup();
     let reg = Registry::open(&e.home).unwrap();
-    let scoped = session::create(&reg, PrincipalKind::Agent, "test-agent", 3600, Scope { services: vec!["other".into()], ..Default::default() }, "admin", None).unwrap();
+    let scoped = session::create(
+        &reg,
+        PrincipalKind::Agent,
+        "test-agent",
+        3600,
+        Scope {
+            services: vec!["other".into()],
+            ..Default::default()
+        },
+        "admin",
+        None,
+    )
+    .unwrap();
     let mut r = e.req("redirect");
     r.session_token = scoped.token.to_string();
     assert_eq!(code(&e.call(&r)), "denied");
@@ -325,7 +438,11 @@ fn rate_limit_applies_per_session() {
 fn malformed_and_unknown_field_requests_rejected() {
     use std::io::{BufRead, BufReader, Write};
     let e = setup();
-    for payload in ["not json\n", "{\"session_token\":\"x\",\"service\":\"mock\",\"operation\":\"redirect\",\"url\":\"http://evil\"}\n", "GET / HTTP/1.1\r\nHost: x\r\n\r\n"] {
+    for payload in [
+        "not json\n",
+        "{\"session_token\":\"x\",\"service\":\"mock\",\"operation\":\"redirect\",\"url\":\"http://evil\"}\n",
+        "GET / HTTP/1.1\r\nHost: x\r\n\r\n",
+    ] {
         let mut s = std::os::unix::net::UnixStream::connect(&e.socket).unwrap();
         s.write_all(payload.as_bytes()).unwrap();
         let mut out = String::new();

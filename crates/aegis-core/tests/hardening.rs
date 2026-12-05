@@ -20,7 +20,10 @@ struct Lab {
 }
 
 fn lab() -> Lab {
-    let d = tempfile::Builder::new().prefix("ahard").tempdir_in("/tmp").unwrap();
+    let d = tempfile::Builder::new()
+        .prefix("ahard")
+        .tempdir_in("/tmp")
+        .unwrap();
     let home = AegisHome::at(d.path().join("home"));
     Vault::init(&home, KeyBackend::File).unwrap();
     let root = d.path().join("root");
@@ -30,7 +33,12 @@ fn lab() -> Lab {
     fs::write(root.join("app/package.json"), "{\"name\":\"app\"}").unwrap();
     fs::write(root.join("app/.env"), format!("API_KEY={CANARY}\n")).unwrap();
     fs::write(outside.join(".env"), format!("OUTSIDE_KEY={OUTSIDE}\n")).unwrap();
-    Lab { root, outside, home, _d: d }
+    Lab {
+        root,
+        outside,
+        home,
+        _d: d,
+    }
 }
 
 fn scan(l: &Lab) -> (Registry, discovery::ScanReport) {
@@ -41,13 +49,25 @@ fn scan(l: &Lab) -> (Registry, discovery::ScanReport) {
 }
 
 fn indexed_paths(reg: &Registry) -> Vec<String> {
-    let mut st = reg.conn().prepare("SELECT path FROM files WHERE deleted=0").unwrap();
-    st.query_map([], |r| r.get::<_, String>(0)).unwrap().map(|r| r.unwrap()).collect()
+    let mut st = reg
+        .conn()
+        .prepare("SELECT path FROM files WHERE deleted=0")
+        .unwrap();
+    st.query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
 }
 
 fn variable_names(reg: &Registry) -> Vec<String> {
-    let mut st = reg.conn().prepare("SELECT DISTINCT name FROM occurrences").unwrap();
-    st.query_map([], |r| r.get::<_, String>(0)).unwrap().map(|r| r.unwrap()).collect()
+    let mut st = reg
+        .conn()
+        .prepare("SELECT DISTINCT name FROM occurrences")
+        .unwrap();
+    st.query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
 }
 
 #[test]
@@ -59,7 +79,12 @@ fn symlink_escape_ignored() {
     let (reg, report) = scan(&l);
     assert!(report.skipped_symlinks >= 2, "{report:?}");
     let paths = indexed_paths(&reg);
-    assert!(paths.iter().all(|p| !p.contains("outside") && !p.contains("linked") && !p.ends_with(".env.production")), "{paths:?}");
+    assert!(
+        paths.iter().all(|p| !p.contains("outside")
+            && !p.contains("linked")
+            && !p.ends_with(".env.production")),
+        "{paths:?}"
+    );
     assert!(!variable_names(&reg).contains(&"OUTSIDE_KEY".to_string()));
     assert!(variable_names(&reg).contains(&"API_KEY".to_string()));
 }
@@ -79,22 +104,41 @@ fn symlink_loop_terminates() {
         let r = aegis_core::ops::scan(&home, &mut reg, false, None).map(|o| o.report.files_seen);
         let _ = tx.send(r.is_ok());
     });
-    let ok = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("scan did not terminate on a symlink loop");
+    let ok = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("scan did not terminate on a symlink loop");
     assert!(ok);
 }
 
 #[test]
 fn excluded_dirs_skipped() {
     let l = lab();
-    for dir in [".ssh", ".aws", "node_modules/pkg", ".git/hooks", ".gnupg", "Keychains"] {
+    for dir in [
+        ".ssh",
+        ".aws",
+        "node_modules/pkg",
+        ".git/hooks",
+        ".gnupg",
+        "Keychains",
+    ] {
         let p = l.root.join("app").join(dir);
         fs::create_dir_all(&p).unwrap();
         fs::write(p.join(".env"), format!("EXCLUDED_KEY={EXCLUDED}\n")).unwrap();
     }
     let (reg, _) = scan(&l);
     let paths = indexed_paths(&reg);
-    for dir in [".ssh", ".aws", "node_modules", ".git/", ".gnupg", "Keychains"] {
-        assert!(paths.iter().all(|p| !p.contains(dir)), "{dir} indexed: {paths:?}");
+    for dir in [
+        ".ssh",
+        ".aws",
+        "node_modules",
+        ".git/",
+        ".gnupg",
+        "Keychains",
+    ] {
+        assert!(
+            paths.iter().all(|p| !p.contains(dir)),
+            "{dir} indexed: {paths:?}"
+        );
     }
     assert!(!variable_names(&reg).contains(&"EXCLUDED_KEY".to_string()));
 }
@@ -104,7 +148,15 @@ fn canary_not_in_sqlite() {
     let l = lab();
     let (reg, _) = scan(&l);
     let v = Vault::unlock(&l.home).unwrap();
-    aegis_core::secrets::put_value(&reg, &v, "aegis://app/development/api/key", &SecretValue::from_str_value(CANARY), "test", None).unwrap();
+    aegis_core::secrets::put_value(
+        &reg,
+        &v,
+        "aegis://app/development/api/key",
+        &SecretValue::from_str_value(CANARY),
+        "test",
+        None,
+    )
+    .unwrap();
     reg.rebuild_search_index().unwrap();
     drop(reg);
     // checkpoint the WAL so every page is on disk, then scan every file in AEGIS_HOME
@@ -121,11 +173,18 @@ fn canary_not_in_sqlite() {
                 continue;
             }
             let bytes = fs::read(&p).unwrap();
-            assert!(!contains(&bytes, CANARY.as_bytes()), "canary in {}", p.display());
+            assert!(
+                !contains(&bytes, CANARY.as_bytes()),
+                "canary in {}",
+                p.display()
+            );
             checked += 1;
         }
     }
-    assert!(checked >= 3, "expected registry and vault files, saw {checked}");
+    assert!(
+        checked >= 3,
+        "expected registry and vault files, saw {checked}"
+    );
     assert!(Path::new(&l.home.db_path()).exists());
 }
 

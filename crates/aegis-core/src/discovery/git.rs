@@ -29,7 +29,10 @@ pub fn inspect(dir: &Path) -> Option<GitInfo> {
         (dot.clone(), true)
     } else if meta.is_file() {
         let content = read_small(&dot)?;
-        let line = content.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+        let line = content
+            .lines()
+            .find_map(|l| l.strip_prefix("gitdir:"))?
+            .trim();
         let p = PathBuf::from(line);
         let p = if p.is_absolute() { p } else { dir.join(p) };
         (p, false)
@@ -49,10 +52,19 @@ pub fn inspect(dir: &Path) -> Option<GitInfo> {
     };
     let common = fs::canonicalize(&common).unwrap_or(common);
     let branch = read_small(&gitdir.join("HEAD")).and_then(|h| {
-        h.trim().strip_prefix("ref: refs/heads/").map(str::to_string).or_else(|| Some(format!("detached@{}", &h.trim()[..h.trim().len().min(8)])))
+        h.trim()
+            .strip_prefix("ref: refs/heads/")
+            .map(str::to_string)
+            .or_else(|| Some(format!("detached@{}", &h.trim()[..h.trim().len().min(8)])))
     });
     let remote = read_small(&common.join("config")).and_then(|c| parse_origin(&c));
-    Some(GitInfo { worktree_root: dir.to_path_buf(), common_dir: common, branch, is_main, remote })
+    Some(GitInfo {
+        worktree_root: dir.to_path_buf(),
+        common_dir: common,
+        branch,
+        is_main,
+        remote,
+    })
 }
 
 fn parse_origin(config: &str) -> Option<String> {
@@ -63,10 +75,13 @@ fn parse_origin(config: &str) -> Option<String> {
             in_origin = t == "[remote \"origin\"]";
             continue;
         }
-        if in_origin {
-            if let Some(v) = t.strip_prefix("url").map(str::trim_start).and_then(|r| r.strip_prefix('=')) {
-                return Some(crate::redact::strip_url_credentials(v.trim()));
-            }
+        if in_origin
+            && let Some(v) = t
+                .strip_prefix("url")
+                .map(str::trim_start)
+                .and_then(|r| r.strip_prefix('='))
+        {
+            return Some(crate::redact::strip_url_credentials(v.trim()));
         }
     }
     None
@@ -76,13 +91,22 @@ fn parse_origin(config: &str) -> Option<String> {
 /// worktree directory name.
 pub fn repo_name(info: &GitInfo) -> String {
     if let Some(r) = &info.remote {
-        let seg = r.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or(r);
+        let seg = r
+            .trim_end_matches('/')
+            .rsplit(['/', ':'])
+            .next()
+            .unwrap_or(r);
         let seg = seg.trim_end_matches(".git");
         if !seg.is_empty() {
             return seg.to_string();
         }
     }
-    let main = if info.common_dir.file_name().map(|n| n == ".git").unwrap_or(false) {
+    let main = if info
+        .common_dir
+        .file_name()
+        .map(|n| n == ".git")
+        .unwrap_or(false)
+    {
         info.common_dir.parent().map(Path::to_path_buf)
     } else {
         Some(info.common_dir.clone())
@@ -112,18 +136,33 @@ mod tests {
         let main = t.path().join("repo");
         fs::create_dir_all(main.join(".git/worktrees/feat")).unwrap();
         fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        fs::write(main.join(".git/config"), "[remote \"origin\"]\n\turl = https://tok:x@github.com/acme/proxima-api.git\n").unwrap();
+        fs::write(
+            main.join(".git/config"),
+            "[remote \"origin\"]\n\turl = https://tok:x@github.com/acme/proxima-api.git\n",
+        )
+        .unwrap();
         let wt = t.path().join("wt-feat");
         fs::create_dir_all(&wt).unwrap();
-        fs::write(wt.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/feat").display())).unwrap();
+        fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", main.join(".git/worktrees/feat").display()),
+        )
+        .unwrap();
         fs::write(main.join(".git/worktrees/feat/commondir"), "../..\n").unwrap();
-        fs::write(main.join(".git/worktrees/feat/HEAD"), "ref: refs/heads/feat/x\n").unwrap();
+        fs::write(
+            main.join(".git/worktrees/feat/HEAD"),
+            "ref: refs/heads/feat/x\n",
+        )
+        .unwrap();
         let a = inspect(&main).unwrap();
         let b = inspect(&wt).unwrap();
         assert!(a.is_main && !b.is_main);
         assert_eq!(a.common_dir, b.common_dir);
         assert_eq!(b.branch.as_deref(), Some("feat/x"));
-        assert_eq!(a.remote.as_deref(), Some("https://github.com/acme/proxima-api.git"));
+        assert_eq!(
+            a.remote.as_deref(),
+            Some("https://github.com/acme/proxima-api.git")
+        );
         assert_eq!(repo_name(&a), "proxima-api");
     }
 }

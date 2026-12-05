@@ -48,7 +48,11 @@ pub struct Error {
 
 impl Error {
     pub fn new(code: Code, message: impl Into<String>) -> Self {
-        Self { code, message: message.into(), hint: None }
+        Self {
+            code,
+            message: message.into(),
+            hint: None,
+        }
     }
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
@@ -92,13 +96,18 @@ impl From<rusqlite::Error> for Error {
         // build from values; still, keep the message generic.
         match e {
             rusqlite::Error::QueryReturnedNoRows => Error::not_found("record not found"),
-            rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
+            rusqlite::Error::SqliteFailure(f, _)
+                if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
                 Error::conflict("registry constraint violation")
             }
             rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DatabaseBusy => {
                 Error::new(Code::Locked, "registry is busy")
             }
-            other => Error::new(Code::Internal, format!("registry error: {}", sqlite_kind(&other))),
+            other => Error::new(
+                Code::Internal,
+                format!("registry error: {}", sqlite_kind(&other)),
+            ),
         }
     }
 }
@@ -119,7 +128,11 @@ impl From<std::io::Error> for Error {
 
 impl From<serde_json::Error> for Error {
     fn from(e: serde_json::Error) -> Self {
-        Error::invalid(format!("invalid JSON at line {} column {}", e.line(), e.column()))
+        Error::invalid(format!(
+            "invalid JSON at line {} column {}",
+            e.line(),
+            e.column()
+        ))
     }
 }
 

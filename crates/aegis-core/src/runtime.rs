@@ -15,7 +15,9 @@ use crate::registry::model::Access;
 use crate::secret::SecretValue;
 use serde::Serialize;
 
-pub const DEFAULT_INHERIT: &[&str] = &["PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "USER", "SHELL", "TZ"];
+pub const DEFAULT_INHERIT: &[&str] = &[
+    "PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "USER", "SHELL", "TZ",
+];
 
 /// Environment variables that indicate the caller is an AI coding agent or an AEGIS
 /// agent session. Heuristic (defense in depth), documented in docs/agent-integration.md.
@@ -31,7 +33,11 @@ pub const AGENT_MARKERS: &[&str] = &[
 ];
 
 pub fn agent_markers_present() -> Vec<&'static str> {
-    AGENT_MARKERS.iter().copied().filter(|k| std::env::var_os(k).is_some()).collect()
+    AGENT_MARKERS
+        .iter()
+        .copied()
+        .filter(|k| std::env::var_os(k).is_some())
+        .collect()
 }
 
 #[derive(Debug, Serialize)]
@@ -65,10 +71,17 @@ pub fn check_agent_guard(profile: Option<&Profile>, argv: &[String]) -> Result<(
 
 /// Build the environment. `fetch(ref)` returns the value for a runtime ref (vault or
 /// provider); authorization happens in the caller.
-pub fn plan(resolved: &Resolved, profile: Option<&Profile>, mut fetch: impl FnMut(&str) -> Result<SecretValue>) -> Result<RunPlan> {
+pub fn plan(
+    resolved: &Resolved,
+    profile: Option<&Profile>,
+    mut fetch: impl FnMut(&str) -> Result<SecretValue>,
+) -> Result<RunPlan> {
     if !resolved.is_ok() {
         let msgs: Vec<String> = resolved.errors().map(|i| i.message.clone()).collect();
-        return Err(Error::invalid(format!("manifest does not resolve: {}", msgs.join("; "))));
+        return Err(Error::invalid(format!(
+            "manifest does not resolve: {}",
+            msgs.join("; ")
+        )));
     }
     let keys = profile.and_then(|p| p.keys.clone());
     let mut plan = RunPlan {
@@ -81,14 +94,19 @@ pub fn plan(resolved: &Resolved, profile: Option<&Profile>, mut fetch: impl FnMu
         vars: vec![],
     };
     for e in &resolved.entries {
-        if let Some(k) = &keys {
-            if !k.contains(&e.key) {
-                continue;
-            }
+        if let Some(k) = &keys
+            && !k.contains(&e.key)
+        {
+            continue;
         }
         let value = match &e.resolution {
-            Resolution::Value { value } | Resolution::Default { value } => SecretValue::from_str_value(value),
-            Resolution::Ref { access: Access::Brokered, .. } => {
+            Resolution::Value { value } | Resolution::Default { value } => {
+                SecretValue::from_str_value(value)
+            }
+            Resolution::Ref {
+                access: Access::Brokered,
+                ..
+            } => {
                 plan.skipped_brokered.push(e.key.clone());
                 continue;
             }
@@ -98,25 +116,39 @@ pub fn plan(resolved: &Resolved, profile: Option<&Profile>, mut fetch: impl FnMu
                 continue;
             }
         };
-        let s = value.expose_str().ok_or_else(|| Error::invalid(format!("{}: value is not valid UTF-8", e.key)))?;
+        let s = value
+            .expose_str()
+            .ok_or_else(|| Error::invalid(format!("{}: value is not valid UTF-8", e.key)))?;
         if s.contains('\0') {
             return Err(Error::invalid(format!("{}: value contains NUL", e.key)));
         }
-        if let Some(t) = e.value_type.as_deref().and_then(|t| serde_json::from_value::<ValueType>(serde_json::Value::String(t.into())).ok()) {
-            if !t.check(s) {
-                return Err(Error::invalid(format!("{}: resolved value is not a valid {}", e.key, t.as_str())));
-            }
+        if let Some(t) = e.value_type.as_deref().and_then(|t| {
+            serde_json::from_value::<ValueType>(serde_json::Value::String(t.into())).ok()
+        }) && !t.check(s)
+        {
+            return Err(Error::invalid(format!(
+                "{}: resolved value is not a valid {}",
+                e.key,
+                t.as_str()
+            )));
         }
         plan.injected.push(e.key.clone());
         plan.vars.push((e.key.clone(), value));
     }
-    let inherit: Vec<String> = profile.and_then(|p| p.inherit_env.clone()).unwrap_or_else(|| DEFAULT_INHERIT.iter().map(|s| s.to_string()).collect());
-    plan.inherited = inherit.into_iter().filter(|k| std::env::var_os(k).is_some() && !plan.injected.contains(k)).collect();
+    let inherit: Vec<String> = profile
+        .and_then(|p| p.inherit_env.clone())
+        .unwrap_or_else(|| DEFAULT_INHERIT.iter().map(|s| s.to_string()).collect());
+    plan.inherited = inherit
+        .into_iter()
+        .filter(|k| std::env::var_os(k).is_some() && !plan.injected.contains(k))
+        .collect();
     Ok(plan)
 }
 
 fn build_command(plan: &RunPlan, argv: &[String]) -> Result<std::process::Command> {
-    let (prog, args) = argv.split_first().ok_or_else(|| Error::invalid("no command given"))?;
+    let (prog, args) = argv
+        .split_first()
+        .ok_or_else(|| Error::invalid("no command given"))?;
     let mut cmd = std::process::Command::new(prog);
     cmd.args(args);
     cmd.env_clear();
@@ -141,16 +173,26 @@ pub fn exec(plan: RunPlan, argv: &[String]) -> Result<std::convert::Infallible> 
     let mut cmd = build_command(&plan, argv)?;
     drop(plan);
     let e = cmd.exec();
-    Err(Error::new(Code::Io, format!("cannot execute {}: {}", argv[0], e.kind())))
+    Err(Error::new(
+        Code::Io,
+        format!("cannot execute {}: {}", argv[0], e.kind()),
+    ))
 }
 
 /// Spawn and wait (used by tests and by callers that must outlive the child).
 pub fn spawn_wait(plan: RunPlan, argv: &[String]) -> Result<i32> {
     let mut cmd = build_command(&plan, argv)?;
     drop(plan);
-    let status = cmd.status().map_err(|e| Error::new(Code::Io, format!("cannot execute {}: {}", argv[0], e.kind())))?;
+    let status = cmd.status().map_err(|e| {
+        Error::new(
+            Code::Io,
+            format!("cannot execute {}: {}", argv[0], e.kind()),
+        )
+    })?;
     use std::os::unix::process::ExitStatusExt;
-    Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
+    Ok(status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
 }
 
 #[cfg(test)]
@@ -180,7 +222,15 @@ mod tests {
         assert!(!serde_json::to_string(&plan).unwrap().contains("CANARY"));
         // child sees injected values, not the parent's arbitrary env
         let out = t.path().join("out.txt");
-        let code = spawn_wait(plan, &["/bin/sh".into(), "-c".into(), format!("env > {}", out.display())]).unwrap();
+        let code = spawn_wait(
+            plan,
+            &[
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("env > {}", out.display()),
+            ],
+        )
+        .unwrap();
         assert_eq!(code, 0);
         let env = std::fs::read_to_string(out).unwrap();
         assert!(env.contains("DB_URL=AEGIS-CANARY-db00000001"));
@@ -189,15 +239,61 @@ mod tests {
     }
 
     #[test]
-    fn exit_codes_propagate() {
-        let r = Resolved { project: "p".into(), environment: "development".into(), manifest: "-".into(), entries: vec![], issues: vec![] };
+    fn run_no_shell() {
+        // argv goes straight to execvp: shell metacharacters reach the child verbatim
+        let t = tempfile::tempdir().unwrap();
+        let out = t.path().join("argv.txt");
+        let r = Resolved {
+            project: "p".into(),
+            environment: "development".into(),
+            manifest: "-".into(),
+            entries: vec![],
+            issues: vec![],
+        };
         let plan = plan(&r, None, |_| unreachable!()).unwrap();
-        assert_eq!(spawn_wait(plan, &["/bin/sh".into(), "-c".into(), "exit 7".into()]).unwrap(), 7);
+        let script = format!("printf '%s' \"$1\" > {}", out.display());
+        let code = spawn_wait(
+            plan,
+            &[
+                "/bin/sh".into(),
+                "-c".into(),
+                script,
+                "sh".into(),
+                "$(touch pwned); `id` | ; && $HOME".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "$(touch pwned); `id` | ; && $HOME"
+        );
+        assert!(!std::path::Path::new("pwned").exists());
+    }
+
+    #[test]
+    fn exit_codes_propagate() {
+        let r = Resolved {
+            project: "p".into(),
+            environment: "development".into(),
+            manifest: "-".into(),
+            entries: vec![],
+            issues: vec![],
+        };
+        let plan = plan(&r, None, |_| unreachable!()).unwrap();
+        assert_eq!(
+            spawn_wait(plan, &["/bin/sh".into(), "-c".into(), "exit 7".into()]).unwrap(),
+            7
+        );
     }
 
     #[test]
     fn guard_logic() {
-        let p = Profile { command: Some(vec!["pytest".into()]), allow_agents: true, ..Default::default() };
+        let p = Profile {
+            command: Some(vec!["pytest".into()]),
+            allow_agents: true,
+            ..Default::default()
+        };
         // markers depend on the test environment; only assert the pure branches
         if agent_markers_present().is_empty() {
             assert!(check_agent_guard(None, &["env".into()]).is_ok());

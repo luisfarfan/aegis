@@ -3,11 +3,11 @@
 use crate::Server;
 use aegis_core::audit::{self, Actor};
 use aegis_core::policy::Request;
-use aegis_core::registry::search::SearchQuery;
 use aegis_core::registry::Registry;
+use aegis_core::registry::search::SearchQuery;
 use aegis_core::session::{self, Session};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 pub const NAMES: &[&str] = &[
@@ -173,7 +173,15 @@ struct InvokeArgs {
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, String> {
-    serde_json::from_value(args).map_err(|e| format!("invalid arguments: {}", e.to_string().split(" at line").next().unwrap_or("schema mismatch")))
+    serde_json::from_value(args).map_err(|e| {
+        format!(
+            "invalid arguments: {}",
+            e.to_string()
+                .split(" at line")
+                .next()
+                .unwrap_or("schema mismatch")
+        )
+    })
 }
 
 struct Ctx<'a> {
@@ -183,7 +191,14 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn check(&self, op: &str, project: Option<&str>, env: Option<&str>, service: Option<&str>, secret: Option<&str>) -> Result<(), String> {
+    fn check(
+        &self,
+        op: &str,
+        project: Option<&str>,
+        env: Option<&str>,
+        service: Option<&str>,
+        secret: Option<&str>,
+    ) -> Result<(), String> {
         let d = session::authorize(
             &self.reg,
             &self.session,
@@ -204,24 +219,46 @@ impl Ctx<'_> {
         }
     }
     fn actor(&self) -> Actor {
-        Actor { kind: self.session.kind, name: self.session.principal.clone(), session_id: Some(self.session.id.clone()) }
+        Actor {
+            kind: self.session.kind,
+            name: self.session.principal.clone(),
+            session_id: Some(self.session.id.clone()),
+        }
     }
 }
 
 pub fn call(server: &Server, name: &str, args: Value) -> Result<Value, String> {
     let reg = Registry::open(&server.home).map_err(|e| e.message)?;
     let Some(token) = server.token.as_ref() else {
-        let _ = audit::record(&reg, &Actor::unknown(), &format!("mcp.{name}"), None, "denied", json!({"reason": "no session"}));
+        let _ = audit::record(
+            &reg,
+            &Actor::unknown(),
+            &format!("mcp.{name}"),
+            None,
+            "denied",
+            json!({"reason": "no session"}),
+        );
         return Err("no AEGIS session: the administrator must create one with `aegis session create --agent <name>` and set AEGIS_SESSION_TOKEN for this MCP server".into());
     };
     let session = match session::authenticate(&reg, token) {
         Ok(s) => s,
         Err(e) => {
-            let _ = audit::record(&reg, &Actor::unknown(), &format!("mcp.{name}"), None, "denied", json!({"reason": e.message}));
+            let _ = audit::record(
+                &reg,
+                &Actor::unknown(),
+                &format!("mcp.{name}"),
+                None,
+                "denied",
+                json!({"reason": e.message}),
+            );
             return Err(e.message);
         }
     };
-    let ctx = Ctx { reg, session, server };
+    let ctx = Ctx {
+        reg,
+        session,
+        server,
+    };
     let (target, result) = dispatch(&ctx, name, args);
     let outcome = match &result {
         Ok(_) => "ok",
@@ -232,7 +269,14 @@ pub fn call(server: &Server, name: &str, args: Value) -> Result<Value, String> {
         Err(m) => json!({"error": m}),
         Ok(_) => json!({}),
     };
-    let _ = audit::record(&ctx.reg, &ctx.actor(), &format!("mcp.{name}"), target.as_deref(), outcome, detail);
+    let _ = audit::record(
+        &ctx.reg,
+        &ctx.actor(),
+        &format!("mcp.{name}"),
+        target.as_deref(),
+        outcome,
+        detail,
+    );
     result
 }
 
@@ -247,7 +291,10 @@ fn dispatch(ctx: &Ctx, name: &str, args: Value) -> (Option<String>, Result<Value
             Err(e) => (None, Err(e)),
         },
         "secrets_dependencies" => match parse::<DepArgs>(args) {
-            Ok(a) => (a.reference.clone().or(a.project.clone()), dependencies(ctx, a)),
+            Ok(a) => (
+                a.reference.clone().or(a.project.clone()),
+                dependencies(ctx, a),
+            ),
             Err(e) => (None, Err(e)),
         },
         "secrets_validate_env" => match parse::<ValidateArgs>(args) {
@@ -271,7 +318,10 @@ fn dispatch(ctx: &Ctx, name: &str, args: Value) -> (Option<String>, Result<Value
             Err(e) => (None, Err(e)),
         },
         "services_invoke" => match parse::<InvokeArgs>(args) {
-            Ok(a) => (Some(format!("{}.{}", a.service, a.operation)), invoke(ctx, a)),
+            Ok(a) => (
+                Some(format!("{}.{}", a.service, a.operation)),
+                invoke(ctx, a),
+            ),
             Err(e) => (None, Err(e)),
         },
         _ => (None, Err("unknown tool".into())),
@@ -282,27 +332,65 @@ fn search(ctx: &Ctx, a: SearchArgs) -> Result<Value, String> {
     // Filters are checked up front; every hit is then checked individually (a deny rule
     // whose environment cannot be determined for a hit hides that hit).
     if a.project.is_some() || a.environment.is_some() {
-        ctx.check("inventory.read", a.project.as_deref(), a.environment.as_deref(), None, None)?;
+        ctx.check(
+            "inventory.read",
+            a.project.as_deref(),
+            a.environment.as_deref(),
+            None,
+            None,
+        )?;
     }
     let limit = a.limit.unwrap_or(20).clamp(1, 50);
-    let q = SearchQuery { text: a.query, kind: a.kind, project: a.project, environment: a.environment, provider: a.provider, limit: Some(limit * 4), ..Default::default() };
+    let q = SearchQuery {
+        text: a.query,
+        kind: a.kind,
+        project: a.project,
+        environment: a.environment,
+        provider: a.provider,
+        limit: Some(limit * 4),
+        ..Default::default()
+    };
     let hits = ctx.reg.search(&q).map_err(|e| e.message)?;
     let mut cache: HashMap<(Option<String>, Option<String>), bool> = HashMap::new();
     let mut out = vec![];
     let mut hidden = 0;
     for h in hits {
         let project = h.project.clone().filter(|p| !p.is_empty());
-        let svc = if h.kind == "service" { Some(h.name.clone()) } else { None };
+        let svc = if h.kind == "service" {
+            Some(h.name.clone())
+        } else {
+            None
+        };
         // a hit may span several environments ("development,production"): keep the allowed ones
-        let envs: Vec<String> = h.environment.as_deref().unwrap_or("").split(',').map(str::trim).filter(|e| !e.is_empty()).map(str::to_string).collect();
+        let envs: Vec<String> = h
+            .environment
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+            .collect();
         let mut check = |env: Option<&str>| -> bool {
             if svc.is_some() {
-                return ctx.check("inventory.read", None, env, svc.as_deref(), None).is_ok();
+                return ctx
+                    .check("inventory.read", None, env, svc.as_deref(), None)
+                    .is_ok();
             }
-            *cache.entry((project.clone(), env.map(str::to_string))).or_insert_with(|| ctx.check("inventory.read", project.as_deref(), env, None, None).is_ok())
+            *cache
+                .entry((project.clone(), env.map(str::to_string)))
+                .or_insert_with(|| {
+                    ctx.check("inventory.read", project.as_deref(), env, None, None)
+                        .is_ok()
+                })
         };
         let allowed_envs: Vec<String> = if envs.is_empty() {
-            if check(None) { vec![] } else { hidden += 1; continue; }
+            if check(None) {
+                vec![]
+            } else {
+                hidden += 1;
+                continue;
+            }
         } else {
             let a: Vec<String> = envs.iter().filter(|e| check(Some(e))).cloned().collect();
             if a.is_empty() {
@@ -315,7 +403,9 @@ fn search(ctx: &Ctx, a: SearchArgs) -> Result<Value, String> {
             out.push(json!({"kind": h.kind, "id": h.id, "name": h.name, "project": project, "environments": allowed_envs, "provider": h.provider, "detail": h.detail}));
         }
     }
-    Ok(json!({"results": out, "hidden_by_policy": hidden, "note": "metadata only; values are never returned"}))
+    Ok(
+        json!({"results": out, "hidden_by_policy": hidden, "note": "metadata only; values are never returned"}),
+    )
 }
 
 fn describe(ctx: &Ctx, reference: &str) -> Result<Value, String> {
@@ -352,8 +442,16 @@ fn dependencies(ctx: &Ctx, a: DepArgs) -> Result<Value, String> {
         (None, Some(p)) => {
             let pid = aegis_core::ops::find_project(&ctx.reg, &p).map_err(|e| e.message)?;
             let name = project_name(ctx, pid)?;
-            ctx.check("inventory.read", Some(&name), a.environment.as_deref(), None, None)?;
-            let reqs = aegis_core::graph::project_requirements(&ctx.reg, pid, a.environment.as_deref()).map_err(|e| e.message)?;
+            ctx.check(
+                "inventory.read",
+                Some(&name),
+                a.environment.as_deref(),
+                None,
+                None,
+            )?;
+            let reqs =
+                aegis_core::graph::project_requirements(&ctx.reg, pid, a.environment.as_deref())
+                    .map_err(|e| e.message)?;
             Ok(json!({"project": name, "environment": a.environment, "requirements": reqs}))
         }
         _ => Err("invalid arguments: give exactly one of `ref` or `project`".into()),
@@ -361,30 +459,76 @@ fn dependencies(ctx: &Ctx, a: DepArgs) -> Result<Value, String> {
 }
 
 fn project_name(ctx: &Ctx, pid: i64) -> Result<String, String> {
-    aegis_core::ops::projects(&ctx.reg).map_err(|e| e.message)?.into_iter().find(|p| p.id == pid).map(|p| p.name).ok_or_else(|| "project not found".into())
+    aegis_core::ops::projects(&ctx.reg)
+        .map_err(|e| e.message)?
+        .into_iter()
+        .find(|p| p.id == pid)
+        .map(|p| p.name)
+        .ok_or_else(|| "project not found".into())
 }
 
 fn validate(ctx: &Ctx, a: ValidateArgs) -> Result<Value, String> {
     let pid = aegis_core::ops::find_project(&ctx.reg, &a.project).map_err(|e| e.message)?;
-    let p = aegis_core::ops::projects(&ctx.reg).map_err(|e| e.message)?.into_iter().find(|p| p.id == pid).ok_or("project not found")?;
-    ctx.check("inventory.read", Some(&p.name), Some(&a.environment), None, None)?;
+    let p = aegis_core::ops::projects(&ctx.reg)
+        .map_err(|e| e.message)?
+        .into_iter()
+        .find(|p| p.id == pid)
+        .ok_or("project not found")?;
+    ctx.check(
+        "inventory.read",
+        Some(&p.name),
+        Some(&a.environment),
+        None,
+        None,
+    )?;
     if !p.has_manifest {
-        let reqs = aegis_core::graph::project_requirements(&ctx.reg, pid, Some(&a.environment)).map_err(|e| e.message)?;
-        return Ok(json!({"project": p.name, "manifest": null, "note": "project has no aegis.yaml; showing inferred requirements", "requirements": reqs}));
+        let reqs = aegis_core::graph::project_requirements(&ctx.reg, pid, Some(&a.environment))
+            .map_err(|e| e.message)?;
+        return Ok(
+            json!({"project": p.name, "manifest": null, "note": "project has no aegis.yaml; showing inferred requirements", "requirements": reqs}),
+        );
     }
-    let wt = p.worktrees.iter().find(|w| w.is_main).or(p.worktrees.first()).ok_or("project has no worktree")?;
-    let path = std::path::Path::new(&wt.path).join(&p.rel_path).join("aegis.yaml");
-    let v = aegis_core::ops::validate(&ctx.reg, &path, Some(&a.environment)).map_err(|e| e.message)?;
+    let wt = p
+        .worktrees
+        .iter()
+        .find(|w| w.is_main)
+        .or(p.worktrees.first())
+        .ok_or("project has no worktree")?;
+    let path = std::path::Path::new(&wt.path)
+        .join(&p.rel_path)
+        .join("aegis.yaml");
+    let v =
+        aegis_core::ops::validate(&ctx.reg, &path, Some(&a.environment)).map_err(|e| e.message)?;
     let entries = serde_json::to_value(&v.resolved.entries).map_err(|_| "serialization error")?;
-    Ok(json!({"project": p.name, "environment": v.resolved.environment, "ok": v.ok, "entries": entries, "issues": v.resolved.issues}))
+    Ok(
+        json!({"project": p.name, "environment": v.resolved.environment, "ok": v.ok, "entries": entries, "issues": v.resolved.issues}),
+    )
 }
 
 fn request_access(ctx: &Ctx, a: RequestArgs) -> Result<Value, String> {
-    let env = a.environment.clone().or_else(|| aegis_core::manifest::ref_environment(&a.target));
-    let (svc, sec) = if a.target_kind == "service" { (Some(a.target.as_str()), None) } else { (None, Some(a.target.as_str())) };
+    let env = a
+        .environment
+        .clone()
+        .or_else(|| aegis_core::manifest::ref_environment(&a.target));
+    let (svc, sec) = if a.target_kind == "service" {
+        (Some(a.target.as_str()), None)
+    } else {
+        (None, Some(a.target.as_str()))
+    };
     ctx.check("access.request", None, env.as_deref(), svc, sec)?;
-    let r = session::request_access(&ctx.reg, &ctx.session, &a.target_kind, &a.target, &a.operation, env.as_deref(), Some(&a.reason)).map_err(|e| e.message)?;
-    Ok(json!({"request": r, "next": format!("ask the administrator to run `aegis access approve {}`", r.id)}))
+    let r = session::request_access(
+        &ctx.reg,
+        &ctx.session,
+        &a.target_kind,
+        &a.target,
+        &a.operation,
+        env.as_deref(),
+        Some(&a.reason),
+    )
+    .map_err(|e| e.message)?;
+    Ok(
+        json!({"request": r, "next": format!("ask the administrator to run `aegis access approve {}`", r.id)}),
+    )
 }
 
 fn access_status(ctx: &Ctx, a: StatusArgs) -> Result<Value, String> {
@@ -396,12 +540,24 @@ fn access_status(ctx: &Ctx, a: StatusArgs) -> Result<Value, String> {
             }
             Ok(json!({"request": r}))
         }
-        None => Ok(json!({"requests": session::list_requests(&ctx.reg, Some(&ctx.session.id), None).map_err(|e| e.message)?, "session": {"id": ctx.session.id, "expires_at": ctx.session.expires_at, "scope": ctx.session.scope}})),
+        None => Ok(
+            json!({"requests": session::list_requests(&ctx.reg, Some(&ctx.session.id), None).map_err(|e| e.message)?, "session": {"id": ctx.session.id, "expires_at": ctx.session.expires_at, "scope": ctx.session.scope}}),
+        ),
     }
 }
 
 fn service_status(ctx: &Ctx, name: &str, env: &str) -> Option<&'static str> {
-    let d = session::authorize(&ctx.reg, &ctx.session, Request { operation: "service.invoke".into(), service: Some(name.into()), environment: Some(env.into()), ..Default::default() }).ok()?;
+    let d = session::authorize(
+        &ctx.reg,
+        &ctx.session,
+        Request {
+            operation: "service.invoke".into(),
+            service: Some(name.into()),
+            environment: Some(env.into()),
+            ..Default::default()
+        },
+    )
+    .ok()?;
     if d.allowed {
         Some("invocable")
     } else if d.requires_approval {
@@ -421,7 +577,8 @@ fn services_list(ctx: &Ctx) -> Result<Value, String> {
 }
 
 fn services_describe(ctx: &Ctx, name: &str) -> Result<Value, String> {
-    let m = aegis_core::services::get(&ctx.reg, name).map_err(|_| "service not found".to_string())?;
+    let m =
+        aegis_core::services::get(&ctx.reg, name).map_err(|_| "service not found".to_string())?;
     let st = service_status(ctx, &m.name, &m.environment).ok_or("service not found")?;
     let mut s = m.summary();
     s["status"] = json!(st);
@@ -440,9 +597,17 @@ fn invoke(ctx: &Ctx, a: InvokeArgs) -> Result<Value, String> {
         headers: a.headers,
         body: a.body,
     };
-    let resp = aegis_gateway::client::invoke(&ctx.server.socket, &req, std::time::Duration::from_secs(60))?;
+    let resp = aegis_gateway::client::invoke(
+        &ctx.server.socket,
+        &req,
+        std::time::Duration::from_secs(60),
+    )?;
     if let Some(e) = &resp.error {
-        let prefix = if e.code == "denied" || e.code == "forbidden_peer" { "denied: " } else { "" };
+        let prefix = if e.code == "denied" || e.code == "forbidden_peer" {
+            "denied: "
+        } else {
+            ""
+        };
         return Err(format!("{prefix}{} ({})", e.message, e.code));
     }
     serde_json::to_value(resp).map_err(|_| "serialization error".into())

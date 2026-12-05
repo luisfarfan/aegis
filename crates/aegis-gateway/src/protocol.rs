@@ -55,6 +55,14 @@ pub struct InvokeResponse {
 
 impl InvokeResponse {
     pub fn err(request_id: &str, code: &str, message: impl Into<String>) -> Self {
-        Self { ok: false, request_id: request_id.into(), error: Some(GatewayError { code: code.into(), message: message.into() }), ..Default::default() }
+        Self {
+            ok: false,
+            request_id: request_id.into(),
+            error: Some(GatewayError {
+                code: code.into(),
+                message: message.into(),
+            }),
+            ..Default::default()
+        }
     }
 }

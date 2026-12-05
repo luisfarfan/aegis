@@ -18,7 +18,10 @@ pub fn scan(o: &ScanOutcome) {
         "scanned {} roots: {} files ({} new, {} updated, {} unchanged, {} deleted)",
         r.roots, r.files_seen, r.new, r.updated, r.unchanged, r.deleted
     );
-    println!("{} repositories, {} worktrees, {} projects, {} occurrences", r.repositories, r.worktrees, r.projects, r.occurrences);
+    println!(
+        "{} repositories, {} worktrees, {} projects, {} occurrences",
+        r.repositories, r.worktrees, r.projects, r.occurrences
+    );
     if !o.fingerprints {
         println!("note: vault locked — duplicate detection by value was skipped");
     }
@@ -34,27 +37,55 @@ pub fn search(hits: &Vec<SearchHit>) {
             h.kind,
             if h.kind == "secret" { &h.id } else { &h.name },
             h.project.as_deref().unwrap_or("-"),
-            h.environment.as_deref().filter(|e| !e.is_empty()).unwrap_or("-"),
+            h.environment
+                .as_deref()
+                .filter(|e| !e.is_empty())
+                .unwrap_or("-"),
             h.provider.as_deref().unwrap_or("")
         );
     }
 }
 
 pub fn projects(ps: &Vec<ProjectSummary>) {
-    println!("{:<28} {:<10} {:>5} {:>5} {:>5}  {:<9} ENVIRONMENTS", "PROJECT", "KIND", "VARS", "CREDS", "MISS", "WORKTREES");
+    println!(
+        "{:<28} {:<10} {:>5} {:>5} {:>5}  {:<9} ENVIRONMENTS",
+        "PROJECT", "KIND", "VARS", "CREDS", "MISS", "WORKTREES"
+    );
     for p in ps {
-        println!("{:<28} {:<10} {:>5} {:>5} {:>5}  {:<9} {}", p.name, p.kind, p.variables, p.credentials, p.missing, p.worktrees.len(), p.environments.join(","));
+        println!(
+            "{:<28} {:<10} {:>5} {:>5} {:>5}  {:<9} {}",
+            p.name,
+            p.kind,
+            p.variables,
+            p.credentials,
+            p.missing,
+            p.worktrees.len(),
+            p.environments.join(",")
+        );
     }
 }
 
 pub fn project_detail(d: &ProjectDetail) {
-    println!("{} ({}) — {}", d.project.name, d.project.kind, d.project.repository);
+    println!(
+        "{} ({}) — {}",
+        d.project.name, d.project.kind, d.project.repository
+    );
     for w in &d.project.worktrees {
-        println!("  worktree {} {}", w.path, if w.is_main { "(main)" } else { "" });
+        println!(
+            "  worktree {} {}",
+            w.path,
+            if w.is_main { "(main)" } else { "" }
+        );
     }
     println!("requirements:");
     for r in &d.requirements {
-        println!("  {:<32} {:<10} {:<9} {}", r.name, r.status, r.confidence, r.bound.as_deref().unwrap_or(""));
+        println!(
+            "  {:<32} {:<10} {:<9} {}",
+            r.name,
+            r.status,
+            r.confidence,
+            r.bound.as_deref().unwrap_or("")
+        );
     }
 }
 
@@ -76,24 +107,51 @@ pub fn findings(fs: &Vec<Finding>) {
 
 pub fn validation(v: &Validation) {
     let r = &v.resolved;
-    println!("{} / {}: {}", r.project, r.environment, if v.ok { "OK" } else { "INVALID" });
+    println!(
+        "{} / {}: {}",
+        r.project,
+        r.environment,
+        if v.ok { "OK" } else { "INVALID" }
+    );
     for e in &r.entries {
-        println!("  {:<32} {}", e.key, serde_json::to_string(&e.resolution).unwrap_or_default());
+        println!(
+            "  {:<32} {}",
+            e.key,
+            serde_json::to_string(&e.resolution).unwrap_or_default()
+        );
     }
     for i in &r.issues {
-        println!("  [{}] {} {}", i.severity, i.key.as_deref().unwrap_or(""), i.message);
+        println!(
+            "  [{}] {} {}",
+            i.severity,
+            i.key.as_deref().unwrap_or(""),
+            i.message
+        );
     }
 }
 
 pub fn secrets(l: &Vec<SecretView>) {
     for s in l {
-        println!("{:<56} {:<14} {:<12} v{}", s.reference, s.provider, s.classification, s.current_version.unwrap_or(0));
+        println!(
+            "{:<56} {:<14} {:<12} v{}",
+            s.reference,
+            s.provider,
+            s.classification,
+            s.current_version.unwrap_or(0)
+        );
     }
 }
 
 pub fn providers(l: &Vec<aegis_core::providers::ProviderInfo>) {
     for p in l {
-        println!("{:<20} {:<20} {:<8} items={} {}", p.name, p.kind, p.status, p.items, p.last_error.as_deref().unwrap_or(""));
+        println!(
+            "{:<20} {:<20} {:<8} items={} {}",
+            p.name,
+            p.kind,
+            p.status,
+            p.items,
+            p.last_error.as_deref().unwrap_or("")
+        );
     }
 }
 
@@ -106,7 +164,13 @@ pub fn doctor(cs: &Vec<Check>) {
 pub fn impact(i: &aegis_core::graph::Impact) {
     println!("{} ({})", i.reference, i.provider);
     for c in &i.consumers {
-        println!("  {} {} [{}] {}", c.relation, c.project, c.confidence, c.evidence.as_deref().unwrap_or(""));
+        println!(
+            "  {} {} [{}] {}",
+            c.relation,
+            c.project,
+            c.confidence,
+            c.evidence.as_deref().unwrap_or("")
+        );
     }
     if !i.services.is_empty() {
         println!("  services: {}", i.services.join(", "));
@@ -119,18 +183,43 @@ pub fn impact(i: &aegis_core::graph::Impact) {
 
 pub fn sessions(l: &Vec<aegis_core::session::Session>) {
     for s in l {
-        println!("{} {:<6} {:<24} {:<8} expires {}", s.id, s.kind.as_str(), s.principal, s.status, s.expires_at);
+        println!(
+            "{} {:<6} {:<24} {:<8} expires {}",
+            s.id,
+            s.kind.as_str(),
+            s.principal,
+            s.status,
+            s.expires_at
+        );
     }
 }
 
 pub fn requests(l: &Vec<aegis_core::session::AccessRequest>) {
     for r in l {
-        println!("{} {:<9} {:<16} {} {} by {} — {}", r.id, r.status, r.operation, r.target_kind, r.target, r.principal, r.reason.as_deref().unwrap_or(""));
+        println!(
+            "{} {:<9} {:<16} {} {} by {} — {}",
+            r.id,
+            r.status,
+            r.operation,
+            r.target_kind,
+            r.target,
+            r.principal,
+            r.reason.as_deref().unwrap_or("")
+        );
     }
 }
 
 pub fn audit(l: &Vec<aegis_core::audit::AuditEvent>) {
     for e in l {
-        println!("{:>6} {} {:<7} {:<20} {:<22} {:<8} {}", e.id, e.ts, e.actor_kind, e.actor, e.action, e.outcome, e.target.as_deref().unwrap_or(""));
+        println!(
+            "{:>6} {} {:<7} {:<20} {:<22} {:<8} {}",
+            e.id,
+            e.ts,
+            e.actor_kind,
+            e.actor,
+            e.action,
+            e.outcome,
+            e.target.as_deref().unwrap_or("")
+        );
     }
 }
