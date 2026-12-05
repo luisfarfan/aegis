@@ -1,0 +1,53 @@
+[package]
+name = "aegis-core"
+description = "AEGIS core: discovery, registry, vault, resolver, policy, graph, audit and providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["remote"]
+# Network-backed provider adapters (GitHub, Cloudflare, OpenBao, AWS). Studio builds without it.
+remote = ["dep:reqwest", "dep:tokio"]
+aws = ["remote", "dep:aws-config", "dep:aws-sdk-ssm", "dep:aws-sdk-secretsmanager"]
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+rusqlite.workspace = true
+age.workspace = true
+keyring.workspace = true
+ignore.workspace = true
+hcl-rs.workspace = true
+toml.workspace = true
+regex.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+hex.workspace = true
+rand.workspace = true
+zeroize.workspace = true
+uuid.workspace = true
+time.workspace = true
+fd-lock.workspace = true
+tempfile.workspace = true
+globset.workspace = true
+libc.workspace = true
+tar.workspace = true
+base64.workspace = true
+url.workspace = true
+tracing.workspace = true
+reqwest = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+aws-config = { version = "1", optional = true, features = ["behavior-version-latest"] }
+aws-sdk-ssm = { version = "1", optional = true, features = ["behavior-version-latest"] }
+aws-sdk-secretsmanager = { version = "1", optional = true, features = ["behavior-version-latest"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true }

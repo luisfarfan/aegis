@@ -1,0 +1,8 @@
+target/
+node_modules/
+studio/dist/
+studio/src-tauri/target/
+/lab/out/
+/dist/
+*.age.tmp
+.DS_Store

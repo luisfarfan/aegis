@@ -1,0 +1,133 @@
+# AEGIS Threat Model
+
+Status: v1.0 · Last reviewed: 2026-12-05 · Owners: AEGIS maintainers
+
+This document was written **before** the sensitive components (vault, policy engine,
+gateway, MCP server) were implemented, and was revised during the Phase 8 hardening pass.
+Every mitigation listed as "mitigated" points to a control that exists in code and to the
+test that exercises it. "Zero Trust" is used in AEGIS marketing only as a design stance;
+the controls below are what we actually claim.
+
+## 1. System summary
+
+AEGIS is a single-user, local-first tool. Components and trust boundaries:
+
+```
+ ┌──────────── Human admin (TTY) ─────────────┐
+ │ aegis CLI / AEGIS Studio (Tauri)           │  holds: vault identity (keychain or 0600 file)
+ └──────┬──────────────────────────┬──────────┘
+        │ SQLite metadata (0600)   │ age-encrypted vault blobs (0600)
+        ▼                          ▼
+   registry.db               vault/<secret>/<n>.age
+        ▲                          ▲
+        │ read metadata            │ decrypt (only the gateway / aegis run)
+ ┌──────┴───────┐   unix socket   ┌┴───────────────────────┐   HTTPS   ┌──────────────┐
+ │ aegis mcp    │ ──────────────► │ aegis gateway serve    │ ────────► │ upstream API │
+ │ (spawned by  │  session token  │ (started by the human) │ fixed     │ (Gemini,...) │
+ │  the agent)  │  + service op   │ policy + broker        │ host      └──────────────┘
+ └──────▲───────┘                 └────────────────────────┘
+        │ stdio JSON-RPC (MCP)
+ ┌──────┴───────┐
+ │ AI agent     │  untrusted: model output, tool use, generated code
+ └──────────────┘
+```
+
+Assets, in order of value:
+
+1. Secret values (vault blobs, values transiting the gateway or `aegis run`).
+2. The vault identity (age X25519 private key) and the fingerprint HMAC key.
+3. Session tokens (capabilities to invoke brokered services).
+4. Metadata: paths, variable names, project names, provider identifiers (can reveal infrastructure).
+5. Policy and audit log integrity.
+
+## 2. Security model assumptions (read this first)
+
+* **A1 — Same-user processes are not a boundary.** Any process running as the same OS user
+  as the vault owner can, in principle, read the identity file, attach a debugger to the
+  gateway, or read `registry.db`. AEGIS cannot protect secrets from a compromised account
+  or from an agent that runs with the same permissions as the store. We say so loudly
+  (`aegis doctor`, gateway startup banner, this document).
+* **A2 — Meaningful agent isolation requires one of:** (a) the identity stored in the macOS
+  Keychain / Secret Service with an access-control prompt, (b) the gateway running as a
+  different OS user than the agent, or (c) the agent running in a sandbox/container that
+  cannot see `AEGIS_HOME`. `aegis doctor` reports which isolation level is in effect and the
+  gateway refuses services marked `sensitivity: high` unless isolation is at least
+  `keychain` or `separate-user` (override: `--allow-weak-isolation`, audited).
+* **A3 — The OS, kernel, root and the human administrator are trusted.** A compromised
+  admin or root is out of scope.
+* **A4 — Crypto primitives are not ours.** age (X25519 + ChaCha20-Poly1305, scrypt for
+  passphrases), HMAC-SHA256, SHA-256 and the OS keychain are used as provided.
+* **A5 — Upstream providers are trusted to enforce their own authorization.** Expiry of an
+  AEGIS session does **not** revoke an upstream static API key.
+
+## 3. Threats
+
+Legend: **M** = mitigated (control + test), **P** = partially mitigated, **O** = out of model.
+
+| # | Threat | Status | Controls | Evidence |
+|---|--------|--------|----------|----------|
+| T1 | **Prompt injection** convinces the agent to exfiltrate credentials | M (for brokered secrets) / P (runtime secrets) | MCP exposes no `get_secret`; brokered secrets never leave the gateway; responses scrubbed for secret values; gateway destinations are fixed in validated manifests; deny-by-default policy; human approval for access requests | `aegis-mcp` tests `no_tool_returns_secret_values`, gateway `canary_never_in_response`, e2e step 14 |
+| T2 | **Compromised agent** with shell access as the same user | P | Session tokens are scoped, short-lived, revocable, hashed at rest; `aegis run` refuses to run when it detects an agent environment unless a pinned run profile allows the exact command; brokered secrets are never injectable. **Not** a boundary if the agent can read the vault identity file (A1/A2). | `run_refuses_agent_env`, doctor isolation report |
+| T3 | **Malicious generated code** run via `aegis run` reads the injected env | O (by design) / P | Env injection is *not* isolation. Only `access: runtime` entries for the resolved project+environment are injected; inherited env filtered to an allowlist; profiles pin the command. Documented in docs/agent-integration.md. | `run_injects_only_authorized`, `run_clears_parent_env` |
+| T4 | **Compromised dependency** (supply chain) | P | Small dependency set, `cargo deny` (advisories, licenses, sources), lockfile committed, no install scripts in Studio beyond pinned npm deps, `npm audit` in CI | `deny.toml`, certification report |
+| T5 | **Credential theft from disk** (vault, backups) | M | Values only stored age-encrypted (0600 files, 0700 dirs); identity in keychain or 0600 file; SQLite stores no plaintext values (canary scan of the DB in tests) | `vault_roundtrip`, `canary_not_in_sqlite` |
+| T6 | **Same-user process reads the store** | O | See A1. Mitigation is deployment guidance (keychain, separate user, sandbox). | doctor output |
+| T7 | **Reading environment variables** of a process launched with secrets (`/proc/<pid>/environ`, `ps eww`) | P | Secrets are never passed in argv; `aegis run` uses `execve` env only for the child; values never in shell history (no secret CLI args: `aegis import` reads from files or stdin). Same-user env reading remains possible (A1). | `no_secret_in_argv` design rule, CLI tests |
+| T8 | **Leaks via logs / tracing** | M | No `Debug`/`Display` for secret types (`SecretValue` prints `[REDACTED]`); tracing never receives values; audit `details` built from whitelisted fields; canary scan over logs/audit/db/artifacts | `secret_value_debug_redacted`, e2e canary sweep |
+| T9 | **Leaks via crash dumps / core files** | P | `aegis run`/gateway set `RLIMIT_CORE=0` on Unix; buffers holding values use `zeroize` on drop where we own them. We do **not** claim memory is guaranteed wiped (allocator copies, OS swap, HTTP client buffers). | `set_no_core_dumps` |
+| T10 | **Exposure via error messages** | M | Errors carry identifiers, never values; provider errors are mapped to typed codes and upstream bodies are truncated + scrubbed before surfacing; MCP errors use fixed messages | `errors_do_not_contain_canary`, gateway `upstream_error_scrubbed` |
+| T11 | **Scanning unauthorized paths** | M | Discovery only walks registered roots; `$HOME` itself and `/` are refused as roots unless `--i-know-what-im-doing`; default excludes (`.ssh`, `.gnupg`, `Library`, keychains, browser profiles) | `refuses_home_root`, `excluded_dirs_skipped` |
+| T12 | **Symlink escapes / cycles** | M | Walker does not follow symlinks; each file is opened with `O_NOFOLLOW` and its canonical path re-checked against the root | `symlink_escape_ignored`, `symlink_loop_terminates` |
+| T13 | **TOCTOU** between check and use | P | Discovery: `open` then `fstat` on the same fd (size limit applied to the fd, not the path); vault writes: temp file in same dir + `fsync` + atomic `rename` under an exclusive lock; gateway resolves DNS once and connects to the vetted IP | `concurrent_vault_writes`, `dns_pinning` |
+| T14 | **Policy manipulation** (agent edits policy to grant itself access) | P | Policies are only effective after `aegis policy apply` (validation + SHA-256 recorded + audit event); the gateway loads the applied copy from the registry and refuses if the active policy hash does not match; policy changes require an interactive TTY confirmation. A same-user attacker can still edit the DB (A1). | `policy_tamper_detected`, `policy_apply_audited` |
+| T15 | **Backup theft** | M | Backups are age-encrypted to explicit recipients; identity is never included unless `--include-identity`, which wraps it with an age scrypt passphrase prompted on the TTY | `backup_restore_roundtrip`, `backup_without_identity_is_useless` |
+| T16 | **Encryption key compromise** | P | `aegis key rotate` generates a new identity, re-encrypts every blob atomically, keeps the previous identity in `keys/retired/` until `aegis key retire`. Rotation does not rotate the *secrets* themselves: compromised identity ⇒ rotate upstream credentials (documented). | `key_rotation_reencrypts_all` |
+| T17 | **Privilege escalation** through AEGIS | M | No setuid, no daemon running as root, no shell interpolation (`aegis run` uses `execvp` directly), Tauri has no shell/fs plugins | Tauri capability file, `run_no_shell` |
+| T18 | **Compromised connector / provider API** returns hostile data | P | Provider responses are parsed into typed structs with size limits; names are length-limited and sanitized before indexing; connectors are read-only in v1 (no remote writes/rotations/deletes) | provider contract tests |
+| T19 | **Gateway: SSRF** | M | Agent never supplies a host or full URL; only `service` + `operation` + validated path params; base URL comes from the applied service manifest | `ssrf_absolute_url_rejected`, `path_traversal_rejected` |
+| T20 | **Gateway: host spoofing / Host header** | M | `Host` derived from manifest base URL; agent-supplied headers limited to a per-operation allowlist; `Host`, `Authorization`, `Cookie`, `Proxy-*`, hop-by-hop headers always rejected | `host_header_rejected` |
+| T21 | **Gateway: redirects to unauthorized destinations** | M | Redirects disabled; 3xx returned to the agent as status only with `Location` stripped | `redirect_not_followed` |
+| T22 | **Gateway: DNS rebinding** | M | Custom resolver rejects loopback/private/link-local/CGNAT/multicast/unspecified addresses unless the manifest sets `allow_private_network: true`; the connection uses the IP that was checked | `private_ip_blocked`, `rebinding_blocked` |
+| T23 | **Gateway: header injection / request smuggling** | M | Header values validated (no CR/LF/NUL), names against RFC 7230 token grammar; the agent⇄gateway channel is newline-delimited JSON on a unix socket (no HTTP parsing on the inbound side); outbound requests built by `reqwest`/`hyper` (no manual framing); `Transfer-Encoding`/`Content-Length` from the agent rejected | `crlf_header_rejected`, `te_header_rejected` |
+| T24 | **Gateway: exfiltration through URLs** (encoding the secret into a path/query) | M | The agent never sees the secret, so it cannot place it; additionally path params match `^[A-Za-z0-9._~-]{1,128}$` and query params are allowlisted per operation | `query_param_not_allowlisted` |
+| T25 | **Gateway: secret echoed in response** (upstream reflects the key) | M | Response bodies and headers are scrubbed for the exact secret value (and its base64/URL-encoded forms) before returning; `Set-Cookie`/`WWW-Authenticate` dropped | `reflected_secret_scrubbed` |
+| T26 | **Gateway: credential used outside its destination** | M | A service manifest binds exactly one secret ref to exactly one base URL; refs cannot be used by other services unless the manifest declares it | `secret_bound_to_service` |
+| T27 | **Gateway: expired / revoked session abuse** | M | Every request re-validates the session (expiry, revocation) against the registry; tokens are 256-bit random, stored as SHA-256 | `expired_session_denied`, `revoked_session_denied` |
+| T28 | **Gateway: internal endpoint access** | M | Same as T22 + operations allowlist + methods allowlist | `undeclared_operation_denied` |
+| T29 | **Gateway: resource exhaustion** | M | Request body ≤ 1 MiB (configurable lower), response ≤ 4 MiB, 30 s timeout, per-session token bucket, global concurrency semaphore | `rate_limit_enforced`, `oversized_body_rejected` |
+| T30 | **MCP: identity spoofing** (agent claims to be "admin") | M | MCP never accepts an identity argument; identity comes from the session token in the server process environment, validated against the registry; no token ⇒ `unknown` principal ⇒ denied | `mcp_without_session_denied` |
+| T31 | **MCP: metadata over-exposure** | M | Search/describe results filtered to the session's project/environment scope; paths shown relative to roots; hard result limits | `mcp_scope_filtering` |
+| T32 | **Studio IPC abuse** (XSS → invoke commands) | M | Strict CSP (no remote scripts, no `unsafe-eval`), only AEGIS commands exposed, no shell/fs/http plugins, no secret value reveal command in v1 | `studio/src-tauri/capabilities/default.json` |
+| T33 | **Metadata disclosure** (paths/names reveal infra) | P | `registry.db` 0600 inside 0700 `AEGIS_HOME`; remote URLs stored with credentials stripped; MCP filtering (T31) | `home_permissions` |
+| T34 | **Discovery executes config** | M | Parsers are pure; no `source`, no shell, no `docker compose config`, no `terraform` invocation | code review, parser tests |
+| T35 | **Predictable-value dedup leaks** (hash of a weak secret) | M | Dedup fingerprints are HMAC-SHA256 with a random 256-bit key stored encrypted in the vault; plain hashes of values are never stored | `fingerprint_is_keyed` |
+| T36 | **Implicit dev→prod fallback** sends prod creds to dev (or vice versa) | M | Resolver never falls back across environments; refs carry their environment; mismatch is a hard error | `no_cross_env_fallback` |
+| T37 | **Ambiguous credential selection** | M | Resolver errors when a name matches several candidates without an explicit ref | `ambiguous_match_is_error` |
+
+## 4. Explicitly out of the security model
+
+* Compromised OS, root, kernel, or the human administrator (A3).
+* An agent running with the same permissions as the vault **and** a file-based identity (A1).
+  AEGIS reports this condition; it does not prevent it.
+* Code that legitimately receives a secret via `aegis run` (T3): once a process has the
+  value, AEGIS cannot control what it does with it.
+* Hardware attacks, cold-boot, side channels.
+* Guaranteed secure deletion on SSDs / copy-on-write filesystems. AEGIS never deletes
+  original files on import and never claims secure erasure.
+* Upstream revocation of static credentials when an AEGIS session ends (A5).
+
+## 5. Residual risks we accept for v1
+
+* Bash / CDK / Terraform reference extraction is heuristic (structured where a mature
+  parser exists, pattern-based otherwise); false negatives are possible. AEGIS therefore
+  never declares a secret "unused" — only "no references found by scan".
+* The gateway supports HTTP header credentials (bearer, API key header, basic). Query
+  string credentials (e.g. `?key=` for some Google APIs) are supported but discouraged
+  because upstream access logs may record them.
+* No independent third-party audit has been performed. **AEGIS v1.0 is not certified for
+  custody of critical production secrets** until such an audit happens.
+
+## 6. Review triggers
+
+Update this document when: a new provider gains write/rotate capability, the gateway gains
+a new auth scheme or transport, Studio gains a reveal operation, or the MCP surface changes.
