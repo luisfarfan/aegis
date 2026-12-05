@@ -147,6 +147,11 @@ rules:
     environments: [development]
     require_approval: true
     max_session_ttl: 2h
+  - id: lab-agents-run
+    effect: allow
+    principals: [{kind: agent, name: "lab-*"}]
+    operations: [runtime.inject]
+    environments: [development]
   - id: no-production-for-agents
     effect: deny
     principals: [{kind: agent}]
@@ -182,6 +187,25 @@ expect_fail agent_mcp services_invoke '{"service":"llm-sim","operation":"list_mo
 REQ=$(agent_mcp secrets_request_access '{"target_kind":"service","target":"llm-sim","operation":"service.invoke","environment":"development","reason":"summarize lab docs"}' | tee -a "$F" | jq -r .request.id)
 human access list | log
 human access approve "$REQ" --yes | log
+echo "# approved run profile (ADR 0012): a human snapshots it, the agent runs only that snapshot" | log
+cat >> "$SVC/aegis.yaml" <<'EOF'
+profiles:
+  smoke:
+    environment: development
+    command: [sh, -c, 'test -n "$STRIPE_SECRET_KEY" && echo "agent profile run: STRIPE_SECRET_KEY injected (${#STRIPE_SECRET_KEY} chars)"']
+    allow_agents: true
+EOF
+human scan >/dev/null
+agent_run() { env "${UNSET[@]}" AEGIS_SESSION_TOKEN="$TOKEN" AEGIS_AGENT=lab-agent "$B" "$@"; }
+expect_fail agent_run run --profile smoke --manifest "$SVC/aegis.yaml" 2>&1 | log
+human profile approve smoke --manifest "$SVC/aegis.yaml" --yes | log
+agent_run run --profile smoke --manifest "$SVC/aegis.yaml" | log
+echo "# any other command is refused, and editing aegis.yaml afterwards changes nothing:" | log
+expect_fail agent_run run --profile smoke --manifest "$SVC/aegis.yaml" -- env 2>&1 | log
+cp "$SVC/aegis.yaml" "$OUT/svc-aegis.yaml.bak"
+sed -i.tmp 's/command: \[sh, -c, .*\]/command: [env]/' "$SVC/aegis.yaml"; rm -f "$SVC/aegis.yaml.tmp"
+agent_run run --profile smoke --manifest "$SVC/aegis.yaml" | log
+cp "$OUT/svc-aegis.yaml.bak" "$SVC/aegis.yaml"
 
 step invoke "Invoke the service through the gateway"
 agent_mcp services_invoke '{"service":"llm-sim","operation":"list_models"}' | log

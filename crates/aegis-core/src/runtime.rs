@@ -145,6 +145,80 @@ pub fn plan(
     Ok(plan)
 }
 
+/// Build the environment of an approved profile snapshot (agent runs). `fetch(ref)` returns
+/// the value; every ref was authorized by `profiles::authorize_agent_run`.
+pub fn plan_snapshot(
+    p: &crate::profiles::ApprovedProfile,
+    mut fetch: impl FnMut(&str) -> Result<SecretValue>,
+) -> Result<RunPlan> {
+    let mut plan = RunPlan {
+        project: p.project.clone(),
+        environment: p.environment.clone(),
+        injected: vec![],
+        skipped_brokered: vec![],
+        skipped_optional_missing: vec![],
+        inherited: vec![],
+        vars: vec![],
+    };
+    for e in &p.mapping {
+        let value = match (&e.value, &e.reference) {
+            (Some(v), None) => SecretValue::from_str_value(v),
+            (None, Some(r)) => fetch(r)?,
+            _ => return Err(Error::internal("corrupt profile snapshot")),
+        };
+        let s = value
+            .expose_str()
+            .ok_or_else(|| Error::invalid(format!("{}: value is not valid UTF-8", e.key)))?;
+        if s.contains('\0') {
+            return Err(Error::invalid(format!("{}: value contains NUL", e.key)));
+        }
+        if let Some(t) = e.value_type.as_deref().and_then(|t| {
+            serde_json::from_value::<ValueType>(serde_json::Value::String(t.into())).ok()
+        }) && !t.check(s)
+        {
+            return Err(Error::invalid(format!(
+                "{}: resolved value is not a valid {}",
+                e.key,
+                t.as_str()
+            )));
+        }
+        plan.injected.push(e.key.clone());
+        plan.vars.push((e.key.clone(), value));
+    }
+    let inherit: Vec<String> = p
+        .inherit_env
+        .clone()
+        .unwrap_or_else(|| DEFAULT_INHERIT.iter().map(|s| s.to_string()).collect());
+    plan.inherited = inherit
+        .into_iter()
+        .filter(|k| std::env::var_os(k).is_some() && !plan.injected.contains(k))
+        .collect();
+    Ok(plan)
+}
+
+impl RunPlan {
+    /// The variables to inject (for transfer from the custodian to the agent-side runner).
+    pub fn into_vars(self) -> Vec<(String, SecretValue)> {
+        self.vars
+    }
+    pub fn from_parts(
+        project: String,
+        environment: String,
+        vars: Vec<(String, SecretValue)>,
+        inherited: Vec<String>,
+    ) -> Self {
+        RunPlan {
+            project,
+            environment,
+            injected: vars.iter().map(|(k, _)| k.clone()).collect(),
+            skipped_brokered: vec![],
+            skipped_optional_missing: vec![],
+            inherited,
+            vars,
+        }
+    }
+}
+
 fn build_command(plan: &RunPlan, argv: &[String]) -> Result<std::process::Command> {
     let (prog, args) = argv
         .split_first()

@@ -197,27 +197,40 @@ pub fn authenticate(reg: &Registry, token: &str) -> Result<Session> {
     }
 }
 
+/// A session scope dimension. An empty pattern list means "not restricted". When the scope
+/// restricts a dimension that applies to the operation and the request does not carry it,
+/// the request is **denied**: an unknown attribute never widens a session.
 fn in_scope(patterns: &[String], v: Option<&str>, env: bool) -> bool {
     if patterns.is_empty() {
         return true;
     }
     match v {
-        None => true,
+        None => false,
         Some(v) => {
             let v = if env { normalize_env(v) } else { v.to_string() };
-            patterns.iter().any(|p| policy::glob_match(p, &v))
+            patterns.iter().any(|p| {
+                let p = if env { normalize_env(p) } else { p.clone() };
+                policy::glob_match(&p, &v)
+            })
         }
     }
+}
+
+/// Session scope check. A service call is not bound to a project, so the project dimension
+/// does not apply to `service.invoke`; every other dimension applies whenever the scope sets it.
+pub fn scope_allows(scope: &Scope, req: &Request) -> bool {
+    let project_applies = req.operation != "service.invoke";
+    (!project_applies || in_scope(&scope.projects, req.project.as_deref(), false))
+        && in_scope(&scope.environments, req.environment.as_deref(), true)
+        && (req.service.is_none() && req.operation != "service.invoke"
+            || in_scope(&scope.services, req.service.as_deref(), false))
 }
 
 /// Authorize a request made with a session: scope ∩ policy ∩ (approval if required) ∩ TTL cap.
 pub fn authorize(reg: &Registry, s: &Session, mut req: Request) -> Result<Decision> {
     req.principal_kind = Some(s.kind);
     req.principal = s.principal.clone();
-    if !in_scope(&s.scope.projects, req.project.as_deref(), false)
-        || !in_scope(&s.scope.environments, req.environment.as_deref(), true)
-        || !in_scope(&s.scope.services, req.service.as_deref(), false)
-    {
+    if !scope_allows(&s.scope, &req) {
         return Ok(Decision {
             allowed: false,
             rule: None,
@@ -248,6 +261,7 @@ pub fn authorize(reg: &Registry, s: &Session, mut req: Request) -> Result<Decisi
             .service
             .clone()
             .or(req.secret.clone())
+            .or(req.project.clone())
             .unwrap_or_default();
         let approved: Option<String> = reg
             .conn

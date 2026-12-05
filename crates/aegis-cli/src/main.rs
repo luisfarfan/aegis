@@ -407,10 +407,11 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
         Command::Run {
             env,
             profile,
+            project,
             manifest,
             dry_run,
             argv,
-        } => cmd_run(ctx, env, profile, manifest, dry_run, argv),
+        } => cmd_run(ctx, env, profile, project, manifest, dry_run, argv),
         Command::Providers(c) => cmd_providers(ctx, c),
         Command::Doctor => {
             let checks = aegis_core::ops::doctor(&ctx.home);
@@ -496,6 +497,7 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
         }
         Command::Session(c) => cmd_session(ctx, c),
         Command::Access(c) => cmd_access(ctx, c),
+        Command::Profile(c) => cmd_profile(ctx, c),
         Command::Policy(c) => cmd_policy(ctx, c),
         Command::Service(c) => cmd_service(ctx, c),
         Command::Gateway(c) => cmd_gateway(ctx, c),
@@ -857,14 +859,24 @@ fn fetch_value(
     }
 }
 
+fn is_agent_context() -> bool {
+    !aegis_core::runtime::agent_markers_present().is_empty()
+        || std::env::var_os(aegis_core::session::TOKEN_ENV).is_some()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn cmd_run(
     ctx: &Ctx,
     env: Option<String>,
     profile: Option<String>,
+    project: Option<String>,
     manifest: Option<PathBuf>,
     dry_run: bool,
     argv: Vec<String>,
 ) -> Result<i32> {
+    if is_agent_context() {
+        return cmd_run_agent(ctx, env, profile, project, manifest, dry_run, argv);
+    }
     let reg = ctx.reg()?;
     let path = manifest_path(manifest.as_deref())?;
     let mut resolved = aegis_core::manifest::resolve(&path, env.as_deref())?;
@@ -902,44 +914,6 @@ fn cmd_run(
         }
         (false, _) => argv,
     };
-    aegis_core::runtime::check_agent_guard(prof.as_ref(), &argv)?;
-    // agent-launched pinned profiles additionally need an authorized session
-    let markers = aegis_core::runtime::agent_markers_present();
-    let actor = if markers.is_empty() {
-        Actor::human()
-    } else {
-        let s = session_from_env(&reg)?;
-        let d = aegis_core::session::authorize(
-            &reg,
-            &s,
-            aegis_core::policy::Request {
-                operation: "runtime.inject".into(),
-                project: Some(resolved.project.clone()),
-                environment: Some(resolved.environment.clone()),
-                ..Default::default()
-            },
-        )?;
-        if !d.allowed {
-            let _ = audit::record(
-                &reg,
-                &Actor {
-                    kind: s.kind,
-                    name: s.principal.clone(),
-                    session_id: Some(s.id.clone()),
-                },
-                "runtime.inject",
-                Some(&resolved.project),
-                "denied",
-                json!({"reason": d.reason}),
-            );
-            return Err(Error::denied(d.reason));
-        }
-        Actor {
-            kind: s.kind,
-            name: s.principal.clone(),
-            session_id: Some(s.id),
-        }
-    };
     if let Some(err) = resolved.errors().next() {
         return Err(Error::invalid(format!(
             "manifest has errors: {} ({})",
@@ -954,12 +928,23 @@ fn cmd_run(
     let details = json!({"environment": plan.environment, "injected": plan.injected, "skipped_brokered": plan.skipped_brokered, "command": argv.first(), "dry_run": dry_run});
     let _ = audit::record(
         &reg,
-        &actor,
+        &Actor::human(),
         "runtime.inject",
         Some(&plan.project),
         "ok",
         details,
     );
+    finish_run(ctx, reg, vault, plan, &argv, dry_run)
+}
+
+fn finish_run(
+    ctx: &Ctx,
+    reg: Registry,
+    vault: Option<Vault>,
+    plan: aegis_core::runtime::RunPlan,
+    argv: &[String],
+    dry_run: bool,
+) -> Result<i32> {
     if dry_run {
         ctx.emit(&plan, |p| {
             println!("project {} / {}", p.project, p.environment);
@@ -979,7 +964,76 @@ fn cmd_run(
     }
     drop(reg);
     drop(vault);
-    match aegis_core::runtime::exec(plan, &argv)? {}
+    match aegis_core::runtime::exec(plan, argv)? {}
+}
+
+/// `aegis run` from an agent session (ADR 0012): the approved snapshot is the only authority.
+/// The manifest in the working tree is read only to fill in defaults (project name,
+/// profile environment); it never adds or changes what is injected.
+#[allow(clippy::too_many_arguments)]
+fn cmd_run_agent(
+    ctx: &Ctx,
+    env: Option<String>,
+    profile: Option<String>,
+    project: Option<String>,
+    manifest: Option<PathBuf>,
+    dry_run: bool,
+    argv: Vec<String>,
+) -> Result<i32> {
+    let profile = profile.ok_or_else(|| {
+        Error::denied("agent sessions can only run an approved profile: aegis run --profile <name>")
+            .with_hint("brokered services (services_invoke) never expose credentials to the agent")
+    })?;
+    let local = manifest_path(manifest.as_deref())
+        .ok()
+        .and_then(|p| aegis_core::manifest::load(&p).ok());
+    let project = project
+        .or_else(|| local.as_ref().map(|m| m.project.clone()))
+        .ok_or_else(|| Error::invalid("give --project (no aegis.yaml found here)"))?;
+    let env = env
+        .or_else(|| {
+            local
+                .as_ref()
+                .and_then(|m| m.profiles.get(&profile))
+                .and_then(|p| p.environment.clone())
+        })
+        .ok_or_else(|| Error::invalid("give --env"))?;
+    let reg = ctx.reg()?;
+    let s = session_from_env(&reg)?;
+    let actor = Actor {
+        kind: s.kind,
+        name: s.principal.clone(),
+        session_id: Some(s.id.clone()),
+    };
+    let p = match aegis_core::profiles::authorize_agent_run(
+        &reg, &s, &project, &profile, &env, &argv,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = audit::record(
+                &reg,
+                &actor,
+                "runtime.inject",
+                Some(&project),
+                "denied",
+                json!({"profile": profile, "environment": env, "reason": e.message}),
+            );
+            return Err(e);
+        }
+    };
+    let mut vault = None;
+    let plan =
+        aegis_core::runtime::plan_snapshot(&p, |r| fetch_value(&reg, &mut vault, &ctx.home, r))?;
+    let _ = audit::record(
+        &reg,
+        &actor,
+        "runtime.inject",
+        Some(&p.project),
+        "ok",
+        json!({"profile": p.profile, "environment": p.environment, "snapshot": p.sha256, "injected": plan.injected, "dry_run": dry_run}),
+    );
+    let argv = p.command.clone();
+    finish_run(ctx, reg, vault, plan, &argv, dry_run)
 }
 
 fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
@@ -1294,6 +1348,104 @@ fn cmd_session(ctx: &Ctx, c: SessionCmd) -> Result<i32> {
                     s.id, s.principal
                 )
             })?;
+        }
+    }
+    Ok(0)
+}
+
+fn cmd_profile(ctx: &Ctx, c: ProfileCmd) -> Result<i32> {
+    let reg = ctx.reg()?;
+    match c {
+        ProfileCmd::Approve {
+            name,
+            env,
+            manifest,
+            yes,
+        } => {
+            human_guard("aegis profile approve")?;
+            let path = manifest_path(manifest.as_deref())?;
+            let p = aegis_core::profiles::snapshot(
+                &reg,
+                &path,
+                &name,
+                env.as_deref(),
+                &Actor::human().name,
+            )?;
+            confirm(
+                &format!(
+                    "approve profile '{}' of {} ({}) for agents: command `{}`, {} reference(s): {}",
+                    p.profile,
+                    p.project,
+                    p.environment,
+                    p.command.join(" "),
+                    p.mapping.iter().filter(|m| m.reference.is_some()).count(),
+                    p.mapping
+                        .iter()
+                        .filter_map(|m| m.reference.as_deref())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                yes,
+            )?;
+            let p = aegis_core::profiles::store(&reg, &p)?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "profile.approve",
+                Some(&p.project),
+                "ok",
+                json!({"profile": p.profile, "environment": p.environment, "snapshot": p.sha256, "refs": p.mapping.iter().filter_map(|m| m.reference.clone()).collect::<Vec<_>>()}),
+            );
+            ctx.emit(&p, |p| {
+                println!(
+                    "approved {} ({} / {} / {}), snapshot {}",
+                    p.id,
+                    p.project,
+                    p.profile,
+                    p.environment,
+                    &p.sha256[..12]
+                );
+                println!("later edits to aegis.yaml change nothing until you approve again");
+            })?;
+        }
+        ProfileCmd::List => {
+            let l = aegis_core::profiles::list(&reg)?;
+            ctx.emit(&l, |l| {
+                if l.is_empty() {
+                    println!("no approved profiles");
+                }
+                for p in l {
+                    println!(
+                        "{}  {}/{}/{}  `{}`  {} ref(s)  {}",
+                        p.id,
+                        p.project,
+                        p.profile,
+                        p.environment,
+                        p.command.join(" "),
+                        p.mapping.iter().filter(|m| m.reference.is_some()).count(),
+                        if p.revoked_at.is_some() {
+                            "revoked"
+                        } else {
+                            "active"
+                        }
+                    );
+                }
+            })?;
+        }
+        ProfileCmd::Revoke { id } => {
+            // revoking only reduces access: no human guard needed
+            if !aegis_core::profiles::revoke(&reg, &id)? {
+                return Err(Error::not_found(format!("no active profile {id}")));
+            }
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "profile.revoke",
+                Some(&id),
+                "ok",
+                json!({}),
+            );
+            ctx.emit(&json!({"revoked": id}), |_| println!("revoked {id}"))?;
         }
     }
     Ok(0)

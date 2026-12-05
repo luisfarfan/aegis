@@ -211,7 +211,16 @@ impl ServiceManifest {
         if u.host_str().is_none() {
             return Err(Error::invalid("base_url must have a host"));
         }
-        crate::manifest::parse_ref(&self.credential.reference)?;
+        let cred = crate::manifest::parse_ref(&self.credential.reference)?;
+        // A service may only use a credential of its own environment (or a shared `any`
+        // credential). A development service must never carry a production key.
+        let svc_env = crate::registry::model::normalize_env(&self.environment);
+        if cred.environment != svc_env && cred.environment != "any" {
+            return Err(Error::invalid(format!(
+                "credential {} belongs to environment '{}' but the service is '{}'",
+                self.credential.reference, cred.environment, svc_env
+            )));
+        }
         match self.credential.scheme {
             Scheme::Header => {
                 let h = self.credential.header.as_deref().ok_or_else(|| {

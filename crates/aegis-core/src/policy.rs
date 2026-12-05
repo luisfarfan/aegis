@@ -341,14 +341,12 @@ impl Policy {
                 reason: format!("allowed by rule '{}'", best.id),
             };
         }
+        // `default: allow` covers read-only metadata only. Everything that reads or writes a
+        // value, calls a service, issues sessions or changes configuration needs a rule.
         if self.default == Effect::Allow
-            && !matches!(
+            && matches!(
                 q.operation.as_str(),
-                "secret.read"
-                    | "service.invoke"
-                    | "runtime.inject"
-                    | "secret.write"
-                    | "policy.apply"
+                "inventory.read" | "secret.describe" | "access.request"
             )
         {
             return Decision {

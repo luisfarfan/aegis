@@ -267,7 +267,13 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
         let decision = aegis_core::session::authorize(
             &reg,
             &session,
-            Request { operation: "service.invoke".into(), service: Some(service.clone()), environment: Some(manifest.environment.clone()), ..Default::default() },
+            Request {
+                operation: "service.invoke".into(),
+                service: Some(service.clone()),
+                environment: Some(manifest.environment.clone()),
+                secret: Some(manifest.credential.reference.clone()),
+                ..Default::default()
+            },
         )
         .map_err(|e| (actor.clone(), e))?;
         if !decision.allowed {

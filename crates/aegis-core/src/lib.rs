@@ -13,6 +13,7 @@ pub mod manifest;
 pub mod ops;
 pub mod paths;
 pub mod policy;
+pub mod profiles;
 pub mod providers;
 pub mod redact;
 pub mod registry;

@@ -128,6 +128,9 @@ pub enum Command {
         env: Option<String>,
         #[arg(long)]
         profile: Option<String>,
+        /// Project of an approved profile (agent sessions; default: the manifest's project)
+        #[arg(long)]
+        project: Option<String>,
         #[arg(long)]
         manifest: Option<PathBuf>,
         /// Show what would be injected (names only) without running
@@ -173,6 +176,9 @@ pub enum Command {
     /// Access requests from agents
     #[command(subcommand)]
     Access(AccessCmd),
+    /// Run profiles approved for agents (ADR 0012)
+    #[command(subcommand)]
+    Profile(ProfileCmd),
     /// Access policy
     #[command(subcommand)]
     Policy(PolicyCmd),
@@ -372,6 +378,25 @@ pub enum SessionCmd {
     Revoke {
         id: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum ProfileCmd {
+    /// Snapshot a manifest profile so agent sessions may run it (human only)
+    Approve {
+        /// Profile name in aegis.yaml
+        name: String,
+        #[arg(long)]
+        env: Option<String>,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Approved profiles
+    List,
+    /// Withdraw an approval
+    Revoke { id: String },
 }
 
 #[derive(Subcommand)]
