@@ -550,6 +550,7 @@ fn cmd_run(ctx: &Ctx, env: Option<String>, profile: Option<String>, manifest: Op
     }
     let argv = match (argv.is_empty(), prof.as_ref().and_then(|p| p.command.clone())) {
         (true, Some(c)) => c,
+        (true, None) if dry_run => vec![],
         (true, None) => return Err(Error::invalid("no command given: aegis run [--env E] -- <command> [args…]")),
         (false, _) => argv,
     };
@@ -770,7 +771,7 @@ fn cmd_access(ctx: &Ctx, c: AccessCmd) -> Result<i32> {
             ctx.emit(&r, |r| println!("approved {} ({} {})", r.id, r.operation, r.target))?;
         }
         AccessCmd::Deny { id, yes: _ } => {
-            human_guard("aegis access deny")?;
+            // denying only reduces access, so Studio may do it too (no human guard)
             let r = aegis_core::session::decide(&reg, &id, false, &Actor::human().name)?;
             let _ = audit::record(&reg, &Actor::human(), "access.deny", Some(&id), "ok", json!({}));
             ctx.emit(&r, |r| println!("denied {}", r.id))?;

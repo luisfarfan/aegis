@@ -46,7 +46,7 @@ impl Registry {
         c.execute(
             "INSERT INTO search(kind,item_id,name,project,environment,provider,extra)
              SELECT 'variable', o.name || '@' || COALESCE(p.name,'-'), o.name || ' ' || replace(o.name,'_',' '),
-                    COALESCE(p.name,''), group_concat(DISTINCT COALESCE(o.environment,'')),
+                    COALESCE(p.name,''), COALESCE(group_concat(DISTINCT o.environment),''),
                     'local', group_concat(DISTINCT o.classification) || ' ' || group_concat(DISTINCT f.kind)
                     || ' ' || COALESCE(group_concat(DISTINCT o.detector),'')
              FROM occurrences o JOIN files f ON f.id=o.file_id AND f.deleted=0
