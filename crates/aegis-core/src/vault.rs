@@ -2,7 +2,7 @@
 //!
 //! * One standard `.age` file per secret version: `vault/<vault-id>/<version>.age`.
 //!   `vault-id` is a random UUID so file names reveal nothing.
-//! * Identity (X25519) stored in the OS keychain or in `keys/identity.txt` (0600).
+//! * Identity (hybrid ML-KEM-768 + X25519, `age::pq`) stored in the OS keychain or in `keys/identity.txt` (0600).
 //! * Retired identities are kept (and tried for decryption) until explicitly retired, so an
 //!   interrupted rotation is recoverable.
 //! * All writes are atomic and serialized by an exclusive lock on `$AEGIS_HOME/.lock`.
@@ -57,8 +57,8 @@ pub enum Isolation {
 
 pub struct Vault {
     home: AegisHome,
-    identity: age::x25519::Identity,
-    retired: Vec<age::x25519::Identity>,
+    identity: age::pq::Identity,
+    retired: Vec<age::pq::Identity>,
     backend: KeyBackend,
 }
 
@@ -73,7 +73,7 @@ fn keychain_account(home: &AegisHome) -> String {
     format!("identity:{}", crate::fingerprint::sha256_hex(home.root().to_string_lossy().as_bytes())[..16].to_owned())
 }
 
-fn store_identity(home: &AegisHome, backend: KeyBackend, id: &age::x25519::Identity) -> Result<()> {
+fn store_identity(home: &AegisHome, backend: KeyBackend, id: &age::pq::Identity) -> Result<()> {
     let secret = id.to_string();
     match backend {
         KeyBackend::File => write_atomic(&home.keys_dir().join("identity.txt"), secret.expose_secret().as_bytes()),
@@ -85,7 +85,7 @@ fn store_identity(home: &AegisHome, backend: KeyBackend, id: &age::x25519::Ident
     }
 }
 
-fn load_identity(home: &AegisHome, backend: KeyBackend) -> Result<age::x25519::Identity> {
+fn load_identity(home: &AegisHome, backend: KeyBackend) -> Result<age::pq::Identity> {
     let s: Zeroizing<String> = match backend {
         KeyBackend::File => {
             let p = home.keys_dir().join("identity.txt");
@@ -103,9 +103,9 @@ fn load_identity(home: &AegisHome, backend: KeyBackend) -> Result<age::x25519::I
     parse_identity(&s)
 }
 
-pub fn parse_identity(s: &str) -> Result<age::x25519::Identity> {
-    let line = s.lines().map(str::trim).find(|l| l.starts_with("AGE-SECRET-KEY-")).ok_or_else(|| Error::new(Code::Crypto, "no age identity found"))?;
-    age::x25519::Identity::from_str(line).map_err(|_| Error::new(Code::Crypto, "invalid age identity"))
+pub fn parse_identity(s: &str) -> Result<age::pq::Identity> {
+    let line = s.lines().map(str::trim).find(|l| l.starts_with("AGE-SECRET-KEY-PQ-")).ok_or_else(|| Error::new(Code::Crypto, "no age identity found"))?;
+    age::pq::Identity::from_str(line).map_err(|_| Error::new(Code::Crypto, "invalid age identity"))
 }
 
 pub fn read_backend(home: &AegisHome) -> Result<KeyBackend> {
@@ -120,7 +120,7 @@ pub fn keychain_available() -> bool {
 }
 
 /// Encrypt to recipients (standard age binary format).
-pub fn encrypt_to(recipients: &[age::x25519::Recipient], plaintext: &[u8]) -> Result<Vec<u8>> {
+pub fn encrypt_to(recipients: &[age::pq::Recipient], plaintext: &[u8]) -> Result<Vec<u8>> {
     let rs: Vec<&dyn age::Recipient> = recipients.iter().map(|r| r as &dyn age::Recipient).collect();
     let enc = age::Encryptor::with_recipients(rs.into_iter()).map_err(|_| Error::new(Code::Crypto, "no recipients"))?;
     let mut out = vec![];
@@ -130,7 +130,7 @@ pub fn encrypt_to(recipients: &[age::x25519::Recipient], plaintext: &[u8]) -> Re
     Ok(out)
 }
 
-pub fn decrypt_with(identities: &[&age::x25519::Identity], ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+pub fn decrypt_with(identities: &[&age::pq::Identity], ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let dec = age::Decryptor::new(ciphertext).map_err(|_| Error::new(Code::Crypto, "not an age file"))?;
     let ids = identities.iter().map(|i| *i as &dyn age::Identity);
     let mut r = dec.decrypt(ids).map_err(|_| Error::new(Code::Crypto, "decryption failed (wrong identity?)"))?;
@@ -187,7 +187,7 @@ impl Vault {
             return Err(Error::conflict("vault already initialized").with_hint("use `aegis key rotate` to change keys"));
         }
         let _l = lock_home(home)?;
-        let id = age::x25519::Identity::generate();
+        let id = age::pq::Identity::generate();
         store_identity(home, backend, &id)?;
         // public recipient is not secret; kept for encrypt-only callers (backups, other machines)
         write_atomic(&home.keys_dir().join("recipient.txt"), id.to_public().to_string().as_bytes())?;
@@ -220,7 +220,7 @@ impl Vault {
     }
 
     /// Unlock with an explicitly provided identity (restore, tests).
-    pub fn with_identity(home: &AegisHome, identity: age::x25519::Identity, backend: KeyBackend) -> Self {
+    pub fn with_identity(home: &AegisHome, identity: age::pq::Identity, backend: KeyBackend) -> Self {
         Self { home: home.clone(), identity, retired: vec![], backend }
     }
 
@@ -235,11 +235,11 @@ impl Vault {
         }
     }
 
-    pub fn recipient(&self) -> age::x25519::Recipient {
+    pub fn recipient(&self) -> age::pq::Recipient {
         self.identity.to_public()
     }
 
-    fn identities(&self) -> Vec<&age::x25519::Identity> {
+    fn identities(&self) -> Vec<&age::pq::Identity> {
         std::iter::once(&self.identity).chain(self.retired.iter()).collect()
     }
 
@@ -299,7 +299,7 @@ impl Vault {
     /// is moved to `keys/retired/`. Returns the number of re-encrypted files.
     pub fn rotate(&mut self) -> Result<usize> {
         let _l = lock_home(&self.home)?;
-        let new_id = age::x25519::Identity::generate();
+        let new_id = age::pq::Identity::generate();
         let new_r = new_id.to_public();
         // 1. retire the old identity first (crash-safe: it stays available for decryption)
         let ts = crate::paths::now().unix_timestamp();
@@ -344,7 +344,7 @@ impl Vault {
     }
 
     /// Plaintext identity string (age-keygen format) — only for writing into a new home.
-    pub(crate) fn identity(&self) -> &age::x25519::Identity {
+    pub(crate) fn identity(&self) -> &age::pq::Identity {
         &self.identity
     }
 }

@@ -3,7 +3,7 @@
 Status: accepted · 2026-12-05
 
 ## Decision
-* Vault identity: age X25519. Backends: `keychain` (macOS Keychain / Secret Service via the
+* Vault identity: age hybrid post-quantum identity (`AGE-SECRET-KEY-PQ-…`, ML-KEM-768 + X25519). Backends: `keychain` (macOS Keychain / Secret Service via the
   `keyring` crate) or `file` (`$AEGIS_HOME/keys/identity.txt`, 0600). `aegis init` picks
   `keychain` when available interactively, `file` otherwise / in CI / with `--key-backend file`.
 * Fingerprint key: 32 random bytes, stored **encrypted in the vault** (`vault/_system/fingerprint.age`).

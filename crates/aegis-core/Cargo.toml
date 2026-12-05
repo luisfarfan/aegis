@@ -11,6 +11,7 @@ rust-version.workspace = true
 default = ["remote"]
 # Network-backed provider adapters (GitHub, Cloudflare, OpenBao, AWS). Studio builds without it.
 remote = ["dep:reqwest", "dep:tokio"]
+testkit = []
 aws = ["remote", "dep:aws-config", "dep:aws-sdk-ssm", "dep:aws-sdk-secretsmanager"]
 
 [dependencies]
@@ -48,6 +49,7 @@ aws-sdk-ssm = { version = "1", optional = true, features = ["behavior-version-la
 aws-sdk-secretsmanager = { version = "1", optional = true, features = ["behavior-version-latest"] }
 
 [dev-dependencies]
+aegis-core = { path = ".", features = ["testkit", "aws"] }
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true }

@@ -1,0 +1,415 @@
+//! Provider Adapters (docs/adapters.md).
+//!
+//! Every adapter declares its real capabilities; nothing is simulated. In v1 all remote
+//! adapters are **read-only**: no remote writes, rotations or deletions are implemented
+//! (OpenBao lease revocation is the only remote mutation, for dynamic credentials AEGIS
+//! itself obtained).
+
+#[cfg(feature = "aws")]
+pub mod aws;
+#[cfg(feature = "remote")]
+pub mod http;
+pub mod local;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
+
+use crate::error::{Error, Result};
+use crate::registry::model::normalize_env;
+use crate::registry::Registry;
+use crate::secret::SecretValue;
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ProviderConfig {
+    Dotenv {
+        path: String,
+    },
+    Sops {
+        path: String,
+    },
+    AwsSsm {
+        #[serde(default)]
+        profile: Option<String>,
+        region: String,
+        path_prefix: String,
+        #[serde(default)]
+        endpoint_url: Option<String>,
+    },
+    AwsSecretsManager {
+        #[serde(default)]
+        profile: Option<String>,
+        region: String,
+        #[serde(default)]
+        name_prefix: Option<String>,
+        #[serde(default)]
+        endpoint_url: Option<String>,
+    },
+    Github {
+        owner: String,
+        #[serde(default)]
+        repo: Option<String>,
+        #[serde(default)]
+        api_base: Option<String>,
+        #[serde(default)]
+        token_env: Option<String>,
+    },
+    Cloudflare {
+        account_id: String,
+        #[serde(default)]
+        api_base: Option<String>,
+        #[serde(default)]
+        token_env: Option<String>,
+        #[serde(default)]
+        scripts: Vec<String>,
+    },
+    Openbao {
+        address: String,
+        #[serde(default = "default_mount")]
+        mount: String,
+        #[serde(default)]
+        path_prefix: String,
+        #[serde(default)]
+        token_env: Option<String>,
+        #[serde(default)]
+        namespace: Option<String>,
+    },
+}
+
+fn default_mount() -> String {
+    "secret".into()
+}
+
+impl ProviderConfig {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Dotenv { .. } => "dotenv",
+            Self::Sops { .. } => "sops",
+            Self::AwsSsm { .. } => "aws-ssm",
+            Self::AwsSecretsManager { .. } => "aws-secrets-manager",
+            Self::Github { .. } => "github",
+            Self::Cloudflare { .. } => "cloudflare",
+            Self::Openbao { .. } => "openbao",
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let check_url = |u: &str| -> Result<()> {
+            let p = url::Url::parse(u).map_err(|_| Error::invalid(format!("invalid URL '{u}'")))?;
+            let loopback = matches!(p.host_str(), Some("127.0.0.1") | Some("localhost") | Some("[::1]"));
+            if p.scheme() != "https" && !(p.scheme() == "http" && loopback) {
+                return Err(Error::invalid("provider endpoints must use https (http only for loopback test servers)"));
+            }
+            if !p.username().is_empty() || p.password().is_some() {
+                return Err(Error::invalid("provider URLs must not embed credentials"));
+            }
+            Ok(())
+        };
+        match self {
+            Self::AwsSsm { endpoint_url: Some(u), .. } | Self::AwsSecretsManager { endpoint_url: Some(u), .. } => check_url(u)?,
+            Self::Github { api_base: Some(u), .. } | Self::Cloudflare { api_base: Some(u), .. } => check_url(u)?,
+            Self::Openbao { address, .. } => check_url(address)?,
+            _ => {}
+        }
+        for env in [self.token_env()].into_iter().flatten() {
+            if !crate::discovery::dotenv::is_valid_key(env) {
+                return Err(Error::invalid("token_env must be an environment variable name"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn token_env(&self) -> Option<&str> {
+        match self {
+            Self::Github { token_env, .. } => Some(token_env.as_deref().unwrap_or("GITHUB_TOKEN")),
+            Self::Cloudflare { token_env, .. } => Some(token_env.as_deref().unwrap_or("CLOUDFLARE_API_TOKEN")),
+            Self::Openbao { token_env, .. } => Some(token_env.as_deref().unwrap_or("BAO_TOKEN")),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+pub struct Capabilities {
+    pub discovery: bool,
+    pub list_metadata: bool,
+    pub read: bool,
+    pub write: bool,
+    pub rotate: bool,
+    pub dynamic_credentials: bool,
+    pub revoke: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CapabilityReport {
+    pub kind: &'static str,
+    pub capabilities: Capabilities,
+    pub notes: Vec<&'static str>,
+}
+
+pub fn capabilities(kind: &str) -> CapabilityReport {
+    let c = |discovery, list_metadata, read, dynamic_credentials, revoke| Capabilities { discovery, list_metadata, read, write: false, rotate: false, dynamic_credentials, revoke };
+    match kind {
+        "dotenv" => CapabilityReport { kind: "dotenv", capabilities: c(true, true, true, false, false), notes: vec!["local files; import never deletes the original"] },
+        "aegis-vault" => CapabilityReport { kind: "aegis-vault", capabilities: Capabilities { write: true, ..c(true, true, true, false, false) }, notes: vec!["local age-encrypted vault; versions are append-only"] },
+        "sops" => CapabilityReport {
+            kind: "sops",
+            capabilities: c(true, true, local::sops_available(), false, false),
+            notes: vec!["keys are listed without decrypting", "read requires the `sops` binary and access to its keys"],
+        },
+        "aws-ssm" => CapabilityReport {
+            kind: "aws-ssm",
+            capabilities: c(true, true, cfg!(feature = "aws"), false, false),
+            notes: vec!["DescribeParameters for metadata (no decryption)", "GetParameter WithDecryption only on authorized read", "write/rotate not implemented in v1"],
+        },
+        "aws-secrets-manager" => CapabilityReport {
+            kind: "aws-secrets-manager",
+            capabilities: c(true, true, cfg!(feature = "aws"), false, false),
+            notes: vec!["ListSecrets for metadata", "GetSecretValue only on authorized read", "rotation is AWS-managed; not triggered by AEGIS v1"],
+        },
+        "github" => CapabilityReport {
+            kind: "github",
+            capabilities: c(true, true, false, false, false),
+            notes: vec!["Actions secrets are write-only: GitHub's API never returns secret values", "variables are readable but are not secrets"],
+        },
+        "cloudflare" => CapabilityReport {
+            kind: "cloudflare",
+            capabilities: c(true, true, false, false, false),
+            notes: vec!["Worker secrets are write-only: names and binding types only", "plain-text vars are readable metadata"],
+        },
+        "openbao" => CapabilityReport {
+            kind: "openbao",
+            capabilities: c(true, true, true, true, true),
+            notes: vec!["KV v2 metadata listing and authorized reads", "dynamic credentials via secret engines; AEGIS revokes only leases it obtained"],
+        },
+        _ => CapabilityReport { kind: "unknown", capabilities: c(false, false, false, false, false), notes: vec![] },
+    }
+}
+
+/// Metadata about a remote/local item. Never carries values.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ItemMeta {
+    pub external_id: String,
+    pub name: String,
+    pub item_kind: String,
+    pub environment: Option<String>,
+    pub value_readable: bool,
+    pub updated_at: Option<String>,
+    pub detail: Option<String>,
+}
+
+pub fn infer_env(path: &str) -> Option<String> {
+    for seg in path.split(['/', ':', '.', '_', '-']) {
+        let n = normalize_env(seg);
+        if matches!(n.as_str(), "development" | "production" | "staging" | "test") {
+            return Some(n);
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------- registry storage
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProviderInfo {
+    pub name: String,
+    pub kind: String,
+    pub config: serde_json::Value,
+    pub status: String,
+    pub last_checked: Option<String>,
+    pub last_error: Option<String>,
+    pub items: i64,
+    pub capabilities: CapabilityReport,
+}
+
+pub fn valid_name(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+pub fn add(reg: &Registry, name: &str, cfg: &ProviderConfig) -> Result<()> {
+    if !valid_name(name) {
+        return Err(Error::invalid("provider name must match [a-z0-9_-]{1,64}"));
+    }
+    cfg.validate()?;
+    reg.conn.execute(
+        "INSERT INTO providers(name, kind, config, status, added_at) VALUES(?1,?2,?3,'unknown',?4)
+         ON CONFLICT(name) DO UPDATE SET kind=excluded.kind, config=excluded.config",
+        params![name, cfg.kind(), serde_json::to_string(cfg)?, crate::paths::now_rfc3339()],
+    )?;
+    Ok(())
+}
+
+pub fn get(reg: &Registry, name: &str) -> Result<ProviderConfig> {
+    let s: String = reg
+        .conn
+        .query_row("SELECT config FROM providers WHERE name=?1", [name], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| Error::not_found(format!("provider '{name}' not configured")))?;
+    Ok(serde_json::from_str(&s)?)
+}
+
+pub fn remove(reg: &Registry, name: &str) -> Result<bool> {
+    reg.conn.execute("DELETE FROM secrets WHERE provider=?1", [name])?;
+    Ok(reg.conn.execute("DELETE FROM providers WHERE name=?1", [name])? > 0)
+}
+
+pub fn list(reg: &Registry) -> Result<Vec<ProviderInfo>> {
+    let mut st = reg.conn.prepare(
+        "SELECT p.name, p.kind, p.config, p.status, p.last_checked, p.last_error, (SELECT COUNT(*) FROM secrets s WHERE s.provider=p.name) FROM providers p ORDER BY p.name",
+    )?;
+    let rows = st.query_map([], |r| {
+        let kind: String = r.get(1)?;
+        let cfg: String = r.get(2)?;
+        Ok(ProviderInfo {
+            name: r.get(0)?,
+            capabilities: capabilities(&kind),
+            kind,
+            config: serde_json::from_str(&cfg).unwrap_or(serde_json::Value::Null),
+            status: r.get(3)?,
+            last_checked: r.get(4)?,
+            last_error: r.get(5)?,
+            items: r.get(6)?,
+        })
+    })?;
+    let mut v: Vec<ProviderInfo> = rows.collect::<rusqlite::Result<_>>()?;
+    // the local vault is always present
+    let n: i64 = reg.conn.query_row("SELECT COUNT(*) FROM secrets WHERE provider='aegis-vault'", [], |r| r.get(0))?;
+    v.insert(
+        0,
+        ProviderInfo {
+            name: "aegis-vault".into(),
+            kind: "aegis-vault".into(),
+            config: serde_json::json!({}),
+            status: "ok".into(),
+            last_checked: None,
+            last_error: None,
+            items: n,
+            capabilities: capabilities("aegis-vault"),
+        },
+    );
+    Ok(v)
+}
+
+/// Store a listing result: upsert items as registry secrets with provider provenance,
+/// remove items no longer reported.
+pub fn store_listing(reg: &Registry, name: &str, cfg: &ProviderConfig, items: &[ItemMeta]) -> Result<usize> {
+    let now = crate::paths::now_rfc3339();
+    let tx = reg.conn.unchecked_transaction()?;
+    for it in items {
+        let r = format!("{}://{}/{}", cfg.kind(), name, it.external_id.trim_start_matches('/'));
+        let env = it.environment.clone().unwrap_or_else(|| "default".into());
+        let class = match it.item_kind.as_str() {
+            "variable" | "binding" | "parameter:String" | "parameter:StringList" => "public",
+            _ => "credential",
+        };
+        let verification = if it.value_readable { "unverified" } else { "write_only" };
+        tx.execute(
+            "INSERT INTO secrets(ref,name,namespace,environment,classification,kind,provider,provenance,verification,value_readable,external_id,description,created_at,updated_at,last_seen)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,'identified_provider',?8,?9,?10,?11,?12,?12,?12)
+             ON CONFLICT(ref) DO UPDATE SET name=excluded.name, environment=excluded.environment, classification=excluded.classification,
+               kind=excluded.kind, verification=excluded.verification, value_readable=excluded.value_readable, description=excluded.description,
+               updated_at=excluded.updated_at, last_seen=excluded.last_seen",
+            params![r, it.name, name, env, class, it.item_kind, name, verification, it.value_readable, it.external_id, it.detail, now],
+        )?;
+    }
+    let removed = tx.execute("DELETE FROM secrets WHERE provider=?1 AND (last_seen IS NULL OR last_seen != ?2) AND ref NOT LIKE 'aegis://%'", params![name, now])?;
+    tx.execute("UPDATE providers SET status='ok', last_checked=?1, last_error=NULL WHERE name=?2", params![now, name])?;
+    tx.commit()?;
+    let _ = removed;
+    Ok(items.len())
+}
+
+pub fn mark_error(reg: &Registry, name: &str, err: &Error) -> Result<()> {
+    reg.conn.execute(
+        "UPDATE providers SET status='error', last_checked=?1, last_error=?2 WHERE name=?3",
+        params![crate::paths::now_rfc3339(), err.message.chars().take(200).collect::<String>(), name],
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- dispatch
+
+/// List metadata (no values).
+#[cfg(feature = "remote")]
+pub async fn list_metadata(cfg: &ProviderConfig) -> Result<Vec<ItemMeta>> {
+    match cfg {
+        ProviderConfig::Dotenv { path } => local::dotenv_list(path),
+        ProviderConfig::Sops { path } => local::sops_list(path),
+        ProviderConfig::Github { .. } => http::github_list(cfg).await,
+        ProviderConfig::Cloudflare { .. } => http::cloudflare_list(cfg).await,
+        ProviderConfig::Openbao { .. } => http::openbao_list(cfg).await,
+        #[cfg(feature = "aws")]
+        ProviderConfig::AwsSsm { .. } => aws::ssm_list(cfg).await,
+        #[cfg(feature = "aws")]
+        ProviderConfig::AwsSecretsManager { .. } => aws::sm_list(cfg).await,
+        #[cfg(not(feature = "aws"))]
+        ProviderConfig::AwsSsm { .. } | ProviderConfig::AwsSecretsManager { .. } => Err(Error::unsupported("this build has no AWS support (feature `aws`)")),
+    }
+}
+
+/// Read a value. Authorization is the caller's responsibility.
+#[cfg(feature = "remote")]
+pub async fn read(cfg: &ProviderConfig, external_id: &str) -> Result<SecretValue> {
+    match cfg {
+        ProviderConfig::Dotenv { path } => local::dotenv_read(path, external_id),
+        ProviderConfig::Sops { path } => local::sops_read(path, external_id),
+        ProviderConfig::Github { .. } => http::github_read(cfg, external_id).await,
+        ProviderConfig::Cloudflare { .. } => Err(Error::unsupported("Cloudflare Worker secrets are write-only; their values cannot be read")),
+        ProviderConfig::Openbao { .. } => http::openbao_read(cfg, external_id).await,
+        #[cfg(feature = "aws")]
+        ProviderConfig::AwsSsm { .. } => aws::ssm_read(cfg, external_id).await,
+        #[cfg(feature = "aws")]
+        ProviderConfig::AwsSecretsManager { .. } => aws::sm_read(cfg, external_id).await,
+        #[cfg(not(feature = "aws"))]
+        ProviderConfig::AwsSsm { .. } | ProviderConfig::AwsSecretsManager { .. } => Err(Error::unsupported("this build has no AWS support (feature `aws`)")),
+    }
+}
+
+/// Connectivity check: list with a tiny budget.
+#[cfg(feature = "remote")]
+pub async fn check(cfg: &ProviderConfig) -> Result<usize> {
+    list_metadata(cfg).await.map(|v| v.len())
+}
+
+/// Blocking helper for synchronous callers (CLI).
+#[cfg(feature = "remote")]
+pub fn block_on<F: std::future::Future>(f: F) -> Result<F::Output> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| Error::internal("cannot start async runtime"))?;
+    Ok(rt.block_on(f))
+}
+
+#[cfg(feature = "remote")]
+pub fn sync(reg: &Registry, name: &str) -> Result<usize> {
+    let cfg = get(reg, name)?;
+    match block_on(list_metadata(&cfg))? {
+        Ok(items) => store_listing(reg, name, &cfg, &items),
+        Err(e) => {
+            mark_error(reg, name, &e)?;
+            Err(e)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn capabilities_are_honest() {
+        assert!(!capabilities("github").capabilities.read);
+        assert!(!capabilities("cloudflare").capabilities.read);
+        for k in ["github", "cloudflare", "aws-ssm", "aws-secrets-manager", "openbao", "dotenv", "sops"] {
+            let c = capabilities(k).capabilities;
+            assert!(!c.write && !c.rotate, "{k} must not claim write/rotate in v1");
+        }
+        assert_eq!(infer_env("/proxima/prod/api/key").as_deref(), Some("production"));
+        assert_eq!(infer_env("svc/dev/db").as_deref(), Some("development"));
+    }
+    #[test]
+    fn config_validation() {
+        let bad = ProviderConfig::Github { owner: "o".into(), repo: None, api_base: Some("http://evil.example".into()), token_env: None };
+        assert!(bad.validate().is_err());
+        let ok = ProviderConfig::Github { owner: "o".into(), repo: None, api_base: Some("http://127.0.0.1:9".into()), token_env: None };
+        assert!(ok.validate().is_ok());
+    }
+}

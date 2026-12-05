@@ -20,6 +20,7 @@ version = "1.0.0"
 name = "aegis-core"
 version = "1.0.0"
 dependencies = [
+ "aegis-core",
  "age",
  "anyhow",
  "aws-config",

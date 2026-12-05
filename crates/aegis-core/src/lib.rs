@@ -2,14 +2,22 @@
 //! server, the gateway and AEGIS Studio.
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod audit;
 pub mod discovery;
 pub mod error;
 pub mod fingerprint;
 pub mod graph;
+pub mod manifest;
 pub mod paths;
+pub mod policy;
+pub mod providers;
 pub mod redact;
 pub mod registry;
+pub mod runtime;
 pub mod secret;
+pub mod secrets;
+pub mod services;
+pub mod session;
 pub mod vault;
 
 pub use error::{Code, Error, Result};

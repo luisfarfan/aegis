@@ -1,0 +1,210 @@
+//! Runtime Injector: execute a *trusted* application with the configuration its manifest
+//! resolves, without writing a `.env` file.
+//!
+//! * Only `value`/`default` entries and `access: runtime` refs are injected. `brokered`
+//!   refs are **never** injected — they are only usable through the gateway.
+//! * The parent environment is cleared; only an allowlist is inherited.
+//! * No shell is involved: the command is executed directly (`execvp`).
+//! * Environment injection is **not** an isolation boundary against the code that
+//!   receives it (THREAT_MODEL T3). When an agent environment is detected, `aegis run`
+//!   refuses unless a profile pins the exact command and sets `allow_agents: true`.
+
+use crate::error::{Code, Error, Result};
+use crate::manifest::{Profile, Resolution, Resolved, ValueType};
+use crate::registry::model::Access;
+use crate::secret::SecretValue;
+use serde::Serialize;
+
+pub const DEFAULT_INHERIT: &[&str] = &["PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "USER", "SHELL", "TZ"];
+
+/// Environment variables that indicate the caller is an AI coding agent or an AEGIS
+/// agent session. Heuristic (defense in depth), documented in docs/agent-integration.md.
+pub const AGENT_MARKERS: &[&str] = &[
+    "AEGIS_SESSION_TOKEN",
+    "AEGIS_AGENT",
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+    "GEMINI_CLI",
+    "CURSOR_AGENT",
+];
+
+pub fn agent_markers_present() -> Vec<&'static str> {
+    AGENT_MARKERS.iter().copied().filter(|k| std::env::var_os(k).is_some()).collect()
+}
+
+#[derive(Debug, Serialize)]
+pub struct RunPlan {
+    pub project: String,
+    pub environment: String,
+    pub injected: Vec<String>,
+    pub skipped_brokered: Vec<String>,
+    pub skipped_optional_missing: Vec<String>,
+    pub inherited: Vec<String>,
+    #[serde(skip)]
+    vars: Vec<(String, SecretValue)>,
+}
+
+/// Guard against agents using `aegis run` to read credentials (spec §15).
+pub fn check_agent_guard(profile: Option<&Profile>, argv: &[String]) -> Result<()> {
+    let markers = agent_markers_present();
+    if markers.is_empty() {
+        return Ok(());
+    }
+    match profile {
+        Some(p) if p.allow_agents && p.command.as_deref() == Some(argv) => Ok(()),
+        Some(p) if p.allow_agents => Err(Error::denied("agent environment detected: this profile only allows its pinned command")),
+        _ => Err(Error::denied(format!(
+            "agent environment detected ({}): `aegis run` refuses to inject secrets into agent-launched commands",
+            markers.join(", ")
+        ))
+        .with_hint("use a profile with a pinned `command` and `allow_agents: true`, or brokered services via the gateway")),
+    }
+}
+
+/// Build the environment. `fetch(ref)` returns the value for a runtime ref (vault or
+/// provider); authorization happens in the caller.
+pub fn plan(resolved: &Resolved, profile: Option<&Profile>, mut fetch: impl FnMut(&str) -> Result<SecretValue>) -> Result<RunPlan> {
+    if !resolved.is_ok() {
+        let msgs: Vec<String> = resolved.errors().map(|i| i.message.clone()).collect();
+        return Err(Error::invalid(format!("manifest does not resolve: {}", msgs.join("; "))));
+    }
+    let keys = profile.and_then(|p| p.keys.clone());
+    let mut plan = RunPlan {
+        project: resolved.project.clone(),
+        environment: resolved.environment.clone(),
+        injected: vec![],
+        skipped_brokered: vec![],
+        skipped_optional_missing: vec![],
+        inherited: vec![],
+        vars: vec![],
+    };
+    for e in &resolved.entries {
+        if let Some(k) = &keys {
+            if !k.contains(&e.key) {
+                continue;
+            }
+        }
+        let value = match &e.resolution {
+            Resolution::Value { value } | Resolution::Default { value } => SecretValue::from_str_value(value),
+            Resolution::Ref { access: Access::Brokered, .. } => {
+                plan.skipped_brokered.push(e.key.clone());
+                continue;
+            }
+            Resolution::Ref { reference, .. } => fetch(reference)?,
+            Resolution::Missing => {
+                plan.skipped_optional_missing.push(e.key.clone());
+                continue;
+            }
+        };
+        let s = value.expose_str().ok_or_else(|| Error::invalid(format!("{}: value is not valid UTF-8", e.key)))?;
+        if s.contains('\0') {
+            return Err(Error::invalid(format!("{}: value contains NUL", e.key)));
+        }
+        if let Some(t) = e.value_type.as_deref().and_then(|t| serde_json::from_value::<ValueType>(serde_json::Value::String(t.into())).ok()) {
+            if !t.check(s) {
+                return Err(Error::invalid(format!("{}: resolved value is not a valid {}", e.key, t.as_str())));
+            }
+        }
+        plan.injected.push(e.key.clone());
+        plan.vars.push((e.key.clone(), value));
+    }
+    let inherit: Vec<String> = profile.and_then(|p| p.inherit_env.clone()).unwrap_or_else(|| DEFAULT_INHERIT.iter().map(|s| s.to_string()).collect());
+    plan.inherited = inherit.into_iter().filter(|k| std::env::var_os(k).is_some() && !plan.injected.contains(k)).collect();
+    Ok(plan)
+}
+
+fn build_command(plan: &RunPlan, argv: &[String]) -> Result<std::process::Command> {
+    let (prog, args) = argv.split_first().ok_or_else(|| Error::invalid("no command given"))?;
+    let mut cmd = std::process::Command::new(prog);
+    cmd.args(args);
+    cmd.env_clear();
+    for k in &plan.inherited {
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
+        }
+    }
+    for (k, v) in &plan.vars {
+        cmd.env(k, v.expose_str().unwrap_or_default());
+    }
+    cmd.env("AEGIS_PROJECT", &plan.project);
+    cmd.env("AEGIS_ENVIRONMENT", &plan.environment);
+    Ok(cmd)
+}
+
+/// Replace the current process with the command (Unix `execvp`): signals and exit codes
+/// are the child's own; nothing is left behind (no temp files). Core dumps are disabled.
+pub fn exec(plan: RunPlan, argv: &[String]) -> Result<std::convert::Infallible> {
+    use std::os::unix::process::CommandExt;
+    crate::paths::set_no_core_dumps();
+    let mut cmd = build_command(&plan, argv)?;
+    drop(plan);
+    let e = cmd.exec();
+    Err(Error::new(Code::Io, format!("cannot execute {}: {}", argv[0], e.kind())))
+}
+
+/// Spawn and wait (used by tests and by callers that must outlive the child).
+pub fn spawn_wait(plan: RunPlan, argv: &[String]) -> Result<i32> {
+    let mut cmd = build_command(&plan, argv)?;
+    drop(plan);
+    let status = cmd.status().map_err(|e| Error::new(Code::Io, format!("cannot execute {}: {}", argv[0], e.kind())))?;
+    use std::os::unix::process::ExitStatusExt;
+    Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::resolve;
+
+    #[test]
+    fn run_injects_only_authorized() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("aegis.yaml");
+        std::fs::write(
+            &p,
+            "version: 1\nproject: app\nconfiguration:\n  APP_ENV: {value: development}\n  DB_URL: {ref: aegis://app/dev/db, access: runtime}\n  GEMINI_API_KEY: {ref: aegis://shared/dev/gemini, access: brokered, service: gemini}\n",
+        )
+        .unwrap();
+        let r = resolve(&p, None).unwrap();
+        let mut fetched = vec![];
+        let plan = plan(&r, None, |rf| {
+            fetched.push(rf.to_string());
+            Ok(SecretValue::from_str_value("AEGIS-CANARY-db00000001"))
+        })
+        .unwrap();
+        assert_eq!(plan.injected, vec!["APP_ENV", "DB_URL"]);
+        assert_eq!(plan.skipped_brokered, vec!["GEMINI_API_KEY"]);
+        assert_eq!(fetched, vec!["aegis://app/development/db"]);
+        assert!(!serde_json::to_string(&plan).unwrap().contains("CANARY"));
+        // child sees injected values, not the parent's arbitrary env
+        let out = t.path().join("out.txt");
+        let code = spawn_wait(plan, &["/bin/sh".into(), "-c".into(), format!("env > {}", out.display())]).unwrap();
+        assert_eq!(code, 0);
+        let env = std::fs::read_to_string(out).unwrap();
+        assert!(env.contains("DB_URL=AEGIS-CANARY-db00000001"));
+        assert!(!env.contains("GEMINI_API_KEY"));
+        assert!(!env.contains("CARGO_PKG_NAME")); // parent env cleared
+    }
+
+    #[test]
+    fn exit_codes_propagate() {
+        let r = Resolved { project: "p".into(), environment: "development".into(), manifest: "-".into(), entries: vec![], issues: vec![] };
+        let plan = plan(&r, None, |_| unreachable!()).unwrap();
+        assert_eq!(spawn_wait(plan, &["/bin/sh".into(), "-c".into(), "exit 7".into()]).unwrap(), 7);
+    }
+
+    #[test]
+    fn guard_logic() {
+        let p = Profile { command: Some(vec!["pytest".into()]), allow_agents: true, ..Default::default() };
+        // markers depend on the test environment; only assert the pure branches
+        if agent_markers_present().is_empty() {
+            assert!(check_agent_guard(None, &["env".into()]).is_ok());
+        } else {
+            assert!(check_agent_guard(None, &["env".into()]).is_err());
+            assert!(check_agent_guard(Some(&p), &["pytest".into()]).is_ok());
+            assert!(check_agent_guard(Some(&p), &["env".into()]).is_err());
+        }
+    }
+}
