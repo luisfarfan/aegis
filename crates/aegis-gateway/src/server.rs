@@ -44,7 +44,8 @@ pub struct GatewayConfig {
 
 struct State {
     cfg: GatewayConfig,
-    vault: Vault,
+    /// Reloaded when another process rotates or retires keys (`keys/generation`).
+    vault: Mutex<Arc<Vault>>,
     own_uid: u32,
     conn_limit: Arc<Semaphore>,
     service_limits: Mutex<HashMap<String, Arc<Semaphore>>>,
@@ -69,7 +70,7 @@ impl Gateway {
             state: Arc::new(State {
                 conn_limit: Arc::new(Semaphore::new(cfg.max_connections.max(1))),
                 cfg,
-                vault,
+                vault: Mutex::new(Arc::new(vault)),
                 own_uid: own_uid(),
                 service_limits: Mutex::new(HashMap::new()),
                 buckets: Mutex::new(HashMap::new()),
@@ -79,7 +80,7 @@ impl Gateway {
     }
 
     pub fn isolation(&self) -> Isolation {
-        self.state.vault.isolation()
+        self.state.vault.lock().unwrap().isolation()
     }
 
     /// Bind the socket (0600 inside the 0700 run dir) and serve until `shutdown` resolves.
@@ -123,6 +124,17 @@ impl Gateway {
         }
         let _ = std::fs::remove_file(socket);
         Ok(())
+    }
+}
+
+impl State {
+    /// The unlocked vault, reloaded if the keys changed since it was opened.
+    fn current_vault(&self) -> aegis_core::Result<Arc<Vault>> {
+        let mut g = self.vault.lock().unwrap();
+        if g.is_stale() {
+            *g = Arc::new(Vault::unlock(&self.cfg.home)?);
+        }
+        Ok(g.clone())
     }
 }
 
@@ -243,7 +255,7 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
     let isolation = if peer_uid != st.own_uid {
         Isolation::SeparateUser
     } else {
-        st.vault.isolation()
+        st.vault.lock().unwrap().isolation()
     };
     let allow_weak = st.cfg.allow_weak_isolation;
     let st2 = st.clone();
@@ -266,7 +278,10 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
         }
         let remote = aegis_core::secrets::remote_target(&reg, &manifest.credential.reference).map_err(|e| (actor.clone(), e))?;
         let (secret, remote_cfg) = match remote {
-            None => (aegis_core::secrets::read_vault_value(&reg, &st2.vault, &manifest.credential.reference).map_err(|e| (actor.clone(), e))?, None),
+            None => {
+                let vault = st2.current_vault().map_err(|e| (actor.clone(), e))?;
+                (aegis_core::secrets::read_vault_value(&reg, &vault, &manifest.credential.reference).map_err(|e| (actor.clone(), e))?, None)
+            }
             Some((provider, ext)) => {
                 let cfg = aegis_core::providers::get(&reg, &provider).map_err(|e| (actor.clone(), e))?;
                 (SecretValue::new(vec![]), Some((cfg, ext)))

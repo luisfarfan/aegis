@@ -3,8 +3,12 @@
 //! * One standard `.age` file per secret version: `vault/<vault-id>/<version>.age`.
 //!   `vault-id` is a random UUID so file names reveal nothing.
 //! * Identity (hybrid ML-KEM-768 + X25519, `age::pq`) stored in the OS keychain or in `keys/identity.txt` (0600).
-//! * Retired identities are kept (and tried for decryption) until explicitly retired, so an
-//!   interrupted rotation is recoverable.
+//! * Identities live in *slots* of the configured backend: `active`, `pending` (a rotation
+//!   in progress) and `retired/<ts>`. With the keychain backend no slot is ever written to
+//!   disk in plaintext. Every slot is tried for decryption, so no interruption of a rotation
+//!   can make a value unreadable (ADR 0011).
+//! * `keys/generation` changes whenever the set of identities changes; long-running processes
+//!   (the gateway) reload when it does.
 //! * All writes are atomic and serialized by an exclusive lock on `$AEGIS_HOME/.lock`.
 
 use crate::error::{Code, Error, Result, io_ctx};
@@ -58,8 +62,11 @@ pub enum Isolation {
 pub struct Vault {
     home: AegisHome,
     identity: age::pq::Identity,
+    /// Identity of an interrupted rotation (persisted before anything was encrypted to it).
+    pending: Option<age::pq::Identity>,
     retired: Vec<age::pq::Identity>,
     backend: KeyBackend,
+    generation: u64,
 }
 
 impl std::fmt::Debug for Vault {
@@ -79,42 +86,216 @@ fn keychain_account(home: &AegisHome) -> String {
     )
 }
 
-fn store_identity(home: &AegisHome, backend: KeyBackend, id: &age::pq::Identity) -> Result<()> {
-    let secret = id.to_string();
-    match backend {
-        KeyBackend::File => write_atomic(
-            &home.keys_dir().join("identity.txt"),
-            secret.expose_secret().as_bytes(),
-        ),
-        KeyBackend::Keychain => {
-            let e = keyring::Entry::new(KEYCHAIN_SERVICE, &keychain_account(home))
-                .map_err(|_| Error::new(Code::Crypto, "OS keychain unavailable"))?;
-            e.set_password(secret.expose_secret())
-                .map_err(|_| Error::new(Code::Crypto, "cannot store identity in the OS keychain"))
+/// A place where one identity is stored, in the configured backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Slot {
+    Active,
+    Pending,
+    Retired(String),
+}
+
+impl Slot {
+    fn file(&self, home: &AegisHome) -> PathBuf {
+        match self {
+            Slot::Active => home.keys_dir().join("identity.txt"),
+            Slot::Pending => home.keys_dir().join("pending-identity.txt"),
+            Slot::Retired(ts) => home.keys_dir().join("retired").join(format!("{ts}.txt")),
+        }
+    }
+    fn account(&self, home: &AegisHome) -> String {
+        // The active slot keeps the 1.0 account name.
+        let base = keychain_account(home);
+        match self {
+            Slot::Active => base,
+            Slot::Pending => format!("pending-{base}"),
+            Slot::Retired(ts) => format!("retired-{ts}-{base}"),
         }
     }
 }
 
-fn load_identity(home: &AegisHome, backend: KeyBackend) -> Result<age::pq::Identity> {
+fn keychain_entry(home: &AegisHome, slot: &Slot) -> Result<keyring::Entry> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, &slot.account(home))
+        .map_err(|_| Error::new(Code::Crypto, "OS keychain unavailable"))
+}
+
+fn store_slot(
+    home: &AegisHome,
+    backend: KeyBackend,
+    slot: &Slot,
+    id: &age::pq::Identity,
+) -> Result<()> {
+    let secret = id.to_string();
+    match backend {
+        KeyBackend::File => {
+            let p = slot.file(home);
+            if let Some(d) = p.parent() {
+                ensure_private_dir(d)?;
+            }
+            write_atomic(&p, secret.expose_secret().as_bytes())
+        }
+        KeyBackend::Keychain => keychain_entry(home, slot)?
+            .set_password(secret.expose_secret())
+            .map_err(|_| Error::new(Code::Crypto, "cannot store identity in the OS keychain")),
+    }
+}
+
+/// `Ok(None)` when the slot is empty.
+fn load_slot(
+    home: &AegisHome,
+    backend: KeyBackend,
+    slot: &Slot,
+) -> Result<Option<age::pq::Identity>> {
     let s: Zeroizing<String> = match backend {
         KeyBackend::File => {
-            let p = home.keys_dir().join("identity.txt");
-            let mut f = crate::paths::open_nofollow(&p)
-                .map_err(|e| io_ctx(e, "cannot read identity", &p))?;
-            let mut s = String::new();
+            let p = slot.file(home);
+            let mut f = match crate::paths::open_nofollow(&p) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(io_ctx(e, "cannot read identity", &p)),
+            };
+            let mut s = Zeroizing::new(String::new());
             f.read_to_string(&mut s)
                 .map_err(|e| io_ctx(e, "cannot read identity", &p))?;
-            Zeroizing::new(s)
+            s
         }
-        KeyBackend::Keychain => {
-            let e = keyring::Entry::new(KEYCHAIN_SERVICE, &keychain_account(home))
-                .map_err(|_| Error::new(Code::Crypto, "OS keychain unavailable"))?;
-            Zeroizing::new(e.get_password().map_err(|_| {
-                Error::new(Code::Locked, "cannot read identity from the OS keychain")
-            })?)
-        }
+        KeyBackend::Keychain => match keychain_entry(home, slot)?.get_password() {
+            Ok(s) => Zeroizing::new(s),
+            Err(keyring::Error::NoEntry) => return Ok(None),
+            Err(_) => {
+                return Err(Error::new(
+                    Code::Locked,
+                    "cannot read identity from the OS keychain",
+                ));
+            }
+        },
     };
-    parse_identity(&s)
+    parse_identity(&s).map(Some)
+}
+
+fn delete_slot(home: &AegisHome, backend: KeyBackend, slot: &Slot) -> Result<()> {
+    match backend {
+        KeyBackend::File => match std::fs::remove_file(slot.file(home)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(io_ctx(e, "cannot remove", &slot.file(home)))
+            }
+            _ => Ok(()),
+        },
+        KeyBackend::Keychain => match keychain_entry(home, slot)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err(Error::new(Code::Crypto, "cannot delete a keychain item")),
+        },
+    }
+}
+
+/// Store, then read back and compare: an identity that cannot be loaded again must never be
+/// used to encrypt anything.
+fn store_slot_verified(
+    home: &AegisHome,
+    backend: KeyBackend,
+    slot: &Slot,
+    id: &age::pq::Identity,
+) -> Result<()> {
+    store_slot(home, backend, slot, id)?;
+    match load_slot(home, backend, slot)? {
+        Some(back) if back.to_public().to_string() == id.to_public().to_string() => Ok(()),
+        _ => Err(Error::new(
+            Code::Crypto,
+            "identity could not be read back from its key store; nothing was changed",
+        )),
+    }
+}
+
+/// Retired slot names (`keys/retired.idx` plus, for the file backend, `keys/retired/*.txt`).
+/// The index holds timestamps only, never key material.
+fn retired_slots(home: &AegisHome, backend: KeyBackend) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_to_string(home.keys_dir().join("retired.idx"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .map(str::to_string)
+        .collect();
+    if backend == KeyBackend::File
+        && let Ok(rd) = std::fs::read_dir(home.keys_dir().join("retired"))
+    {
+        for e in rd.flatten() {
+            if let Some(ts) = e.file_name().to_str().and_then(|n| n.strip_suffix(".txt")) {
+                v.push(ts.to_string());
+            }
+        }
+    }
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn write_retired_index(home: &AegisHome, slots: &[String]) -> Result<()> {
+    let mut s = slots.join("\n");
+    s.push('\n');
+    write_atomic(&home.keys_dir().join("retired.idx"), s.as_bytes())
+}
+
+fn load_active(home: &AegisHome, backend: KeyBackend) -> Result<age::pq::Identity> {
+    load_slot(home, backend, &Slot::Active)?.ok_or_else(|| match backend {
+        KeyBackend::File => Error::new(
+            Code::Locked,
+            "cannot read identity: keys/identity.txt is missing",
+        ),
+        KeyBackend::Keychain => {
+            Error::new(Code::Locked, "cannot read identity from the OS keychain")
+        }
+    })
+}
+
+/// Monotonic counter of key changes (`keys/generation`).
+pub fn generation(home: &AegisHome) -> u64 {
+    std::fs::read_to_string(home.keys_dir().join("generation"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+fn bump_generation(home: &AegisHome) -> Result<u64> {
+    let g = generation(home) + 1;
+    write_atomic(
+        &home.keys_dir().join("generation"),
+        g.to_string().as_bytes(),
+    )?;
+    Ok(g)
+}
+
+const JOURNAL: &str = "rotation.json";
+
+/// Rotation journal (`keys/rotation.json`): public recipients only.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
+pub struct RotationJournal {
+    pub format: String,
+    pub old_recipient: String,
+    pub new_recipient: String,
+    pub started_at: String,
+}
+
+pub fn rotation_in_progress(home: &AegisHome) -> Result<Option<RotationJournal>> {
+    let p = home.keys_dir().join(JOURNAL);
+    match std::fs::read(&p) {
+        Ok(b) => serde_json::from_slice(&b).map(Some).map_err(|_| {
+            Error::new(
+                Code::Crypto,
+                "corrupt rotation journal (keys/rotation.json)",
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_ctx(e, "cannot read", &p)),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RotationReport {
+    pub reencrypted: usize,
+    pub verified: usize,
+    /// true when an interrupted rotation was completed
+    pub resumed: bool,
+    pub new_recipient: String,
 }
 
 pub fn parse_identity(s: &str) -> Result<age::pq::Identity> {
@@ -234,7 +415,7 @@ impl Vault {
         }
         let _l = lock_home(home)?;
         let id = age::pq::Identity::generate();
-        store_identity(home, backend, &id)?;
+        store_slot_verified(home, backend, &Slot::Active, &id)?;
         // public recipient is not secret; kept for encrypt-only callers (backups, other machines)
         write_atomic(
             &home.keys_dir().join("recipient.txt"),
@@ -249,31 +430,38 @@ impl Vault {
             &home.keys_dir().join("scan.key"),
             hex::encode(Fingerprinter::random_key()).as_bytes(),
         )?;
+        bump_generation(home)?;
         write_atomic(&marker, backend.as_str().as_bytes())?;
         Ok(())
     }
 
-    /// Unlock: load the current identity (and retired ones for decryption).
+    /// Unlock: load the active identity, plus the pending (interrupted rotation) and retired
+    /// identities, which are only used for decryption.
     pub fn unlock(home: &AegisHome) -> Result<Self> {
         let backend = read_backend(home)?;
-        let identity = load_identity(home, backend)?;
+        let generation = generation(home);
+        let identity = load_active(home, backend)?;
+        let pending = load_slot(home, backend, &Slot::Pending)?;
         let mut retired = vec![];
-        if let Ok(rd) = std::fs::read_dir(home.keys_dir().join("retired")) {
-            for e in rd.flatten() {
-                if let Ok(s) = std::fs::read_to_string(e.path()) {
-                    let s = Zeroizing::new(s);
-                    if let Ok(i) = parse_identity(&s) {
-                        retired.push(i);
-                    }
-                }
+        for ts in retired_slots(home, backend) {
+            // an unreadable retired slot must not lock the vault: the active identity still works
+            if let Ok(Some(i)) = load_slot(home, backend, &Slot::Retired(ts)) {
+                retired.push(i);
             }
         }
         Ok(Self {
             home: home.clone(),
             identity,
+            pending,
             retired,
             backend,
+            generation,
         })
+    }
+
+    /// True when another process rotated or retired keys since this vault was unlocked.
+    pub fn is_stale(&self) -> bool {
+        generation(&self.home) != self.generation
     }
 
     /// Unlock with an explicitly provided identity (restore, tests).
@@ -285,8 +473,10 @@ impl Vault {
         Self {
             home: home.clone(),
             identity,
+            pending: None,
             retired: vec![],
             backend,
+            generation: generation(home),
         }
     }
 
@@ -307,6 +497,7 @@ impl Vault {
 
     fn identities(&self) -> Vec<&age::pq::Identity> {
         std::iter::once(&self.identity)
+            .chain(self.pending.iter())
             .chain(self.retired.iter())
             .collect()
     }
@@ -336,7 +527,9 @@ impl Vault {
         let _l = lock_home(&self.home)?;
         ensure_private_dir(&dir)?;
         let next = Self::versions(&dir).last().copied().unwrap_or(0) + 1;
-        let enc = encrypt_to(&[self.recipient()], value.expose())?;
+        // Encrypt to the recipient on disk, read under the lock: a vault object opened before
+        // another process rotated the keys must not write values for a retired identity.
+        let enc = encrypt_to(&[current_recipient(&self.home)?], value.expose())?;
         write_atomic(&dir.join(format!("{next}.age")), &enc)?;
         Ok(next)
     }
@@ -374,57 +567,163 @@ impl Vault {
         Ok(Fingerprinter::for_values(key))
     }
 
-    /// Rotate the vault identity: re-encrypt every blob to a new identity. The old identity
-    /// is moved to `keys/retired/`. Returns the number of re-encrypted files.
-    pub fn rotate(&mut self) -> Result<usize> {
+    /// Rotate the vault identity (ADR 0011). Crash-safe and resumable:
+    ///
+    /// 1. the new identity is stored in the `pending` slot and read back, and a journal with
+    ///    both public recipients is written — before anything is encrypted to it;
+    /// 2. every blob (all versions, the fingerprint key) is re-encrypted to it;
+    /// 3. every blob is verified with the new identity alone;
+    /// 4. commit: the old identity moves to a `retired` slot (same backend, never plaintext
+    ///    with the keychain), the new one becomes `active`, `pending` and the journal go.
+    ///
+    /// Every identity in any slot is tried for decryption, so stopping at any point leaves
+    /// every value readable. Calling `rotate` again completes an interrupted rotation.
+    pub fn rotate(&mut self) -> Result<RotationReport> {
         let _l = lock_home(&self.home)?;
-        let new_id = age::pq::Identity::generate();
+        // Reload under the lock: another process may have changed the keys.
+        *self = Self::unlock(&self.home)?;
+        let home = self.home.clone();
+        let backend = self.backend;
+        let (new_id, old_recipient, resumed) = match rotation_in_progress(&home)? {
+            Some(j) => {
+                let new_id = match load_slot(&home, backend, &Slot::Pending)? {
+                    Some(i) if i.to_public().to_string() == j.new_recipient => i,
+                    _ if self.identity.to_public().to_string() == j.new_recipient => {
+                        load_active(&home, backend)?
+                    }
+                    _ => {
+                        return Err(Error::new(
+                            Code::Crypto,
+                            "a rotation journal exists but its new identity is in no key slot",
+                        )
+                        .with_hint("no value was encrypted to it before it was stored; remove keys/rotation.json and retry"));
+                    }
+                };
+                (new_id, j.old_recipient, true)
+            }
+            None => {
+                let new_id = age::pq::Identity::generate();
+                store_slot_verified(&home, backend, &Slot::Pending, &new_id)?;
+                crate::failpoint::hit("rotate:after_pending")?;
+                let j = RotationJournal {
+                    format: "aegis-rotation/1".into(),
+                    old_recipient: self.identity.to_public().to_string(),
+                    new_recipient: new_id.to_public().to_string(),
+                    started_at: crate::paths::now_rfc3339(),
+                };
+                write_atomic(
+                    &home.keys_dir().join(JOURNAL),
+                    &serde_json::to_vec_pretty(&j)?,
+                )?;
+                bump_generation(&home)?;
+                crate::failpoint::hit("rotate:after_journal")?;
+                (new_id, j.old_recipient, false)
+            }
+        };
         let new_r = new_id.to_public();
-        // 1. retire the old identity first (crash-safe: it stays available for decryption)
-        let ts = crate::paths::now().unix_timestamp();
-        write_atomic(
-            &self
-                .home
-                .keys_dir()
-                .join("retired")
-                .join(format!("{ts}.txt")),
-            self.identity.to_string().expose_secret().as_bytes(),
-        )?;
-        // 2. re-encrypt everything
-        let mut n = 0;
         let mut files = vec![];
-        collect_age_files(&self.home.vault_dir(), &mut files)?;
-        for p in files {
-            let buf = std::fs::read(&p).map_err(|e| io_ctx(e, "cannot read", &p))?;
-            let pt = decrypt_with(&self.identities(), &buf)?;
-            let enc = encrypt_to(std::slice::from_ref(&new_r), &pt)?;
-            write_atomic(&p, &enc)?;
-            n += 1;
+        collect_age_files(&home.vault_dir(), &mut files)?;
+        let mut n = 0;
+        {
+            let mut ids = self.identities();
+            ids.push(&new_id);
+            for p in &files {
+                let buf = std::fs::read(p).map_err(|e| io_ctx(e, "cannot read", p))?;
+                let pt = decrypt_with(&ids, &buf)?;
+                write_atomic(p, &encrypt_to(std::slice::from_ref(&new_r), &pt)?)?;
+                n += 1;
+                if n == 1 {
+                    crate::failpoint::hit("rotate:mid_reencrypt")?;
+                }
+            }
         }
-        // 3. switch the active identity
-        store_identity(&self.home, self.backend, &new_id)?;
+        crate::failpoint::hit("rotate:after_reencrypt")?;
+        for p in &files {
+            let buf = std::fs::read(p).map_err(|e| io_ctx(e, "cannot read", p))?;
+            decrypt_with(&[&new_id], &buf).map_err(|_| {
+                Error::new(Code::Crypto, "verification failed: a re-encrypted file cannot be read with the new identity; old identities were kept")
+            })?;
+        }
+        // ---- commit (each step idempotent)
+        let already_retired = self
+            .retired
+            .iter()
+            .any(|i| i.to_public().to_string() == old_recipient);
+        if !already_retired {
+            let old = std::iter::once(&self.identity)
+                .chain(self.retired.iter())
+                .find(|i| i.to_public().to_string() == old_recipient)
+                .ok_or_else(|| {
+                    Error::new(Code::Crypto, "the identity being replaced is not loaded")
+                })?;
+            let ts = format!(
+                "{}-{}",
+                crate::paths::now().unix_timestamp(),
+                &uuid::Uuid::new_v4().simple().to_string()[..8]
+            );
+            store_slot_verified(&home, backend, &Slot::Retired(ts.clone()), old)?;
+            let mut idx = retired_slots(&home, backend);
+            idx.push(ts);
+            write_retired_index(&home, &idx)?;
+        }
+        crate::failpoint::hit("rotate:after_retire_old")?;
+        if self.identity.to_public().to_string() != new_r.to_string() {
+            store_slot_verified(&home, backend, &Slot::Active, &new_id)?;
+        }
         write_atomic(
-            &self.home.keys_dir().join("recipient.txt"),
+            &home.keys_dir().join("recipient.txt"),
             new_r.to_string().as_bytes(),
         )?;
-        let old = std::mem::replace(&mut self.identity, new_id);
-        self.retired.push(old);
-        Ok(n)
+        crate::failpoint::hit("rotate:after_activate")?;
+        delete_slot(&home, backend, &Slot::Pending)?;
+        crate::failpoint::hit("rotate:after_pending_deleted")?;
+        std::fs::remove_file(home.keys_dir().join(JOURNAL))
+            .map_err(|e| io_ctx(e, "cannot remove", &home.keys_dir().join(JOURNAL)))?;
+        bump_generation(&home)?;
+        *self = Self::unlock(&home)?;
+        Ok(RotationReport {
+            reencrypted: n,
+            verified: files.len(),
+            resumed,
+            new_recipient: new_r.to_string(),
+        })
     }
 
-    /// Delete retired identities after a successful rotation has been verified.
+    /// Delete retired identities. Refused while a rotation is unfinished, and only after every
+    /// blob has been verified to decrypt with the active identity alone.
     pub fn retire_old_identities(&mut self) -> Result<usize> {
-        let dir = self.home.keys_dir().join("retired");
-        let mut n = 0;
-        for e in std::fs::read_dir(&dir)
-            .map_err(|e| io_ctx(e, "cannot list", &dir))?
-            .flatten()
-        {
-            std::fs::remove_file(e.path()).map_err(|e2| io_ctx(e2, "cannot remove", &e.path()))?;
-            n += 1;
+        let _l = lock_home(&self.home)?;
+        *self = Self::unlock(&self.home)?;
+        if rotation_in_progress(&self.home)?.is_some() {
+            return Err(Error::conflict("a key rotation is unfinished")
+                .with_hint("run `aegis key rotate` to complete it first"));
         }
-        self.retired.clear();
-        Ok(n)
+        let mut files = vec![];
+        collect_age_files(&self.home.vault_dir(), &mut files)?;
+        for p in &files {
+            let buf = std::fs::read(p).map_err(|e| io_ctx(e, "cannot read", p))?;
+            decrypt_with(&[&self.identity], &buf).map_err(|_| {
+                Error::new(
+                    Code::Crypto,
+                    format!(
+                        "{} still needs a retired identity; nothing was deleted",
+                        p.display()
+                    ),
+                )
+                .with_hint("run `aegis key rotate` to re-encrypt everything to the active identity")
+            })?;
+        }
+        let slots = retired_slots(&self.home, self.backend);
+        for ts in &slots {
+            delete_slot(&self.home, self.backend, &Slot::Retired(ts.clone()))?;
+        }
+        write_retired_index(&self.home, &[])?;
+        if self.pending.is_some() {
+            delete_slot(&self.home, self.backend, &Slot::Pending)?;
+        }
+        bump_generation(&self.home)?;
+        *self = Self::unlock(&self.home)?;
+        Ok(slots.len())
     }
 
     /// Export the identity wrapped with a passphrase (age scrypt) for offline recovery.
@@ -465,7 +764,8 @@ fn collect_age_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 pub fn install_identity(home: &AegisHome, backend: KeyBackend, identity_text: &str) -> Result<()> {
     home.ensure_dirs()?;
     let id = parse_identity(identity_text)?;
-    store_identity(home, backend, &id)?;
+    store_slot_verified(home, backend, &Slot::Active, &id)?;
+    bump_generation(home)?;
     write_atomic(
         &home.keys_dir().join("recipient.txt"),
         id.to_public().to_string().as_bytes(),
@@ -481,6 +781,14 @@ pub fn install_identity(home: &AegisHome, backend: KeyBackend, identity_text: &s
         backend.as_str().as_bytes(),
     )?;
     Ok(())
+}
+
+/// The active recipient as recorded on disk (`keys/recipient.txt`).
+pub fn current_recipient(home: &AegisHome) -> Result<age::pq::Recipient> {
+    let p = home.keys_dir().join("recipient.txt");
+    let s = std::fs::read_to_string(&p).map_err(|e| io_ctx(e, "cannot read", &p))?;
+    age::pq::Recipient::from_str(s.trim())
+        .map_err(|_| Error::new(Code::Crypto, "corrupt keys/recipient.txt"))
 }
 
 pub fn identity_text(v: &Vault) -> Zeroizing<String> {
@@ -554,7 +862,7 @@ mod tests {
         v.put(&id, &SecretValue::from_str_value("value-one"))
             .unwrap();
         let old_recipient = v.recipient().to_string();
-        let n = v.rotate().unwrap();
+        let n = v.rotate().unwrap().reencrypted;
         assert_eq!(n, 2); // secret + fingerprint key
         assert_ne!(v.recipient().to_string(), old_recipient);
         assert_eq!(v.retire_old_identities().unwrap(), 1);
@@ -598,5 +906,186 @@ mod tests {
             v.recipient().to_string()
         );
         assert!(decrypt_with_passphrase("wrong passphrase!!", &blob).is_err());
+    }
+
+    // ------------------------------------------------------------ rotation fault injection
+
+    const STAGES: &[&str] = &[
+        "rotate:after_pending",
+        "rotate:after_journal",
+        "rotate:mid_reencrypt",
+        "rotate:after_reencrypt",
+        "rotate:after_retire_old",
+        "rotate:after_activate",
+        "rotate:after_pending_deleted",
+    ];
+
+    /// Several secrets, several versions each.
+    fn populate(h: &AegisHome) -> Vec<(String, u32, String)> {
+        let v = Vault::unlock(h).unwrap();
+        let mut out = vec![];
+        for s in 0..5 {
+            let id = uuid::Uuid::new_v4().to_string();
+            for ver in 1..=3 {
+                let val = format!("AEGIS-CANARY-rot{s}v{ver}");
+                assert_eq!(v.put(&id, &SecretValue::from_str_value(&val)).unwrap(), ver);
+                out.push((id.clone(), ver, val));
+            }
+        }
+        out
+    }
+
+    fn all_readable(h: &AegisHome, expect: &[(String, u32, String)], fp: &str) {
+        let v = Vault::unlock(h).unwrap();
+        for (id, ver, val) in expect {
+            assert_eq!(v.get(id, Some(*ver)).unwrap().expose(), val.as_bytes());
+        }
+        assert_eq!(v.fingerprinter().unwrap().fingerprint(b"x"), fp);
+    }
+
+    #[test]
+    fn rotation_survives_an_interruption_at_every_stage() {
+        for stage in STAGES {
+            let (_t, h) = home();
+            let expect = populate(&h);
+            let fp = Vault::unlock(&h)
+                .unwrap()
+                .fingerprinter()
+                .unwrap()
+                .fingerprint(b"x");
+            let before = Vault::unlock(&h).unwrap().recipient().to_string();
+            // interrupted rotation: the error leaves the files exactly as a crash would
+            crate::failpoint::set(Some(stage));
+            let mut v = Vault::unlock(&h).unwrap();
+            assert!(v.rotate().is_err(), "{stage}: failpoint did not fire");
+            crate::failpoint::set(None);
+            // 1. every value of every version is still readable by a fresh process
+            all_readable(&h, &expect, &fp);
+            // 2. writes during the interrupted state stay readable after completion
+            let extra = uuid::Uuid::new_v4().to_string();
+            Vault::unlock(&h)
+                .unwrap()
+                .put(&extra, &SecretValue::from_str_value("AEGIS-CANARY-during"))
+                .unwrap();
+            // 3. retiring is refused while the rotation is unfinished (or the commit is partial)
+            if rotation_in_progress(&h).unwrap().is_some() {
+                assert!(Vault::unlock(&h).unwrap().retire_old_identities().is_err());
+            }
+            // 4. rotate again completes it (or, if it had completed, rotates once more)
+            let mut v = Vault::unlock(&h).unwrap();
+            let r = v.rotate().unwrap();
+            assert!(rotation_in_progress(&h).unwrap().is_none());
+            assert_ne!(r.new_recipient, before, "{stage}");
+            all_readable(&h, &expect, &fp);
+            // 5. after retiring old identities, everything is still readable
+            v.retire_old_identities().unwrap();
+            all_readable(&h, &expect, &fp);
+            let v = Vault::unlock(&h).unwrap();
+            assert_eq!(
+                v.get(&extra, None).unwrap().expose(),
+                b"AEGIS-CANARY-during"
+            );
+            assert!(v.pending.is_none() && v.retired.is_empty(), "{stage}");
+            assert!(!h.keys_dir().join("pending-identity.txt").exists());
+        }
+    }
+
+    #[test]
+    fn stale_vault_object_cannot_write_for_a_retired_identity() {
+        let (_t, h) = home();
+        let stale = Vault::unlock(&h).unwrap();
+        let mut other = Vault::unlock(&h).unwrap();
+        other.rotate().unwrap();
+        other.retire_old_identities().unwrap();
+        assert!(stale.is_stale());
+        let id = uuid::Uuid::new_v4().to_string();
+        stale
+            .put(&id, &SecretValue::from_str_value("AEGIS-CANARY-stale"))
+            .unwrap();
+        // readable by the current identity alone
+        assert_eq!(
+            Vault::unlock(&h).unwrap().get(&id, None).unwrap().expose(),
+            b"AEGIS-CANARY-stale"
+        );
+    }
+
+    #[test]
+    fn concurrent_writes_during_rotation_stay_readable() {
+        let (_t, h) = home();
+        populate(&h);
+        let writers: Vec<_> = (0..4)
+            .map(|i| {
+                let h = h.clone();
+                std::thread::spawn(move || {
+                    let mut ids = vec![];
+                    for k in 0..10 {
+                        let id = uuid::Uuid::new_v4().to_string();
+                        let v = Vault::unlock(&h).unwrap();
+                        v.put(
+                            &id,
+                            &SecretValue::from_str_value(&format!("AEGIS-CANARY-c{i}-{k}")),
+                        )
+                        .unwrap();
+                        ids.push((id, format!("AEGIS-CANARY-c{i}-{k}")));
+                    }
+                    ids
+                })
+            })
+            .collect();
+        let rot = {
+            let h = h.clone();
+            std::thread::spawn(move || {
+                let mut v = Vault::unlock(&h).unwrap();
+                v.rotate().unwrap();
+                v.rotate().unwrap();
+            })
+        };
+        rot.join().unwrap();
+        let written: Vec<_> = writers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect();
+        let mut v = Vault::unlock(&h).unwrap();
+        v.retire_old_identities().unwrap();
+        for (id, val) in written {
+            assert_eq!(v.get(&id, None).unwrap().expose(), val.as_bytes());
+        }
+    }
+
+    #[test]
+    fn retired_identities_live_in_slots_and_retire_verifies_first() {
+        let (_t, h) = home();
+        populate(&h);
+        let mut v = Vault::unlock(&h).unwrap();
+        v.rotate().unwrap();
+        assert_eq!(retired_slots(&h, KeyBackend::File).len(), 1);
+        // a blob still encrypted to the retired identity blocks retirement
+        let old = Vault::unlock(&h).unwrap().retired[0].to_public();
+        let id = uuid::Uuid::new_v4().to_string();
+        let dir = h.vault_dir().join(&id);
+        ensure_private_dir(&dir).unwrap();
+        write_atomic(
+            &dir.join("1.age"),
+            &encrypt_to(&[old], b"AEGIS-CANARY-old").unwrap(),
+        )
+        .unwrap();
+        let e = Vault::unlock(&h)
+            .unwrap()
+            .retire_old_identities()
+            .unwrap_err();
+        assert!(
+            e.message.contains("still needs a retired identity"),
+            "{}",
+            e.message
+        );
+        assert_eq!(retired_slots(&h, KeyBackend::File).len(), 1);
+        // rotate re-encrypts it; then retirement succeeds
+        let mut v = Vault::unlock(&h).unwrap();
+        v.rotate().unwrap();
+        assert_eq!(v.retire_old_identities().unwrap(), 2);
+        assert_eq!(
+            Vault::unlock(&h).unwrap().get(&id, None).unwrap().expose(),
+            b"AEGIS-CANARY-old"
+        );
     }
 }

@@ -587,3 +587,71 @@ fn broken_pipe_exits_quietly() {
     assert!(!err.contains("panicked"), "{err}");
     assert!(!err.contains("Broken pipe"), "{err}");
 }
+
+#[test]
+fn key_rotation_survives_a_real_crash_at_every_stage() {
+    // Debug builds abort() at AEGIS_FAILPOINT: a real process death, no clean-up.
+    for stage in [
+        "rotate:after_pending",
+        "rotate:after_journal",
+        "rotate:mid_reencrypt",
+        "rotate:after_reencrypt",
+        "rotate:after_retire_old",
+        "rotate:after_activate",
+        "rotate:after_pending_deleted",
+    ] {
+        let l = lab();
+        aegis(&l)
+            .args(["init", "--backend", "file"])
+            .assert()
+            .success();
+        for i in 0..3 {
+            for ver in 0..2 {
+                aegis(&l)
+                    .args(["secret", "put", &format!("aegis://shared/dev/k{i}")])
+                    .write_stdin(format!("AEGIS-CANARY-crash{i}v{ver}"))
+                    .assert()
+                    .success();
+            }
+        }
+        let out = aegis(&l)
+            .env("AEGIS_FAILPOINT", stage)
+            .args(["key", "rotate", "--yes"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{stage}: the process did not die");
+        // every version is readable by a new process
+        let check = |l: &Lab| {
+            let home = aegis_core::paths::AegisHome::at(&l.home);
+            let reg = aegis_core::registry::Registry::open(&home).unwrap();
+            let v = aegis_core::vault::Vault::unlock(&home).unwrap();
+            for i in 0..3 {
+                let r = aegis_core::manifest::normalize_ref(&format!("aegis://shared/dev/k{i}"))
+                    .unwrap();
+                let id: String = reg
+                    .conn()
+                    .query_row("SELECT vault_id FROM secrets WHERE ref=?1", [&r], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                for ver in 0..2 {
+                    assert_eq!(
+                        v.get(&id, Some(ver + 1)).unwrap().expose(),
+                        format!("AEGIS-CANARY-crash{i}v{ver}").as_bytes(),
+                        "{stage}"
+                    );
+                }
+            }
+        };
+        check(&l);
+        aegis(&l)
+            .args(["key", "rotate", "--yes"])
+            .assert()
+            .success();
+        aegis(&l)
+            .args(["key", "retire", "--yes"])
+            .assert()
+            .success();
+        check(&l);
+    }
+}

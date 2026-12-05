@@ -468,3 +468,22 @@ fn socket_is_private_and_audit_has_no_secret() {
     assert!(!dump.contains(CANARY));
     assert!(aegis_core::audit::verify_chain(&reg).is_ok());
 }
+
+#[test]
+fn running_gateway_follows_a_key_rotation() {
+    // Regression (1.1.0 audit, P0 rotation): a gateway started before `key rotate` +
+    // `key retire` kept the old identity in memory and could no longer read credentials.
+    let e = setup();
+    let mut r = e.req("get_item");
+    r.path_params = BTreeMap::from([("id".into(), "abc-1".into())]);
+    assert!(e.call(&r).ok);
+    let mut v = Vault::unlock(&e.home).unwrap();
+    v.rotate().unwrap();
+    v.retire_old_identities().unwrap();
+    let resp = e.call(&r);
+    assert!(resp.ok, "{resp:?}");
+    assert_eq!(
+        e.mock.requests().last().unwrap().header("authorization"),
+        Some(format!("Bearer {CANARY}").as_str())
+    );
+}

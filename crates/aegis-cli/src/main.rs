@@ -1124,16 +1124,21 @@ fn cmd_key(ctx: &Ctx, c: KeyCmd) -> Result<i32> {
         KeyCmd::Rotate { yes } => {
             confirm("re-encrypt every vault value to a new identity", yes)?;
             let mut v = ctx.vault()?;
-            let n = v.rotate()?;
+            let r = v.rotate()?;
             let _ = audit::record(
                 &reg,
                 &Actor::human(),
                 "key.rotate",
                 None,
                 "ok",
-                json!({"reencrypted": n}),
+                json!({"reencrypted": r.reencrypted, "verified": r.verified, "resumed": r.resumed}),
             );
-            ctx.emit(&json!({"reencrypted": n}), |_| println!("rotated identity; {n} files re-encrypted. Export the new identity (`aegis key export`); old identities stay until `aegis key retire`"))?;
+            ctx.emit(&r, |r| {
+                if r.resumed {
+                    println!("completed an interrupted rotation");
+                }
+                println!("rotated identity; {} files re-encrypted and verified. Export the new identity (`aegis key export`); old identities stay until `aegis key retire`", r.reencrypted)
+            })?;
         }
         KeyCmd::Retire { yes } => {
             confirm(

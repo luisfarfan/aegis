@@ -6,6 +6,7 @@ pub mod audit;
 pub mod backup;
 pub mod discovery;
 pub mod error;
+pub mod failpoint;
 pub mod fingerprint;
 pub mod graph;
 pub mod manifest;

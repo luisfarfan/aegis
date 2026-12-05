@@ -1,0 +1,19 @@
+# Interrupted key rotation after the fix (synthetic values, 400 secrets, kill -9 at several delays)
+rotation killed after 0.2s; journal present: yes
+rotated identity; 401 files re-encrypted and verified. Export the new identity (`aegis key export`); old identities stay until `aegis key retire`
+retired 1 old identities
+values verified by restore:
+"verified_secrets": 400
+
+rotation killed after 0.6s; journal present: yes
+rotated identity; 401 files re-encrypted and verified. Export the new identity (`aegis key export`); old identities stay until `aegis key retire`
+retired 1 old identities
+values verified by restore:
+"verified_secrets": 400
+
+rotation killed after 1.2s; journal present: yes
+rotated identity; 401 files re-encrypted and verified. Export the new identity (`aegis key export`); old identities stay until `aegis key retire`
+retired 1 old identities
+values verified by restore:
+"verified_secrets": 400
+

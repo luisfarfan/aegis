@@ -192,7 +192,10 @@ mod tests {
 
     #[test]
     fn ordinary_secrets_keep_the_standard_marker() {
-        let (out, n) = scrub_string("k=tok-abcdef12345-synthetic", &[b"tok-abcdef12345-synthetic"]);
+        let (out, n) = scrub_string(
+            "k=tok-abcdef12345-synthetic",
+            &[b"tok-abcdef12345-synthetic"],
+        );
         assert_eq!(n, 1);
         assert_eq!(out, format!("k={REDACTED}"));
     }

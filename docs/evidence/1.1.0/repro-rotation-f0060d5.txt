@@ -1,0 +1,5 @@
+# Reproduction: interrupted key rotation on the audited commit f0060d5 (synthetic values)
+$ repro-rotate.sh <aegis@f0060d5> <tmp-home> 400 0.4
+rotation killed after 0.4s
+backup: ok
+error: decryption failed (wrong identity?)
