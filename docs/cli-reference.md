@@ -1,0 +1,1316 @@
+# CLI reference
+
+Generated from `aegis --help` by `scripts/gen_cli_docs.py`. Do not edit by hand.
+For task-oriented usage see [cli.md](cli.md).
+
+# `aegis`
+
+```text
+AEGIS — agent-native secrets & configuration manager (local-first)
+
+Usage: aegis [OPTIONS] <COMMAND>
+
+Commands:
+  init         Create the local vault, identity and registry
+  roots        Manage authorized discovery roots
+  scan         Scan authorized roots (incremental)
+  status       Inventory overview
+  search       Full-text search over names, refs, projects, providers and services
+  projects     List projects, or show one project's requirements
+  describe     Describe a secret reference or a variable name (metadata only)
+  graph        Dependency graph queries
+  findings     Security findings
+  security     Full security report (findings, duplicates, conflicts, broken refs, …)
+  secret       Vault secrets
+  import       Import secrets into the vault
+  bind         Bind a variable of the current project to a secret reference (edits aegis.yaml)
+  validate     Validate the project's aegis.yaml against the registry
+  example      Generate a .env.example (names and non-secret defaults only)
+  run          Run a command with the resolved environment injected
+  providers    Provider adapters
+  doctor       Check installation, permissions and isolation
+  key          Vault identity management
+  backup       Create an encrypted backup (the identity is never included)
+  restore      Restore a backup into an empty AEGIS home
+  session      Agent / CI sessions
+  access       Access requests from agents
+  policy       Access policy
+  service      Brokered service manifests
+  gateway      Agent gateway (credential broker)
+  mcp          Serve MCP over stdio (session token from AEGIS_SESSION_TOKEN)
+  audit        Audit log
+  version      Print version information
+  completions  Shell completions
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis init`
+
+```text
+Create the local vault, identity and registry
+
+Usage: aegis init [OPTIONS]
+
+Options:
+      --backend <BACKEND>  Identity storage: keychain (OS keychain) or file
+      --json               Machine-readable JSON output
+      --force-file         Use the file backend even if a keychain is available
+      --home <HOME>        AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                           ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help               Print help
+  -V, --version            Print version
+```
+
+## `aegis roots`
+
+```text
+Manage authorized discovery roots
+
+Usage: aegis roots [OPTIONS] <COMMAND>
+
+Commands:
+  add     
+  list    
+  remove  
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis roots add`
+
+```text
+Usage: aegis roots add [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>  
+
+Options:
+      --exclude <EXCLUDE>  Extra exclude globs
+      --json               Machine-readable JSON output
+      --force              Allow / or $HOME (not recommended)
+      --home <HOME>        AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                           ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help               Print help
+  -V, --version            Print version
+```
+
+### `aegis roots list`
+
+```text
+Usage: aegis roots list [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis roots remove`
+
+```text
+Usage: aegis roots remove [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis scan`
+
+```text
+Scan authorized roots (incremental)
+
+Usage: aegis scan [OPTIONS]
+
+Options:
+      --gitleaks     Also run gitleaks (if installed) and record its findings (redacted)
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --root <ROOT>  Scan only this root
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis status`
+
+```text
+Inventory overview
+
+Usage: aegis status [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis search`
+
+```text
+Full-text search over names, refs, projects, providers and services
+
+Usage: aegis search [OPTIONS] <QUERY>...
+
+Arguments:
+  <QUERY>...  
+
+Options:
+      --json
+          Machine-readable JSON output
+      --kind <KIND>
+          
+      --home <HOME>
+          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis, ~/.local/share/aegis)
+          [env: AEGIS_HOME=]
+      --project <PROJECT>
+          
+      --env <ENV>
+          
+      --provider <PROVIDER>
+          
+      --classification <CLASSIFICATION>
+          
+      --limit <LIMIT>
+          [default: 50]
+  -h, --help
+          Print help
+  -V, --version
+          Print version
+```
+
+## `aegis projects`
+
+```text
+List projects, or show one project's requirements
+
+Usage: aegis projects [OPTIONS] [PROJECT]
+
+Arguments:
+  [PROJECT]  
+
+Options:
+      --env <ENV>    
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis describe`
+
+```text
+Describe a secret reference or a variable name (metadata only)
+
+Usage: aegis describe [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
+
+Options:
+      --json               Machine-readable JSON output
+      --project <PROJECT>  
+      --home <HOME>        AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                           ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help               Print help
+  -V, --version            Print version
+```
+
+## `aegis graph`
+
+```text
+Dependency graph queries
+
+Usage: aegis graph [OPTIONS] <COMMAND>
+
+Commands:
+  impact      Who consumes a secret
+  export      Export nodes and edges (JSON)
+  duplicates  Same value under different names/projects
+  conflicts   Same name, different values within a project/environment
+  collisions  Same name used across projects with different values
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis graph impact`
+
+```text
+Who consumes a secret
+
+Usage: aegis graph impact [OPTIONS] <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis graph export`
+
+```text
+Export nodes and edges (JSON)
+
+Usage: aegis graph export [OPTIONS]
+
+Options:
+      --focus <FOCUS>  
+      --json           Machine-readable JSON output
+      --home <HOME>    AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                       ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --limit <LIMIT>  [default: 2000]
+  -h, --help           Print help
+  -V, --version        Print version
+```
+
+### `aegis graph duplicates`
+
+```text
+Same value under different names/projects
+
+Usage: aegis graph duplicates [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis graph conflicts`
+
+```text
+Same name, different values within a project/environment
+
+Usage: aegis graph conflicts [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis graph collisions`
+
+```text
+Same name used across projects with different values
+
+Usage: aegis graph collisions [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis findings`
+
+```text
+Security findings
+
+Usage: aegis findings [OPTIONS]
+
+Options:
+      --json                 Machine-readable JSON output
+      --severity <SEVERITY>  
+      --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                             ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --limit <LIMIT>        [default: 200]
+  -h, --help                 Print help
+  -V, --version              Print version
+```
+
+## `aegis security`
+
+```text
+Full security report (findings, duplicates, conflicts, broken refs, …)
+
+Usage: aegis security [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis secret`
+
+```text
+Vault secrets
+
+Usage: aegis secret [OPTIONS] <COMMAND>
+
+Commands:
+  put   Store a value (read from a TTY without echo, or from stdin)
+  list  
+  meta  Update metadata (never the value)
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis secret put`
+
+```text
+Store a value (read from a TTY without echo, or from stdin)
+
+Usage: aegis secret put [OPTIONS] <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --description <DESCRIPTION>  
+      --json                       Machine-readable JSON output
+      --home <HOME>                AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                                   ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help                       Print help
+  -V, --version                    Print version
+```
+
+### `aegis secret list`
+
+```text
+Usage: aegis secret list [OPTIONS]
+
+Options:
+      --json                   Machine-readable JSON output
+      --namespace <NAMESPACE>  
+      --env <ENV>              
+      --home <HOME>            AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                               ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --provider <PROVIDER>    
+      --limit <LIMIT>          [default: 500]
+  -h, --help                   Print help
+  -V, --version                Print version
+```
+
+### `aegis secret meta`
+
+```text
+Update metadata (never the value)
+
+Usage: aegis secret meta [OPTIONS] <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --description <DESCRIPTION>
+          
+      --json
+          Machine-readable JSON output
+      --home <HOME>
+          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis, ~/.local/share/aegis)
+          [env: AEGIS_HOME=]
+      --tag <TAG>
+          
+      --alias <ALIAS>
+          
+      --classification <CLASSIFICATION>
+          
+  -h, --help
+          Print help
+  -V, --version
+          Print version
+```
+
+## `aegis import`
+
+```text
+Import secrets into the vault
+
+Usage: aegis import [OPTIONS] <COMMAND>
+
+Commands:
+  dotenv  Import keys from a dotenv file (the file is never modified)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis import dotenv`
+
+```text
+Import keys from a dotenv file (the file is never modified)
+
+Usage: aegis import dotenv [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --json                   Machine-readable JSON output
+      --map <MAP>              KEY=aegis://ns/env/path (repeatable)
+      --home <HOME>            AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                               ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --namespace <NAMESPACE>  Map every key to aegis://<namespace>/<env>/<key-lowercase>
+      --env <ENV>              
+      --key <KEYS>             With --namespace: only these keys
+      --dry-run                
+  -y, --yes                    
+  -h, --help                   Print help
+  -V, --version                Print version
+```
+
+## `aegis bind`
+
+```text
+Bind a variable of the current project to a secret reference (edits aegis.yaml)
+
+Usage: aegis bind [OPTIONS] <KEY> <REF>
+
+Arguments:
+  <KEY>  
+  <REF>  
+
+Options:
+      --access <ACCESS>    [default: runtime]
+      --json               Machine-readable JSON output
+      --env <ENV>          Bind only for this environment
+      --home <HOME>        AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                           ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --service <SERVICE>  For brokered access: the gateway service
+      --dir <DIR>          Project directory (default: current directory)
+  -h, --help               Print help
+  -V, --version            Print version
+```
+
+## `aegis validate`
+
+```text
+Validate the project's aegis.yaml against the registry
+
+Usage: aegis validate [OPTIONS]
+
+Options:
+      --env <ENV>            
+      --json                 Machine-readable JSON output
+      --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                             ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --manifest <MANIFEST>  
+  -h, --help                 Print help
+  -V, --version              Print version
+```
+
+## `aegis example`
+
+```text
+Generate a .env.example (names and non-secret defaults only)
+
+Usage: aegis example [OPTIONS]
+
+Options:
+      --json                 Machine-readable JSON output
+      --manifest <MANIFEST>  
+      --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                             ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -o, --output <OUTPUT>      
+  -h, --help                 Print help
+  -V, --version              Print version
+```
+
+## `aegis run`
+
+```text
+Run a command with the resolved environment injected
+
+Usage: aegis run [OPTIONS] [-- <ARGV>...]
+
+Arguments:
+  [ARGV]...  
+
+Options:
+      --env <ENV>            
+      --json                 Machine-readable JSON output
+      --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                             ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --profile <PROFILE>    
+      --manifest <MANIFEST>  
+      --dry-run              Show what would be injected (names only) without running
+  -h, --help                 Print help
+  -V, --version              Print version
+```
+
+## `aegis providers`
+
+```text
+Provider adapters
+
+Usage: aegis providers [OPTIONS] <COMMAND>
+
+Commands:
+  add     
+  list    
+  sync    List remote metadata (no values)
+  check   
+  caps    Capability matrix
+  remove  
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis providers add`
+
+```text
+Usage: aegis providers add [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <CONFIG>  YAML provider config (`kind: aws-ssm`, …) or - for stdin
+      --json             Machine-readable JSON output
+      --home <HOME>      AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                         ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --kind <KIND>      Shorthand for local providers: dotenv | sops
+      --path <PATH>      
+  -h, --help             Print help
+  -V, --version          Print version
+```
+
+### `aegis providers list`
+
+```text
+Usage: aegis providers list [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis providers sync`
+
+```text
+List remote metadata (no values)
+
+Usage: aegis providers sync [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis providers check`
+
+```text
+Usage: aegis providers check [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis providers caps`
+
+```text
+Capability matrix
+
+Usage: aegis providers caps [OPTIONS] [KIND]
+
+Arguments:
+  [KIND]  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis providers remove`
+
+```text
+Usage: aegis providers remove [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis doctor`
+
+```text
+Check installation, permissions and isolation
+
+Usage: aegis doctor [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis key`
+
+```text
+Vault identity management
+
+Usage: aegis key [OPTIONS] <COMMAND>
+
+Commands:
+  rotate     New identity; re-encrypt all values
+  retire     Delete identities retired by rotation
+  export     Export the identity encrypted with a passphrase
+  recipient  Print the public recipient
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis key rotate`
+
+```text
+New identity; re-encrypt all values
+
+Usage: aegis key rotate [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+  -y, --yes          
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis key retire`
+
+```text
+Delete identities retired by rotation
+
+Usage: aegis key retire [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+  -y, --yes          
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis key export`
+
+```text
+Export the identity encrypted with a passphrase
+
+Usage: aegis key export [OPTIONS] --out <OUT>
+
+Options:
+      --json
+          Machine-readable JSON output
+      --out <OUT>
+          
+      --home <HOME>
+          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis, ~/.local/share/aegis)
+          [env: AEGIS_HOME=]
+      --passphrase-file <PASSPHRASE_FILE>
+          
+  -h, --help
+          Print help
+  -V, --version
+          Print version
+```
+
+### `aegis key recipient`
+
+```text
+Print the public recipient
+
+Usage: aegis key recipient [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis backup`
+
+```text
+Create an encrypted backup (the identity is never included)
+
+Usage: aegis backup [OPTIONS] --out <OUT>
+
+Options:
+      --json                   Machine-readable JSON output
+      --out <OUT>              
+      --home <HOME>            AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                               ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --recipient <RECIPIENT>  Additional age recipients (e.g. an offline recovery key)
+  -h, --help                   Print help
+  -V, --version                Print version
+```
+
+## `aegis restore`
+
+```text
+Restore a backup into an empty AEGIS home
+
+Usage: aegis restore [OPTIONS] --from <FROM>
+
+Options:
+      --from <FROM>
+          
+      --json
+          Machine-readable JSON output
+      --home <HOME>
+          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis, ~/.local/share/aegis)
+          [env: AEGIS_HOME=]
+      --identity-export <IDENTITY_EXPORT>
+          Passphrase-encrypted export from `aegis key export`
+      --identity-file <IDENTITY_FILE>
+          Plain identity file (AGE-SECRET-KEY-PQ-…)
+      --passphrase-file <PASSPHRASE_FILE>
+          
+      --backend <BACKEND>
+          [default: file]
+  -h, --help
+          Print help
+  -V, --version
+          Print version
+```
+
+## `aegis session`
+
+```text
+Agent / CI sessions
+
+Usage: aegis session [OPTIONS] <COMMAND>
+
+Commands:
+  create  
+  list    
+  revoke  
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis session create`
+
+```text
+Usage: aegis session create [OPTIONS]
+
+Options:
+      --agent <AGENT>      
+      --json               Machine-readable JSON output
+      --ci <CI>            
+      --home <HOME>        AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                           ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --app <APP>          
+      --ttl <TTL>          [default: 8h]
+      --project <PROJECT>  
+      --env <ENV>          
+      --service <SERVICE>  
+      --note <NOTE>        
+  -h, --help               Print help
+  -V, --version            Print version
+```
+
+### `aegis session list`
+
+```text
+Usage: aegis session list [OPTIONS]
+
+Options:
+      --all          
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis session revoke`
+
+```text
+Usage: aegis session revoke [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis access`
+
+```text
+Access requests from agents
+
+Usage: aegis access [OPTIONS] <COMMAND>
+
+Commands:
+  list     
+  approve  
+  deny     
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis access list`
+
+```text
+Usage: aegis access list [OPTIONS]
+
+Options:
+      --json               Machine-readable JSON output
+      --status <STATUS>    
+      --home <HOME>        AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                           ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --session <SESSION>  
+  -h, --help               Print help
+  -V, --version            Print version
+```
+
+### `aegis access approve`
+
+```text
+Usage: aegis access approve [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json         Machine-readable JSON output
+  -y, --yes          
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis access deny`
+
+```text
+Usage: aegis access deny [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json         Machine-readable JSON output
+  -y, --yes          
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis policy`
+
+```text
+Access policy
+
+Usage: aegis policy [OPTIONS] <COMMAND>
+
+Commands:
+  apply  
+  show   
+  test   Run a policy test suite (YAML cases)
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis policy apply`
+
+```text
+Usage: aegis policy apply [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis policy show`
+
+```text
+Usage: aegis policy show [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis policy test`
+
+```text
+Run a policy test suite (YAML cases)
+
+Usage: aegis policy test [OPTIONS] <SUITE>
+
+Arguments:
+  <SUITE>  
+
+Options:
+      --json             Machine-readable JSON output
+      --policy <POLICY>  Test this policy file instead of the active one
+      --home <HOME>      AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                         ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help             Print help
+  -V, --version          Print version
+```
+
+## `aegis service`
+
+```text
+Brokered service manifests
+
+Usage: aegis service [OPTIONS] <COMMAND>
+
+Commands:
+  apply     
+  list      
+  describe  
+  remove    
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis service apply`
+
+```text
+Usage: aegis service apply [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis service list`
+
+```text
+Usage: aegis service list [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis service describe`
+
+```text
+Usage: aegis service describe [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis service remove`
+
+```text
+Usage: aegis service remove [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis gateway`
+
+```text
+Agent gateway (credential broker)
+
+Usage: aegis gateway [OPTIONS] <COMMAND>
+
+Commands:
+  serve   Run the gateway in the foreground
+  invoke  Invoke a service operation (session token from AEGIS_SESSION_TOKEN)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis gateway serve`
+
+```text
+Run the gateway in the foreground
+
+Usage: aegis gateway serve [OPTIONS]
+
+Options:
+      --allow-weak-isolation  
+      --json                  Machine-readable JSON output
+      --home <HOME>           AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                              ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --socket <SOCKET>       
+  -h, --help                  Print help
+  -V, --version               Print version
+```
+
+### `aegis gateway invoke`
+
+```text
+Invoke a service operation (session token from AEGIS_SESSION_TOKEN)
+
+Usage: aegis gateway invoke [OPTIONS] <SERVICE> <OPERATION>
+
+Arguments:
+  <SERVICE>    
+  <OPERATION>  
+
+Options:
+      --json             Machine-readable JSON output
+      --param <PARAM>    
+      --home <HOME>      AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                         ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --query <QUERY>    
+      --header <HEADER>  
+      --body <BODY>      
+      --socket <SOCKET>  
+  -h, --help             Print help
+  -V, --version          Print version
+```
+
+## `aegis mcp`
+
+```text
+Serve MCP over stdio (session token from AEGIS_SESSION_TOKEN)
+
+Usage: aegis mcp [OPTIONS]
+
+Options:
+      --json                     Machine-readable JSON output
+      --token-file <TOKEN_FILE>  
+      --home <HOME>              AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                                 ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help                     Print help
+  -V, --version                  Print version
+```
+
+## `aegis audit`
+
+```text
+Audit log
+
+Usage: aegis audit [OPTIONS] <COMMAND>
+
+Commands:
+  list    
+  verify  
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis audit list`
+
+```text
+Usage: aegis audit list [OPTIONS]
+
+Options:
+      --action <ACTION>    
+      --json               Machine-readable JSON output
+      --home <HOME>        AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                           ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --session <SESSION>  
+      --outcome <OUTCOME>  
+      --limit <LIMIT>      [default: 100]
+  -h, --help               Print help
+  -V, --version            Print version
+```
+
+### `aegis audit verify`
+
+```text
+Usage: aegis audit verify [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis version`
+
+```text
+Print version information
+
+Usage: aegis version [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis completions`
+
+```text
+Shell completions
+
+Usage: aegis completions [OPTIONS] <SHELL>
+
+Arguments:
+  <SHELL>  [possible values: bash, elvish, fish, powershell, zsh]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```

@@ -1,0 +1,14 @@
+# Custom header credential and a basic-auth variant.
+version: 1
+name: metrics-api
+base_url: https://metrics.internal.example
+environment: staging
+credential:
+  ref: aegis://platform/staging/metrics/api-key
+  scheme: header
+  header: X-Api-Key
+operations:
+  query:
+    method: GET
+    path: /api/v1/query
+    query: [query, time]

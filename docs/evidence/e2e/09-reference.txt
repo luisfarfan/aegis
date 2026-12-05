@@ -1,0 +1,32 @@
+== step 9: Create a reference for another project
+manifest: <repo>/lab/out/code/fleet/svc-007/aegis.yaml
+key: STRIPE_SECRET_KEY
+ref: aegis://proxima/development/stripe/secret-key
+environment: null
+created_manifest: true
+version: 1
+project: svc-007
+environment: development
+configuration:
+  STRIPE_SECRET_KEY:
+    ref: aegis://proxima/development/stripe/secret-key
+    access: runtime
+aegis://proxima/development/stripe/secret-key (aegis-vault)
+  binds svc-007 [confirmed] runtime:STRIPE_SECRET_KEY@development
+  holds_copy svc-014 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy svc-021 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy svc-028 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy svc-035 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy svc-042 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy svc-049 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy svc-056 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy svc-063 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy svc-070 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy svc-077 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy svc-084 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy svc-091 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy svc-098 [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy proxima-api [inferred] STRIPE_SECRET_KEY has the same value
+  holds_copy proxima-billing [inferred] STRIPE_SECRET_KEY has the same value
+  47 plaintext copies elsewhere
+  Consumers are those known to AEGIS (bindings, services, value copies found by scans). Absence of a consumer does not prove the credential is unused.

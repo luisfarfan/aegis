@@ -1,0 +1,16 @@
+== step 10: Validate manifests (cross-project refs, broken refs, cycles, env isolation)
+svc-007 / development: OK
+  STRIPE_SECRET_KEY                {"kind":"ref","ref":"aegis://proxima/development/stripe/secret-key","access":"runtime","service":null}
+# rein-sim manifest has a broken ref and an alias cycle:
+rein-sim / development: INVALID
+  BUILD_CHANNEL                    {"kind":"value","value":"lab"}
+  GITHUB_TOKEN                     {"kind":"ref","ref":"aegis://rein/development/github/token-does-not-exist","access":"runtime","service":null}
+  LLM_API_KEY                      {"kind":"ref","ref":"aegis://shared/development/llm/api-key","access":"runtime","service":null}
+  [error] CYCLE_A CYCLE_A: alias cycle detected
+  [error] CYCLE_B CYCLE_B: alias cycle detected
+  [error] GITHUB_TOKEN GITHUB_TOKEN: aegis://rein/development/github/token-does-not-exist does not exist in the registry
+(failed as expected, exit 1)
+# production has no binding; there is no fallback to development:
+error: manifest has errors: STRIPE_SECRET_KEY: reference targets 'development' but resolving 'production' (no cross-environment fallback) (environment_mismatch)
+hint: run `aegis validate`
+(failed as expected, exit 2)

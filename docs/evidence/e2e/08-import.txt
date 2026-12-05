@@ -1,0 +1,15 @@
+== step 8: Import it encrypted (source file untouched)
+[dry-run] LLM_API_KEY -> aegis://shared/development/llm/api-key (v0, 0 occurrences linked)
+[dry-run] STRIPE_SECRET_KEY -> aegis://proxima/development/stripe/secret-key (v0, 0 occurrences linked)
+LLM_API_KEY -> aegis://shared/development/llm/api-key (v1, 1 occurrences linked)
+STRIPE_SECRET_KEY -> aegis://proxima/development/stripe/secret-key (v1, 1 occurrences linked)
+the original file was not modified; remove it yourself once your projects use `aegis run`
+source .env unchanged (sha256 2d0320706655fbf9e6724c612214f8733a7ea6497561fb7e512ac5e6426d4c31)
+{
+  "ref": "aegis://proxima/development/stripe/secret-key",
+  "provider": "aegis-vault",
+  "versions": [
+    1
+  ],
+  "plaintext_copies": 47
+}

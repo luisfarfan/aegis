@@ -1,0 +1,18 @@
+== step 1: Initialize AEGIS
+initialized AEGIS at <repo>/lab/out/home
+identity backend: file
+note: file identity is readable by any process of your user (see THREAT_MODEL A1); prefer --backend keychain
+next: `aegis roots add <dir>` then `aegis scan`; back up your identity with `aegis key export`
+[ok  ] home                     <repo>/lab/out/home
+[ok  ] permissions              home 0700, sensitive files 0600
+[ok  ] key_backend              file
+[warn] agent_isolation          identity is a file readable by any process of this user: agents running as you could decrypt the vault (see THREAT_MODEL A1/A2)
+[ok  ] vault_unlock             identity available
+[ok  ] registry                 schema v1
+[warn] policy                   no policy applied: every non-human request is denied
+[ok  ] audit_chain              1 events
+[warn] roots                    0 authorized roots
+[warn] gateway_socket           gateway not running
+[ok  ] gitleaks                 available
+[warn] sops                     not installed (optional; SOPS values unreadable)
+[ok  ] agent_environment        no agent markers in this environment

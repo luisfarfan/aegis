@@ -1,0 +1,4 @@
+# Add to ~/.codex/config.toml
+[mcp_servers.aegis]
+command = "aegis"
+args = ["mcp", "--token-file", "/Users/you/.config/aegis/codex.token"]

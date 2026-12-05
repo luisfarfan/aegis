@@ -1,0 +1,2 @@
+== step 16: Revoke the session
+revoked session ses_bba04a995a59 (lab-agent). Upstream credentials are not rotated by this.

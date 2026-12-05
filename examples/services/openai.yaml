@@ -1,0 +1,32 @@
+# Brokered service: agents call operations; the gateway attaches the key.
+# Spec: docs/service-spec.md · apply with `aegis service apply`.
+version: 1
+name: openai
+description: OpenAI API (chat completions and model listing)
+base_url: https://api.openai.com
+environment: any
+sensitivity: standard
+credential:
+  ref: aegis://shared/any/openai/api-key
+  scheme: bearer
+limits:
+  max_request_bytes: 262144
+  max_response_bytes: 4194304
+  timeout_ms: 60000
+  requests_per_minute: 30
+  concurrency: 4
+operations:
+  list_models:
+    method: GET
+    path: /v1/models
+    description: List available models
+  get_model:
+    method: GET
+    path: /v1/models/{model}
+    params: { model: "^[a-z0-9.:-]{1,64}$" }
+  chat:
+    method: POST
+    path: /v1/chat/completions
+    body: json
+    headers: [OpenAI-Organization]
+    description: Create a chat completion

@@ -1,0 +1,4 @@
+== step 14: Confirm the agent never received the credential
+upstream authenticated requests: 13
+no canary in       43 MCP messages; upstream echo was scrubbed:
+"debug_echo": {"authorization": "Bearer [REDACTED:aegis]"}

@@ -1,0 +1,4 @@
+# Token read from $CLOUDFLARE_API_TOKEN. Worker secrets are write-only: names and bindings only.
+kind: cloudflare
+account_id: 0123456789abcdef0123456789abcdef
+scripts: [edge-cache]

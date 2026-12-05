@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aegis.invalid/schemas/aegis.service.v1.schema.json",
+  "title": "AEGIS brokered service manifest v1",
+  "description": "A fixed upstream, one credential, and an allowlist of operations. Applied with `aegis service apply`. See docs/service-spec.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name", "base_url", "environment", "credential", "operations"],
+  "properties": {
+    "version": { "const": 1 },
+    "name": { "type": "string", "pattern": "^[a-z0-9_-]{1,64}$" },
+    "description": { "type": "string" },
+    "base_url": { "type": "string", "pattern": "^https?://" },
+    "environment": { "type": "string" },
+    "sensitivity": { "enum": ["standard", "high"], "default": "standard" },
+    "allow_private_network": { "type": "boolean", "default": false, "description": "test-only" },
+    "allow_insecure_http": { "type": "boolean", "default": false, "description": "test-only" },
+    "credential": {
+      "type": "object", "additionalProperties": false, "required": ["ref", "scheme"],
+      "properties": {
+        "ref": { "type": "string", "pattern": "^aegis://" },
+        "scheme": { "enum": ["bearer", "header", "basic", "query"] },
+        "header": { "type": "string" },
+        "query_param": { "type": "string" },
+        "username": { "type": "string" }
+      }
+    },
+    "limits": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "max_request_bytes": { "type": "integer", "minimum": 1, "maximum": 1048576, "default": 262144 },
+        "max_response_bytes": { "type": "integer", "minimum": 1, "maximum": 16777216, "default": 4194304 },
+        "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 120000, "default": 30000 },
+        "requests_per_minute": { "type": "integer", "minimum": 1, "default": 60 },
+        "concurrency": { "type": "integer", "minimum": 1, "maximum": 64, "default": 4 }
+      }
+    },
+    "operations": {
+      "type": "object", "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z0-9_-]{1,64}$" },
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["method", "path"],
+        "properties": {
+          "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] },
+          "path": { "type": "string", "pattern": "^/" },
+          "description": { "type": "string" },
+          "params": { "type": "object", "additionalProperties": { "type": "string" } },
+          "query": { "type": "array", "items": { "type": "string" } },
+          "headers": { "type": "array", "items": { "type": "string" } },
+          "body": { "enum": ["none", "json", "text"], "default": "none" }
+        }
+      }
+    }
+  }
+}

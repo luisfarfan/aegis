@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aegis.invalid/schemas/aegis.manifest.v1.schema.json",
+  "title": "AEGIS project manifest (aegis.yaml) v1",
+  "description": "Declares the configuration a project needs. Never contains secret values. See docs/manifest-spec.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "project"],
+  "properties": {
+    "version": { "const": 1 },
+    "project": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+    "environment": { "type": "string" },
+    "environments": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "imports": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["path"],
+        "properties": { "path": { "type": "string" }, "keys": { "type": "array", "items": { "$ref": "#/$defs/key" } } }
+      }
+    },
+    "exports": { "type": "array", "items": { "$ref": "#/$defs/key" } },
+    "configuration": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/key" },
+      "additionalProperties": { "$ref": "#/$defs/entry" }
+    },
+    "profiles": { "type": "object", "additionalProperties": { "$ref": "#/$defs/profile" } }
+  },
+  "$defs": {
+    "key": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+    "scalar": { "type": ["string", "number", "boolean"] },
+    "ref": { "type": "string", "maxLength": 256, "pattern": "^aegis://[a-z0-9_-][a-z0-9._-]{0,63}(/[a-z0-9_-][a-z0-9._-]{0,63}){2,}$" },
+    "access": { "enum": ["value", "runtime", "brokered"] },
+    "source": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "value": { "$ref": "#/$defs/scalar" },
+        "ref": { "$ref": "#/$defs/ref" },
+        "access": { "$ref": "#/$defs/access" },
+        "service": { "type": "string" }
+      },
+      "not": { "required": ["value", "ref"] }
+    },
+    "entry": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "value": { "$ref": "#/$defs/scalar" },
+        "ref": { "$ref": "#/$defs/ref" },
+        "access": { "$ref": "#/$defs/access" },
+        "service": { "type": "string" },
+        "required": { "type": "boolean" },
+        "default": { "$ref": "#/$defs/scalar" },
+        "alias": { "$ref": "#/$defs/key" },
+        "type": { "enum": ["string", "url", "integer", "boolean", "port", "json"] },
+        "description": { "type": "string" },
+        "environments": { "type": "object", "additionalProperties": { "$ref": "#/$defs/source" } }
+      },
+      "allOf": [
+        { "not": { "required": ["value", "ref"] } },
+        { "not": { "required": ["default", "ref"] } },
+        { "if": { "required": ["alias"] }, "then": { "not": { "anyOf": [ { "required": ["value"] }, { "required": ["ref"] }, { "required": ["default"] } ] } } }
+      ]
+    },
+    "profile": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "environment": { "type": "string" },
+        "command": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "inherit_env": { "type": "array", "items": { "type": "string" } },
+        "keys": { "type": "array", "items": { "$ref": "#/$defs/key" } },
+        "allow_agents": { "type": "boolean" }
+      }
+    }
+  }
+}

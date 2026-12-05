@@ -1,0 +1,34 @@
+== step 15: Verify the audit log
+    32 2026-12-05T21:54:09Z agent   lab-agent            mcp.services_invoke    ok       llm-sim.follow_redirect
+    31 2026-12-05T21:54:09Z agent   lab-agent            service.invoke         error    llm-sim.follow_redirect
+    30 2026-12-05T21:54:09Z agent   lab-agent            mcp.services_invoke    ok       llm-sim.summarize
+    29 2026-12-05T21:54:09Z agent   lab-agent            service.invoke         ok       llm-sim.summarize
+    28 2026-12-05T21:54:09Z agent   lab-agent            mcp.services_invoke    ok       llm-sim.list_models
+    27 2026-12-05T21:54:09Z agent   lab-agent            service.invoke         ok       llm-sim.list_models
+    26 2026-12-05T21:54:09Z human   <user>           access.approve         ok       req_6bb78404ba1c
+    25 2026-12-05T21:54:09Z agent   lab-agent            mcp.secrets_request_access ok       llm-sim
+    24 2026-12-05T21:54:09Z agent   lab-agent            mcp.services_invoke    denied   llm-sim.list_models
+    23 2026-12-05T21:54:09Z agent   lab-agent            service.invoke         denied   llm-sim.list_models
+    22 2026-12-05T21:54:09Z agent   lab-agent            mcp.services_list      ok       
+    21 2026-12-05T21:54:09Z agent   lab-agent            mcp.secrets_search     ok       llm
+    20 2026-12-05T21:54:09Z human   <user>           session.create         ok       ses_bba04a995a59
+    19 2026-12-05T21:54:09Z human   <user>           gateway.start          ok       <repo>/lab/out/home/run/gateway.sock
+    18 2026-12-05T21:54:09Z human   <user>           service.apply          ok       llm-sim
+    17 2026-12-05T21:54:09Z human   <user>           policy.apply           ok       712eb1df288a4365edb53dc04e4dbeb823ff09aec23faa9873547b9bfcd5a8a6
+    16 2026-12-05T21:54:09Z human   <user>           runtime.inject         ok       svc-007
+    15 2026-12-05T21:54:09Z human   <user>           runtime.inject         ok       svc-007
+    14 2026-12-05T21:54:09Z human   <user>           inventory.scan         ok       
+    13 2026-12-05T21:54:09Z human   <user>           manifest.bind          ok       aegis://proxima/development/stripe/secret-key
+    12 2026-12-05T21:54:09Z human   <user>           secret.import          ok       <repo>/lab/out/code/proxima-sim/apps/api/.env
+    11 2026-12-05T21:54:08Z human   <user>           provider.sync          ok       
+    10 2026-12-05T21:54:08Z human   <user>           provider.add           ok       forma-sops
+     9 2026-12-05T21:54:08Z human   <user>           provider.add           ok       sm
+     8 2026-12-05T21:54:08Z human   <user>           provider.add           ok       ssm
+     7 2026-12-05T21:54:08Z human   <user>           provider.add           ok       gh
+     6 2026-12-05T21:54:08Z human   <user>           provider.add           ok       bao
+     5 2026-12-05T21:54:08Z human   <user>           inventory.scan         ok       
+     4 2026-12-05T21:54:08Z human   <user>           inventory.scan         ok       
+     3 2026-12-05T21:54:08Z human   <user>           inventory.scan         ok       
+     2 2026-12-05T21:54:08Z human   <user>           roots.add              ok       <repo>/lab/out/code
+     1 2026-12-05T21:54:07Z human   <user>           init                   ok       
+audit chain valid (32 events)

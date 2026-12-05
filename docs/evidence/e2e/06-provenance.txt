@@ -1,0 +1,123 @@
+== step 6: Identify its provenance (locations, value groups, no values)
+{
+  "name": "STRIPE_SECRET_KEY",
+  "distinct_values": 2,
+  "projects": [
+    "proxima-api",
+    "proxima-billing",
+    "proxima-sim",
+    "svc-007",
+    "svc-014",
+    "svc-021",
+    "svc-028",
+    "svc-035",
+    "svc-042",
+    "svc-049",
+    "svc-056",
+    "svc-063",
+    "svc-070",
+    "svc-077",
+    "svc-084",
+    "svc-091",
+    "svc-098"
+  ],
+  "note": "STRIPE_SECRET_KEY has 2 distinct values across locations: these are different secrets that share a name",
+  "occurrences": [
+    {
+      "project": "proxima-api",
+      "file": "<repo>/lab/out/code/proxima-sim-worktrees/billing-retry/apps/api/.env",
+      "line": 2,
+      "role": "definition",
+      "environment": "default",
+      "value_group": "71af6d2d"
+    },
+    {
+      "project": "proxima-api",
+      "file": "<repo>/lab/out/code/proxima-sim-worktrees/billing-retry/apps/api/.env.example",
+      "line": 2,
+      "role": "requirement",
+      "environment": "default",
+      "value_group": null
+    },
+    {
+      "project": "proxima-api",
+      "file": "<repo>/lab/out/code/proxima-sim-worktrees/billing-retry/apps/api/src/server.ts",
+      "line": 2,
+      "role": "reference",
+      "environment": null,
+      "value_group": null
+    },
+    {
+      "project": "proxima-api",
+      "file": "<repo>/lab/out/code/proxima-sim-worktrees/checkout/apps/api/.env",
+      "line": 2,
+      "role": "definition",
+      "environment": "default",
+      "value_group": "71af6d2d"
+    },
+    {
+      "project": "proxima-api",
+      "file": "<repo>/lab/out/code/proxima-sim-worktrees/checkout/apps/api/.env.example",
+      "line": 2,
+      "role": "requirement",
+      "environment": "default",
+      "value_group": null
+    },
+    {
+      "project": "proxima-api",
+      "file": "<repo>/lab/out/code/proxima-sim-worktrees/checkout/apps/api/src/server.ts",
+      "line": 2,
+      "role": "reference",
+      "environment": null,
+      "value_group": null
+    },
+    {
+      "project": "proxima-api",
+      "file": "<repo>/lab/out/code/proxima-sim-worktrees/edge-cache/apps/api/.env",
+      "line": 2,
+      "role": "definition",
+      "environment": "default",
+      "value_group": "71af6d2d"
+    },
+    {
+      "project": "proxima-api",
+      "file": "<repo>/lab/out/code/proxima-sim-worktrees/edge-cache/apps/api/.env.example",
+      "line": 2,
+      "role": "requirement",
+      "environment": "default",
+      "value_group": null
+    },
+    {
+      "project": "proxima-api",
+      "file": "<repo>/lab/out/code/proxima-sim-worktrees/edge-cache/apps/api/src/server.ts",
+      "line": 2,
+      "role": "reference",
+      "environment": null,
+      "value_group": null
+    },
+    {
+      "project": "proxima-api",
+      "file": "<repo>/lab/out/code/proxima-sim/apps/api/.env",
+      "line": 2,
+      "role": "definition",
+      "environment": "default",
+      "value_group": "71af6d2d"
+    },
+    {
+      "project": "proxima-api",
+      "file": "<repo>/lab/out/code/proxima-sim/apps/api/.env.example",
+      "line": 2,
+      "role": "requirement",
+      "environment": "default",
+      "value_group": null
+    },
+    {
+      "project": "proxima-api",
+      "file": "<repo>/lab/out/code/proxima-sim/apps/api/.env.production",
+      "line": 2,
+      "role": "definition",
+      "environment": "production",
+      "value_group": "ee66cf04"
+    }
+  ]
+}

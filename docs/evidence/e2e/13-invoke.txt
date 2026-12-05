@@ -1,0 +1,41 @@
+== step 13: Invoke the service through the gateway
+{
+  "headers": {
+    "content-type": "application/json"
+  },
+  "json": {
+    "data": [
+      {
+        "id": "sim-small"
+      },
+      {
+        "id": "sim-large"
+      }
+    ],
+    "debug_echo": {
+      "authorization": "Bearer [REDACTED:aegis]"
+    }
+  },
+  "ok": true,
+  "redactions": 1,
+  "request_id": "gw_7a306f14a3688465",
+  "status": 200
+}
+{
+  "headers": {
+    "content-type": "application/json"
+  },
+  "json": {
+    "chars": 52,
+    "summary": "AEGIS brokers credentials so agents neve\u2026"
+  },
+  "ok": true,
+  "redactions": 0,
+  "request_id": "gw_7a307191c0f8305c",
+  "status": 200
+}
+# redirect to cloud metadata is not followed:
+{
+  "status": 302,
+  "headers": null
+}

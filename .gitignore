@@ -13,3 +13,4 @@ fuzz/target/
 fuzz/corpus/
 fuzz/artifacts/
 fuzz/coverage/
+/lab/out-bench/

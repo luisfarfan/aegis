@@ -49,14 +49,15 @@ Assets, in order of value:
   (`aegis doctor`, gateway startup banner, this document).
 * **A2 — Meaningful agent isolation requires one of:** (a) the identity stored in the macOS
   Keychain / Secret Service with an access-control prompt, (b) the gateway running as a
-  different OS user than the agent, or (c) the agent running in a sandbox/container that
+  different OS user than the agent (designed in `aegis-gateway`, **not configurable from the
+  v1 CLI**), or (c) the agent running in a sandbox/container that
   cannot see `AEGIS_HOME`. `aegis doctor` reports which isolation level is in effect and the
   gateway refuses services marked `sensitivity: high` unless isolation is at least
   `keychain` or `separate-user` (override: `--allow-weak-isolation`, audited).
 * **A3 — The OS, kernel, root and the human administrator are trusted.** A compromised
   admin or root is out of scope.
-* **A4 — Crypto primitives are not ours.** age (X25519 + ChaCha20-Poly1305, scrypt for
-  passphrases), HMAC-SHA256, SHA-256 and the OS keychain are used as provided.
+* **A4 — Crypto primitives are not ours.** age (hybrid ML-KEM-768 + X25519 recipients via
+  `age::pq`, ChaCha20-Poly1305, scrypt for passphrases), HMAC-SHA256, SHA-256 and the OS keychain are used as provided.
 * **A5 — Upstream providers are trusted to enforce their own authorization.** Expiry of an
   AEGIS session does **not** revoke an upstream static API key.
 
@@ -103,6 +104,7 @@ Legend: **M** = mitigated (control + test), **P** = partially mitigated, **O** =
 | T35 | **Predictable-value dedup leaks** (hash of a weak secret) | M | Dedup fingerprints are HMAC-SHA256 with a random 256-bit key stored encrypted in the vault; plain hashes of values are never stored | `fingerprint_is_keyed` |
 | T36 | **Implicit dev→prod fallback** sends prod creds to dev (or vice versa) | M | Resolver never falls back across environments; refs carry their environment; mismatch is a hard error | `no_cross_env_fallback` |
 | T37 | **Ambiguous credential selection** | M | Resolver errors when a name matches several candidates without an explicit ref | `imports_shared_and_ambiguity` |
+| T38 | **Offline guessing against file digests** (registry.db stores a keyed digest of each scanned file for change detection) | P | Digests are HMAC-SHA256 with a random 256-bit key in `keys/scan.key` (0600). The key is not encrypted, so that scans work without unlocking the vault: an attacker holding **both** `registry.db` and `scan.key` could confirm a guess of an entire file's contents. Backups contain neither the scan key nor the identity. Value-level dedup uses the separate, vault-encrypted fingerprint key (T35). | `fingerprint_is_keyed`, design note |
 
 ## 4. Explicitly out of the security model
 

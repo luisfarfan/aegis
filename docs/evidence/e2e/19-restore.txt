@@ -1,0 +1,18 @@
+== step 19: Restore into a clean environment
+restored 4 files into <repo>/lab/out/restored; 2 secrets verified
+aegis://proxima/development/stripe/secret-key            aegis-vault    credential   v1
+aegis://shared/development/llm/api-key                   aegis-vault    credential   v1
+aws-secrets-manager://sm/proxima/prod/database           sm             credential   v0
+aws-ssm://ssm/proxima/dev/api/region                     ssm            public       v0
+aws-ssm://ssm/proxima/prod/api/llm-key                   ssm            credential   v0
+github://gh/actions/secrets/CLOUDFLARE_API_TOKEN         gh             credential   v0
+github://gh/actions/secrets/STRIPE_SECRET_KEY            gh             credential   v0
+github://gh/actions/variables/AWS_DEPLOY_ROLE            gh             public       v0
+github://gh/environments/production/secrets/DEPLOY_KEY   gh             credential   v0
+openbao://bao/lab/dev/api/stripe                         bao            credential   v0
+openbao://bao/lab/dev/db                                 bao            credential   v0
+openbao://bao/lab/prod/api/stripe                        bao            credential   v0
+sops://forma-sops/api_key                                forma-sops     credential   v0
+sops://forma-sops/database                               forma-sops     credential   v0
+restored vault injects STRIPE_SECRET_KEY (37 chars)
+audit chain valid (37 events)

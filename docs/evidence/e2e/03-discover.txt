@@ -1,0 +1,39 @@
+== step 3: Discover projects (initial and incremental scan)
+scanned 1 roots: 690 files (567 new, 0 updated, 0 unchanged, 0 deleted)
+5 repositories, 9 worktrees, 110 projects, 3419 occurrences
+real 0.10
+user 0.04
+sys 0.04
+{
+  "files_seen": 690,
+  "new": 0,
+  "updated": 0,
+  "unchanged": 567
+}
+# touch one file and rescan
+{
+  "files_seen": 690,
+  "new": 0,
+  "updated": 1,
+  "unchanged": 566
+}
+PROJECT                      KIND        VARS CREDS  MISS  WORKTREES ENVIRONMENTS
+forma-sim                    directory      9     6     0  1         default
+proxima-api                  javascript     5     3     0  4         default,production
+proxima-billing              python         3     3     0  4         default
+proxima-edge                 javascript     2     0     0  4         default,production
+proxima-infra                javascript     2     1     0  4         default
+proxima-sim                  directory      7     3     0  4         default
+proxima-web                  javascript     2     1     0  4         default,local
+rein-sim                     aegis          5     4     0  2         default
+svc-001                      javascript     8     3     0  1         production,default,staging
+svc-002                      javascript     7     3     0  1         production,default,staging
+svc-003                      javascript     7     3     0  1         production,default,staging
+svc-004                      javascript     7     3     0  1         production,default,staging
+svc-005                      javascript     7     3     0  1         production,default,staging
+svc-006                      javascript     7     3     0  1         production,default,staging
+svc-007                      javascript     8     4     0  1         production,default,staging
+svc-008                      javascript     7     3     0  1         production,default,staging
+svc-009                      javascript     7     3     0  1         production,default,staging
+svc-010                      javascript     7     3     0  1         production,default,staging
+svc-011                      javascript     7     3     0  1         production,default,staging

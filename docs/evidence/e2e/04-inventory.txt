@@ -1,0 +1,49 @@
+== step 4: Build the inventory (local + simulated cloud providers)
+added provider bao (openbao)
+added provider gh (github)
+added provider ssm (aws-ssm)
+added provider sm (aws-secrets-manager)
+added provider forma-sops (sops)
+- items: 3
+  ok: true
+  provider: bao
+- items: 2
+  ok: true
+  provider: forma-sops
+- items: 4
+  ok: true
+  provider: gh
+- items: 1
+  ok: true
+  provider: sm
+- items: 2
+  ok: true
+  provider: ssm
+aegis-vault          aegis-vault          ok       items=0 
+bao                  openbao              ok       items=3 
+forma-sops           sops                 ok       items=2 
+gh                   github               ok       items=4 
+sm                   aws-secrets-manager  ok       items=1 
+ssm                  aws-ssm              ok       items=2 
+roots: 1
+repositories: 4
+worktrees: 8
+projects: 110
+files: 567
+variables: 750
+credentials: 335
+unclassified: 3
+vault_secrets: 0
+remote_items: 12
+providers: 6
+services: 0
+edges: 2205
+findings_high: 0
+findings_medium: 312
+findings_other: 0
+missing_requirements: 0
+broken_refs: 2
+duplicate_groups: 5
+active_sessions: 0
+pending_requests: 0
+last_scan: 2026-12-05T21:54:08Z

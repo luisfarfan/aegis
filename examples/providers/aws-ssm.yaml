@@ -1,0 +1,6 @@
+# aegis providers add ssm --config examples/providers/aws-ssm.yaml
+# Credentials come from the standard AWS chain (profile, SSO, env). Metadata only on sync.
+kind: aws-ssm
+profile: dev
+region: us-east-1
+path_prefix: /payments/

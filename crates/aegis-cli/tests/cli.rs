@@ -533,3 +533,40 @@ fn doctor_reports_isolation() {
         "{d}"
     );
 }
+
+#[test]
+fn mcp_token_file_must_be_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = lab();
+    init_and_scan(&l);
+    let f = l.root.join("agent.token");
+    std::fs::write(&f, "aegis_st_not_a_real_token\n").unwrap();
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let out = aegis(&l)
+        .arg("mcp")
+        .arg("--token-file")
+        .arg(&f)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("chmod 600"));
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // EOF on stdin: the server starts with the token and exits cleanly
+    let out = aegis(&l)
+        .arg("mcp")
+        .arg("--token-file")
+        .arg(&f)
+        .write_stdin("")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

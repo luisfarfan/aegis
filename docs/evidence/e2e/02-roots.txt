@@ -1,0 +1,4 @@
+== step 2: Register authorized directories
+added root <repo>/lab/out/code
+error: refusing to register / as a scan root
+(failed as expected, exit 5)

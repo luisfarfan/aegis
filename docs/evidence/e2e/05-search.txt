@@ -1,0 +1,23 @@
+== step 5: Search for a credential
+variable  STRIPE_SECRET_KEY                        proxima-sim          -              local
+secret    github://gh/actions/secrets/STRIPE_SECRET_KEY gh                   default        gh
+variable  STRIPE_SECRET_KEY                        proxima-billing      default        local
+variable  STRIPE_SECRET_KEY                        svc-007              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-014              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-021              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-028              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-035              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-042              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-049              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-056              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-063              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-070              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-077              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-084              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-091              production,default,staging local
+variable  STRIPE_SECRET_KEY                        svc-098              production,default,staging local
+variable  STRIPE_SECRET_KEY                        proxima-api          default,production local
+variable  /forma/prod/llm-key                      forma-sim            -              local
+variable  /proxima/prod/api/llm-key                proxima-infra        -              local
+variable  LLM_API_KEY                              rein-sim             default        local
+variable  LLM_API_KEY                              proxima-api          default,production local

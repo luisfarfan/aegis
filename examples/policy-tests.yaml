@@ -1,0 +1,21 @@
+# Run with: aegis policy test examples/policy-tests.yaml --policy examples/policy.yaml
+cases:
+  - name: agent can search development
+    request: {principal_kind: agent, principal: claude-code, operation: inventory.read, environment: development}
+    expect: allow
+  - name: agent needs approval to call openai
+    request: {principal_kind: agent, principal: claude-code, operation: service.invoke, service: openai, environment: development}
+    expect: allow
+    expect_approval: true
+  - name: agents never touch production
+    request: {principal_kind: agent, principal: claude-code, operation: inventory.read, environment: production}
+    expect: deny
+  - name: agents cannot read values
+    request: {principal_kind: agent, principal: claude-code, operation: secret.read, environment: development}
+    expect: deny
+  - name: unknown principals are denied
+    request: {principal_kind: unknown, principal: someone, operation: inventory.read, environment: development}
+    expect: deny
+  - name: ci deploys to production
+    request: {principal_kind: ci, principal: github-actions, operation: runtime.inject, environment: production}
+    expect: allow

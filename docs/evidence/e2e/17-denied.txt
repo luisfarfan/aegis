@@ -1,0 +1,9 @@
+== step 17: A new request is denied
+{
+  "error": "session ses_bba04a995a59 has been revoked"
+}
+(failed as expected, exit 3)
+{
+  "error": "session ses_bba04a995a59 has been revoked"
+}
+(failed as expected, exit 3)

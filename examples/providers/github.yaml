@@ -1,0 +1,4 @@
+# Token read from $GITHUB_TOKEN (or token_env). Secrets are write-only on GitHub: names only.
+kind: github
+owner: example-org
+repo: example-repo

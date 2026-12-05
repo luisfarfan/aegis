@@ -1,0 +1,22 @@
+# Read-only GitHub API access for agents (issues and pull requests of one repo).
+version: 1
+name: github-repo
+description: Read issues and pull requests of example-org/example-repo
+base_url: https://api.github.com
+environment: any
+sensitivity: high              # refused unless isolation is strong or the gateway runs with --allow-weak-isolation
+credential:
+  ref: aegis://shared/any/github/readonly-token
+  scheme: bearer
+limits: { requests_per_minute: 60 }
+operations:
+  list_issues:
+    method: GET
+    path: /repos/example-org/example-repo/issues
+    query: [state, per_page, page, labels]
+    headers: [Accept, X-GitHub-Api-Version]
+  get_pull:
+    method: GET
+    path: /repos/example-org/example-repo/pulls/{number}
+    params: { number: "^[0-9]{1,7}$" }
+    headers: [Accept, X-GitHub-Api-Version]

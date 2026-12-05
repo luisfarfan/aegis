@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "aegis": {
+      "command": "aegis",
+      "args": ["mcp", "--token-file", "/Users/you/.config/aegis/claude-code.token"]
+    }
+  }
+}

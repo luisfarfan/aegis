@@ -1,0 +1,16 @@
+== step 20: Verify AEGIS Studio end to end
+
+Running 10 tests using 1 worker
+
+  ✓   1 tests/studio.spec.ts:36:1 › overview shows the inventory ledger and what needs attention (501ms)
+  ✓   2 tests/studio.spec.ts:44:1 › global search finds variables and secret references, never values (532ms)
+  ✓   3 tests/studio.spec.ts:55:1 › projects list and detail show worktrees and requirements (672ms)
+  ✓   4 tests/studio.spec.ts:66:1 › secret explorer shows metadata, consumers and sealed values (812ms)
+  ✓   5 tests/studio.spec.ts:81:1 › dependency graph renders nodes and links (1.2s)
+  ✓   6 tests/studio.spec.ts:90:1 › providers show honest capabilities (242ms)
+  ✓   7 tests/studio.spec.ts:97:1 › agent sessions: revoke a session from Studio (508ms)
+  ✓   8 tests/studio.spec.ts:111:1 › security audit shows findings, duplicates and a verified audit chain (1.2s)
+  ✓   9 tests/studio.spec.ts:119:1 › settings shows health and the active policy (1.1s)
+  ✓  10 tests/studio.spec.ts:125:1 › keyboard navigation reaches every section (132ms)
+
+  10 passed (8.3s)

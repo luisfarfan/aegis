@@ -1,0 +1,5 @@
+== step 18: Create an encrypted backup
+identity exported (passphrase-encrypted) to <repo>/lab/out/identity.export
+backup written to <repo>/lab/out/backup.tar.age (2 secrets, 3 vault files)
+the identity is NOT included: keep `aegis key export` output separately
+-rw-------@ 1 <user>  staff  1493105 Dec  5 16:54 <repo>/lab/out/backup.tar.age

@@ -481,6 +481,20 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
         Command::Service(c) => cmd_service(ctx, c),
         Command::Gateway(c) => cmd_gateway(ctx, c),
         Command::Mcp { token_file } => {
+            if let Some(f) = &token_file {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(f)
+                    .map_err(|e| aegis_core::error::io_ctx(e, "cannot read", f))?
+                    .permissions()
+                    .mode();
+                if mode & 0o077 != 0 {
+                    return Err(Error::invalid(format!(
+                        "{} is readable by other users (mode {:o}); run `chmod 600` on it",
+                        f.display(),
+                        mode & 0o777
+                    )));
+                }
+            }
             let token = match token_file {
                 Some(f) => Some(Zeroizing::new(
                     std::fs::read_to_string(&f)

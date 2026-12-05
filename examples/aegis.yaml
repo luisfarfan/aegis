@@ -1,0 +1,40 @@
+# Example project manifest. Safe to commit: it contains references, never values.
+# Spec: docs/manifest-spec.md · Schema: schemas/aegis.manifest.v1.schema.json
+version: 1
+project: payments-api
+environment: development
+environments: [development, staging, production]
+imports:
+  - path: ../shared
+    keys: [SENTRY_DSN]
+exports: [PAYMENTS_WEBHOOK_URL]
+configuration:
+  STRIPE_SECRET_KEY:
+    description: Stripe API key used by the checkout service
+    ref: aegis://payments/development/stripe/secret-key
+    access: runtime
+    environments:
+      staging: { ref: aegis://payments/staging/stripe/secret-key }
+      production: { ref: aegis://payments/production/stripe/secret-key }
+  DATABASE_URL:
+    ref: aegis://payments/development/postgres/url
+    environments:
+      production: { ref: aegis://payments/production/postgres/url }
+  OPENAI_API_KEY:
+    description: Only reachable through the AEGIS gateway, never injected
+    ref: aegis://shared/any/openai/api-key
+    access: brokered
+    service: openai
+  PORT: { value: 8080, type: port }
+  LOG_LEVEL: { default: info }
+  FEATURE_NEW_CHECKOUT: { value: false, type: boolean }
+  PAYMENTS_WEBHOOK_URL: { value: "https://payments.internal.example/hook", type: url }
+  STRIPE_KEY: { alias: STRIPE_SECRET_KEY }
+profiles:
+  dev:
+    command: [npm, run, dev]
+  test:
+    environment: development
+    command: [npm, test]
+    allow_agents: true
+    keys: [PORT, LOG_LEVEL, DATABASE_URL]

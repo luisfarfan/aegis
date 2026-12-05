@@ -1,0 +1,4 @@
+aegis gateway listening on <repo>/lab/out/home/run/gateway.sock (isolation: None)
+warning: the vault identity is a file readable by your user; agents running as your user could read it directly.
+         use the keychain backend or run the gateway as a separate user (docs/agent-integration.md).
+         services with `sensitivity: high` will be refused (override: --allow-weak-isolation).

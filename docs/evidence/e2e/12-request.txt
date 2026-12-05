@@ -1,0 +1,61 @@
+== step 12: An MCP agent requests access
+applied policy 712eb1df288a (3 rules)
+applied service llm-sim
+warning: test-only flags enabled (private network / plain HTTP)
+ses_bba04a995a59 agent  lab-agent                active   expires 2026-12-05T22:54:09Z
+{
+  "hidden_by_policy": 6,
+  "note": "metadata only; values are never returned",
+  "results": [
+    {
+      "detail": "credential aegis-canary []",
+      "environments": [
+        "development"
+      ],
+      "id": "aegis://shared/development/llm/api-key",
+      "kind": "secret",
+      "name": "LLM_API_KEY",
+      "project": "shared",
+      "provider": "aegis-vault"
+    }
+  ]
+}
+{
+  "services": [
+    {
+      "description": "Simulated LLM API (lab)",
+      "environment": "development",
+      "name": "llm-sim",
+      "operations": [
+        "follow_redirect",
+        "list_models",
+        "summarize"
+      ],
+      "status": "approval_required"
+    }
+  ]
+}
+# invoking before approval is denied:
+{
+  "error": "denied: human approval required: call request_access, then ask the administrator to run `aegis access approve` (denied)"
+}
+(failed as expected, exit 3)
+{
+  "next": "ask the administrator to run `aegis access approve req_6bb78404ba1c`",
+  "request": {
+    "created_at": "2026-12-05T21:54:09Z",
+    "decided_at": null,
+    "decided_by": null,
+    "environment": "development",
+    "id": "req_6bb78404ba1c",
+    "operation": "service.invoke",
+    "principal": "lab-agent",
+    "reason": "summarize lab docs",
+    "session_id": "ses_bba04a995a59",
+    "status": "pending",
+    "target": "llm-sim",
+    "target_kind": "service"
+  }
+}
+req_6bb78404ba1c pending   service.invoke   service llm-sim by lab-agent — summarize lab docs
+approved req_6bb78404ba1c (service.invoke llm-sim)

@@ -1,0 +1,41 @@
+# Example access policy. Spec: docs/policy-spec.md · apply with `aegis policy apply`.
+version: 1
+default: deny
+rules:
+  - id: agents-read-inventory
+    description: Agents may search and describe metadata in development
+    effect: allow
+    principals: [{kind: agent}]
+    operations: [inventory.read, secret.describe, access.request]
+    environments: [development]
+
+  - id: agents-call-openai
+    description: Agents may call the OpenAI service after a human approves the request
+    effect: allow
+    principals: [{kind: agent, name: "claude-*"}, {kind: agent, name: "codex-*"}]
+    operations: [service.invoke]
+    services: [openai]
+    environments: [development, any]
+    require_approval: true
+    max_session_ttl: 2h
+
+  - id: agents-run-tests
+    description: Agents may run pinned test profiles (the profile must set allow_agents)
+    effect: allow
+    principals: [{kind: agent}]
+    operations: [runtime.inject]
+    projects: [payments-api]
+    environments: [development]
+
+  - id: ci-deploy
+    effect: allow
+    principals: [{kind: ci, name: "github-actions"}]
+    operations: [runtime.inject]
+    environments: [staging, production]
+
+  - id: no-production-for-agents
+    description: Deny always wins over allow
+    effect: deny
+    principals: [{kind: agent}]
+    operations: ["*"]
+    environments: [production]

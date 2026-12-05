@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "aegis-studio"
 version = "1.0.0"
 description = "AEGIS Studio desktop app"

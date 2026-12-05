@@ -1,0 +1,80 @@
+# CI for AEGIS. Runs only on this repository's own events; it publishes nothing.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --features aegis-cli/aws -- -D warnings
+      - run: cargo clippy -p aegis-core --no-default-features -- -D warnings
+      - run: cargo test --workspace --features aegis-cli/aws --locked
+      - name: e2e certification flow (synthetic lab, loopback only)
+        if: matrix.os == 'ubuntu-24.04'
+        run: lab/e2e.sh --skip-studio
+
+  supply-chain:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+  studio:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: studio/package-lock.json
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npm run typecheck
+      - run: npm run build
+      - uses: dtolnay/rust-toolchain@stable
+      - name: tauri shell compiles
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+  fuzz-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      - name: 60 s per target
+        working-directory: fuzz
+        run: |
+          for t in dotenv manifest policy_service analyze redact; do
+            cargo +nightly fuzz run "$t" -- -max_total_time=60 -max_len=4096
+          done

@@ -1,0 +1,9 @@
+== step 11: Run a trusted application with injected configuration
+project svc-007 / development
+would inject: STRIPE_SECRET_KEY
+inherited: PATH, HOME, TMPDIR, USER, SHELL
+app started: STRIPE_SECRET_KEY present (37 chars), parent env not inherited: <unset>
+# the same command from an agent environment is refused:
+error: agent environment detected (AEGIS_AGENT, CLAUDECODE, CLAUDE_CODE_ENTRYPOINT): `aegis run` refuses to inject secrets into agent-launched commands
+hint: use a profile with a pinned `command` and `allow_agents: true`, or brokered services via the gateway
+(failed as expected, exit 5)

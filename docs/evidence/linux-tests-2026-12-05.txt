@@ -1,0 +1,21 @@
+# cargo test --release --locked --workspace --features aegis-cli/aws, in rust:1.94-bookworm (aarch64), 2026-12-05
+     Running unittests src/main.rs (aegis-db765cc44ee2f522)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/cli.rs (cli-c04fde192ad82b22)
+     Running unittests src/lib.rs (aegis_core-49babaa00a9f841c)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.81s
+test result: ok. 61 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.74s
+     Running tests/hardening.rs (hardening-1efa6070dbb16ef6)
+     Running unittests src/lib.rs (aegis_gateway-4b442d2bb7c91b70)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/abuse.rs (abuse-fb55f27858d09265)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+     Running unittests src/lib.rs (aegis_mcp-ad6526e78d9a4fa7)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/mcp.rs (mcp-f3a7e94ad658c2a9)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+EXIT 0
