@@ -172,7 +172,7 @@ impl ServiceManifest {
         match self.credential.scheme {
             Scheme::Header => {
                 let h = self.credential.header.as_deref().ok_or_else(|| Error::invalid("credential.header is required for scheme: header"))?;
-                if !valid_header_name(h) || FORBIDDEN_HEADERS.contains(&h.to_ascii_lowercase().as_str()) && h.to_ascii_lowercase() != "authorization" {
+                if !valid_header_name(h) || FORBIDDEN_HEADERS.contains(&h.to_ascii_lowercase().as_str()) && !h.eq_ignore_ascii_case("authorization") {
                     return Err(Error::invalid("credential.header is not an allowed header name"));
                 }
             }

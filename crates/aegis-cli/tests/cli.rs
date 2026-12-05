@@ -1,0 +1,298 @@
+//! End-to-end CLI tests on synthetic fixtures. The canary must never appear in stdout,
+//! stderr, the registry database or the audit log.
+
+use assert_cmd::Command;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+const CANARY: &str = "AEGIS-CANARY-cli4Rt9Xb2Wq";
+const MARKERS: &[&str] = &["AEGIS_SESSION_TOKEN", "AEGIS_AGENT", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "GEMINI_CLI", "CURSOR_AGENT"];
+
+struct Lab {
+    _d: tempfile::TempDir,
+    home: PathBuf,
+    root: PathBuf,
+}
+
+fn lab() -> Lab {
+    let d = tempfile::Builder::new().prefix("acli").tempdir_in("/tmp").unwrap();
+    let home = d.path().join("home");
+    let root = d.path().join("code");
+    let app = root.join("shop-api");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::create_dir_all(app.join("node_modules/x")).unwrap();
+    std::fs::write(app.join("package.json"), r#"{"name":"shop-api"}"#).unwrap();
+    std::fs::write(app.join(".env"), format!("PAYMENTS_KEY={CANARY}\nPORT=8080\nexport DB_HOST=localhost\n")).unwrap();
+    std::fs::write(app.join(".env.example"), "PAYMENTS_KEY=\nPORT=8080\nDB_HOST=\nMISSING_TOKEN=\n").unwrap();
+    std::fs::write(app.join("src/index.js"), "const k = process.env.PAYMENTS_KEY; const t = process.env.MISSING_TOKEN;\n").unwrap();
+    std::fs::write(app.join("node_modules/x/.env"), format!("SHOULD_NOT_SCAN={CANARY}x\n")).unwrap();
+    Lab { _d: d, home, root }
+}
+
+fn aegis(l: &Lab) -> Command {
+    let mut c = Command::cargo_bin("aegis").unwrap();
+    for m in MARKERS {
+        c.env_remove(m);
+    }
+    c.env("AEGIS_HOME", &l.home).env("NO_COLOR", "1");
+    c
+}
+
+fn ok_json(c: &mut Command) -> Value {
+    let out = c.arg("--json").output().unwrap();
+    let so = String::from_utf8_lossy(&out.stdout).to_string();
+    let se = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(!so.contains(CANARY) && !se.contains(CANARY), "canary leaked: {so}{se}");
+    assert!(out.status.success(), "command failed: {se}\n{so}");
+    serde_json::from_str(&so).unwrap_or(Value::Null)
+}
+
+fn init_and_scan(l: &Lab) {
+    ok_json(aegis(l).args(["init", "--backend", "file"]));
+    ok_json(aegis(l).args(["roots", "add"]).arg(&l.root));
+    ok_json(aegis(l).arg("scan"));
+}
+
+fn grep_file(p: &Path, needle: &[u8]) -> bool {
+    std::fs::read(p).map(|b| b.windows(needle.len()).any(|w| w == needle)).unwrap_or(false)
+}
+
+fn sweep(l: &Lab) {
+    for e in walk(&l.home) {
+        assert!(!grep_file(&e, CANARY.as_bytes()), "canary found in {}", e.display());
+    }
+}
+
+fn walk(p: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    if let Ok(rd) = std::fs::read_dir(p) {
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                out.extend(walk(&path));
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn version_and_help() {
+    let l = lab();
+    let v = ok_json(aegis(&l).arg("version"));
+    assert_eq!(v["name"], "aegis");
+    aegis(&l).arg("--help").assert().success();
+}
+
+#[test]
+fn not_initialized_exit_code() {
+    let l = lab();
+    aegis(&l).arg("status").assert().code(6);
+}
+
+#[test]
+fn refuses_home_root() {
+    let l = lab();
+    ok_json(aegis(&l).args(["init", "--backend", "file"]));
+    aegis(&l).args(["roots", "add", "/"]).assert().code(5);
+    let home = std::env::var("HOME").unwrap();
+    aegis(&l).args(["roots", "add", &home]).assert().failure();
+}
+
+#[test]
+fn scan_search_describe_without_values() {
+    let l = lab();
+    init_and_scan(&l);
+    let hits = ok_json(aegis(&l).args(["search", "payments"]));
+    assert!(hits.as_array().unwrap().iter().any(|h| h["name"].as_str().unwrap_or("").contains("PAYMENTS_KEY")), "{hits}");
+    let excluded = ok_json(aegis(&l).args(["search", "SHOULD_NOT_SCAN"]));
+    assert!(excluded.as_array().unwrap().is_empty(), "node_modules must be excluded");
+    let d = ok_json(aegis(&l).args(["describe", "PAYMENTS_KEY"]));
+    assert!(!d["occurrences"].as_array().unwrap().is_empty());
+    let p = ok_json(aegis(&l).arg("projects"));
+    assert!(p.as_array().unwrap().iter().any(|p| p["name"] == "shop-api"));
+    let f = ok_json(aegis(&l).arg("findings"));
+    assert!(f.as_array().unwrap().iter().any(|f| f["kind"] == "plaintext_credentials_file" || f["detector"] == "aegis-canary"), "{f}");
+    ok_json(aegis(&l).arg("security"));
+    ok_json(aegis(&l).arg("status"));
+    sweep(&l);
+}
+
+#[test]
+fn import_bind_validate_run() {
+    let l = lab();
+    init_and_scan(&l);
+    let app = l.root.join("shop-api");
+    let dry = ok_json(aegis(&l).args(["import", "dotenv"]).arg(app.join(".env")).args(["--map", "PAYMENTS_KEY=aegis://shop/dev/payments/key", "--dry-run"]));
+    assert_eq!(dry["dry_run"], true);
+    let imp = ok_json(aegis(&l).args(["import", "dotenv"]).arg(app.join(".env")).args(["--map", "PAYMENTS_KEY=aegis://shop/dev/payments/key", "--yes"]));
+    assert_eq!(imp["items"][0]["ref"], "aegis://shop/development/payments/key");
+    // the source file is untouched
+    assert!(std::fs::read_to_string(app.join(".env")).unwrap().contains(CANARY));
+    ok_json(aegis(&l).args(["bind", "PAYMENTS_KEY", "aegis://shop/development/payments/key", "--dir"]).arg(&app));
+    let manifest = std::fs::read_to_string(app.join("aegis.yaml")).unwrap();
+    assert!(!manifest.contains(CANARY));
+    let v = aegis(&l).args(["validate", "--env", "development", "--manifest"]).arg(app.join("aegis.yaml")).arg("--json").output().unwrap();
+    assert!(v.status.success(), "{}", String::from_utf8_lossy(&v.stderr));
+    let plan = ok_json(aegis(&l).args(["--json", "run", "--env", "development", "--dry-run", "--manifest"]).arg(app.join("aegis.yaml")).args(["--", "true"]));
+    assert_eq!(plan["injected"][0], "PAYMENTS_KEY");
+    // real run: the child receives the value (and only the child)
+    let out = aegis(&l)
+        .args(["run", "--env", "development", "--manifest"])
+        .arg(app.join("aegis.yaml"))
+        .args(["--", "sh", "-c", &format!("test \"$PAYMENTS_KEY\" = '{CANARY}' && test -z \"$SECRET_FROM_PARENT\" && echo injected-ok")])
+        .env("SECRET_FROM_PARENT", "x")
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "injected-ok", "{}", String::from_utf8_lossy(&out.stderr));
+    // production has no binding: no cross-environment fallback
+    let p = aegis(&l).args(["run", "--env", "production", "--manifest"]).arg(app.join("aegis.yaml")).args(["--", "true"]).output().unwrap();
+    assert!(!p.status.success());
+    let ex = aegis(&l).args(["example", "--manifest"]).arg(app.join("aegis.yaml")).output().unwrap();
+    assert!(String::from_utf8_lossy(&ex.stdout).contains("PAYMENTS_KEY"));
+    ok_json(aegis(&l).args(["audit", "verify"]));
+    sweep(&l);
+}
+
+#[test]
+fn run_refuses_agent_env() {
+    let l = lab();
+    init_and_scan(&l);
+    let app = l.root.join("shop-api");
+    ok_json(aegis(&l).args(["import", "dotenv"]).arg(app.join(".env")).args(["--map", "PAYMENTS_KEY=aegis://shop/dev/payments/key", "--yes"]));
+    ok_json(aegis(&l).args(["bind", "PAYMENTS_KEY", "aegis://shop/development/payments/key", "--dir"]).arg(&app));
+    for marker in ["CLAUDECODE", "CODEX_SANDBOX", "AEGIS_AGENT"] {
+        let out = aegis(&l).env(marker, "1").args(["run", "--env", "development", "--manifest"]).arg(app.join("aegis.yaml")).args(["--", "env"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(5), "{marker}");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains(CANARY));
+    }
+    // human-only commands refuse agent environments as well
+    aegis(&l).env("CLAUDECODE", "1").args(["session", "create", "--agent", "x"]).assert().code(5);
+    aegis(&l).env("CLAUDECODE", "1").args(["secret", "put", "aegis://a/dev/b"]).write_stdin("v").assert().code(5);
+    aegis(&l).env("CLAUDECODE", "1").args(["access", "approve", "ar_x", "--yes"]).assert().code(5);
+}
+
+#[test]
+fn secret_put_from_stdin_and_list() {
+    let l = lab();
+    ok_json(aegis(&l).args(["init", "--backend", "file"]));
+    let r = ok_json(aegis(&l).args(["secret", "put", "aegis://acme/staging/api/token"]).write_stdin(format!("{CANARY}\n")));
+    assert_eq!(r["version"], 1);
+    let r = ok_json(aegis(&l).args(["secret", "put", "aegis://acme/staging/api/token"]).write_stdin(CANARY));
+    assert_eq!(r["version"], 2);
+    let ls = ok_json(aegis(&l).args(["secret", "list"]));
+    assert_eq!(ls[0]["ref"], "aegis://acme/staging/api/token");
+    let d = ok_json(aegis(&l).args(["describe", "aegis://acme/staging/api/token"]));
+    assert_eq!(d["versions"].as_array().unwrap().len(), 2);
+    aegis(&l).args(["secret", "put", "not-a-ref"]).write_stdin("x").assert().code(2);
+    sweep(&l);
+}
+
+#[test]
+fn sessions_policy_access_and_audit() {
+    let l = lab();
+    ok_json(aegis(&l).args(["init", "--backend", "file"]));
+    ok_json(aegis(&l).args(["secret", "put", "aegis://acme/dev/llm/key"]).write_stdin(CANARY));
+    let pol = l.home.parent().unwrap().join("policy.yaml");
+    std::fs::write(
+        &pol,
+        "version: 1\nrules:\n  - id: a\n    effect: allow\n    principals: [{kind: agent, name: \"bot-*\"}]\n    operations: [inventory.read, service.invoke, access.request]\n    environments: [development]\n    require_approval: true\n",
+    )
+    .unwrap();
+    ok_json(aegis(&l).args(["policy", "apply"]).arg(&pol));
+    let bad = l.home.parent().unwrap().join("bad.yaml");
+    std::fs::write(&bad, "version: 1\nrules:\n  - id: x\n    effect: allow\n    principals: [{kind: agent}]\n    operations: [secret.read]\n").unwrap();
+    aegis(&l).args(["policy", "apply"]).arg(&bad).assert().code(2);
+    let suite = l.home.parent().unwrap().join("suite.yaml");
+    std::fs::write(&suite, "cases:\n  - name: agent invoke dev\n    request: {principal_kind: agent, principal: bot-1, operation: service.invoke, environment: dev, service: llm}\n    expect: allow\n  - name: agent read\n    request: {principal_kind: agent, principal: bot-1, operation: secret.read, environment: dev}\n    expect: deny\n").unwrap();
+    let t = ok_json(aegis(&l).args(["policy", "test"]).arg(&suite));
+    assert!(t.as_array().unwrap().iter().all(|r| r["passed"] == true), "{t}");
+    let s = ok_json(aegis(&l).args(["session", "create", "--agent", "bot-1", "--ttl", "1h", "--env", "development"]));
+    let token = s["token"].as_str().unwrap().to_string();
+    assert!(token.starts_with("aegis_st_"));
+    let sid = s["session"]["id"].as_str().unwrap().to_string();
+    let list = ok_json(aegis(&l).args(["session", "list"]));
+    assert_eq!(list[0]["id"], sid.as_str());
+    // the token itself is never stored
+    assert!(!grep_file(&l.home.join("registry.db"), token.as_bytes()));
+    ok_json(aegis(&l).args(["session", "revoke", &sid]));
+    ok_json(aegis(&l).args(["access", "list"]));
+    let ev = ok_json(aegis(&l).args(["audit", "list", "--limit", "50"]));
+    let actions: Vec<&str> = ev.as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap()).collect();
+    for a in ["init", "secret.write", "policy.apply", "session.create", "session.revoke"] {
+        assert!(actions.contains(&a), "missing audit action {a}: {actions:?}");
+    }
+    ok_json(aegis(&l).args(["audit", "verify"]));
+    sweep(&l);
+}
+
+#[test]
+fn key_export_backup_restore_roundtrip() {
+    let l = lab();
+    ok_json(aegis(&l).args(["init", "--backend", "file"]));
+    ok_json(aegis(&l).args(["secret", "put", "aegis://acme/dev/db/password"]).write_stdin(CANARY));
+    let dir = l.home.parent().unwrap();
+    std::fs::write(dir.join("pass"), "correct horse battery staple\n").unwrap();
+    ok_json(aegis(&l).args(["key", "export", "--out"]).arg(dir.join("id.age")).arg("--passphrase-file").arg(dir.join("pass")));
+    ok_json(aegis(&l).args(["backup", "--out"]).arg(dir.join("b.tar.age")));
+    assert!(!grep_file(&dir.join("b.tar.age"), CANARY.as_bytes()));
+    assert!(!grep_file(&dir.join("id.age"), b"AGE-SECRET-KEY"));
+    let mut c = Command::cargo_bin("aegis").unwrap();
+    for m in MARKERS {
+        c.env_remove(m);
+    }
+    let r = c
+        .env("AEGIS_HOME", dir.join("restored"))
+        .args(["--json", "restore", "--from"])
+        .arg(dir.join("b.tar.age"))
+        .arg("--identity-export")
+        .arg(dir.join("id.age"))
+        .arg("--passphrase-file")
+        .arg(dir.join("pass"))
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let v: Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(v["verified_secrets"], 1);
+    // rotation keeps values readable
+    ok_json(aegis(&l).args(["key", "rotate", "--yes"]));
+    ok_json(aegis(&l).args(["describe", "aegis://acme/dev/db/password"]));
+}
+
+#[test]
+fn providers_local_and_caps() {
+    let l = lab();
+    init_and_scan(&l);
+    ok_json(aegis(&l).args(["providers", "add", "shop-env", "--kind", "dotenv", "--path"]).arg(l.root.join("shop-api/.env")));
+    let s = ok_json(aegis(&l).args(["providers", "sync", "shop-env"]));
+    assert_eq!(s[0]["ok"], true, "{s}");
+    let caps = ok_json(aegis(&l).args(["providers", "caps"]));
+    for c in caps.as_array().unwrap() {
+        assert_eq!(c["capabilities"]["rotate"], false);
+    }
+    let list = ok_json(aegis(&l).args(["providers", "list"]));
+    assert_eq!(list[0]["name"], "aegis-vault");
+    sweep(&l);
+}
+
+#[test]
+fn errors_do_not_contain_canary() {
+    let l = lab();
+    ok_json(aegis(&l).args(["init", "--backend", "file"]));
+    for args in [vec!["describe", CANARY], vec!["search", CANARY], vec!["graph", "impact", CANARY]] {
+        let out = aegis(&l).args(&args).output().unwrap();
+        let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        // the user's own input may be echoed by clap only for invalid syntax; our errors never echo values
+        assert!(!all.contains(&CANARY[14..]), "{args:?}: {all}");
+    }
+}
+
+#[test]
+fn doctor_reports_isolation() {
+    let l = lab();
+    ok_json(aegis(&l).args(["init", "--backend", "file"]));
+    let d = ok_json(aegis(&l).arg("doctor"));
+    assert!(d.as_array().unwrap().iter().any(|c| c["name"].as_str().unwrap_or("").contains("isolation")), "{d}");
+}

@@ -45,6 +45,7 @@ base64 = "0.22"
 url = "2"
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4"
+rpassword = "7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 proptest = "1"

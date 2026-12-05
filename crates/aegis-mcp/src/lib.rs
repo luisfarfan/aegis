@@ -63,6 +63,10 @@ fn server_info() -> Value {
     json!({"name": "aegis", "title": "AEGIS secrets & configuration", "version": aegis_core::VERSION})
 }
 
+pub fn supported_versions() -> Vec<&'static str> {
+    supported()
+}
+
 fn supported() -> Vec<&'static str> {
     let mut v = vec![LATEST];
     v.extend_from_slice(LEGACY);

@@ -1,5 +1,6 @@
 //! Minimal in-process HTTP/1.1 mock server for provider and gateway tests.
-//! Test-only (feature `testkit`); not used at runtime.
+//! Test-only (feature `testkit`); not used at runtime. One request per connection.
+#![allow(clippy::never_loop)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener};

@@ -1,0 +1,440 @@
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "aegis", version, about = "AEGIS — agent-native secrets & configuration manager (local-first)", propagate_version = true)]
+pub struct Cli {
+    /// Machine-readable JSON output
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis, ~/.local/share/aegis)
+    #[arg(long, global = true, env = "AEGIS_HOME")]
+    pub home: Option<PathBuf>,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// Create the local vault, identity and registry
+    Init {
+        /// Identity storage: keychain (OS keychain) or file
+        #[arg(long)]
+        backend: Option<String>,
+        /// Use the file backend even if a keychain is available
+        #[arg(long)]
+        force_file: bool,
+    },
+    /// Manage authorized discovery roots
+    #[command(subcommand)]
+    Roots(RootsCmd),
+    /// Scan authorized roots (incremental)
+    Scan {
+        /// Also run gitleaks (if installed) and record its findings (redacted)
+        #[arg(long)]
+        gitleaks: bool,
+        /// Scan only this root
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// Inventory overview
+    Status,
+    /// Full-text search over names, refs, projects, providers and services
+    Search {
+        #[arg(required = true)]
+        query: Vec<String>,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        env: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        classification: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// List projects, or show one project's requirements
+    Projects {
+        project: Option<String>,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Describe a secret reference or a variable name (metadata only)
+    Describe {
+        target: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Dependency graph queries
+    #[command(subcommand)]
+    Graph(GraphCmd),
+    /// Security findings
+    Findings {
+        #[arg(long)]
+        severity: Option<String>,
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+    },
+    /// Full security report (findings, duplicates, conflicts, broken refs, …)
+    Security,
+    /// Vault secrets
+    #[command(subcommand)]
+    Secret(SecretCmd),
+    /// Import secrets into the vault
+    #[command(subcommand)]
+    Import(ImportCmd),
+    /// Bind a variable of the current project to a secret reference (edits aegis.yaml)
+    Bind {
+        key: String,
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long, default_value = "runtime")]
+        access: String,
+        /// Bind only for this environment
+        #[arg(long)]
+        env: Option<String>,
+        /// For brokered access: the gateway service
+        #[arg(long)]
+        service: Option<String>,
+        /// Project directory (default: current directory)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Validate the project's aegis.yaml against the registry
+    Validate {
+        #[arg(long)]
+        env: Option<String>,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+    },
+    /// Generate a .env.example (names and non-secret defaults only)
+    Example {
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Run a command with the resolved environment injected
+    Run {
+        #[arg(long)]
+        env: Option<String>,
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Show what would be injected (names only) without running
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
+    /// Provider adapters
+    #[command(subcommand)]
+    Providers(ProvidersCmd),
+    /// Check installation, permissions and isolation
+    Doctor,
+    /// Vault identity management
+    #[command(subcommand)]
+    Key(KeyCmd),
+    /// Create an encrypted backup (the identity is never included)
+    Backup {
+        #[arg(long)]
+        out: PathBuf,
+        /// Additional age recipients (e.g. an offline recovery key)
+        #[arg(long)]
+        recipient: Vec<String>,
+    },
+    /// Restore a backup into an empty AEGIS home
+    Restore {
+        #[arg(long)]
+        from: PathBuf,
+        /// Passphrase-encrypted export from `aegis key export`
+        #[arg(long)]
+        identity_export: Option<PathBuf>,
+        /// Plain identity file (AGE-SECRET-KEY-PQ-…)
+        #[arg(long)]
+        identity_file: Option<PathBuf>,
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
+        #[arg(long, default_value = "file")]
+        backend: String,
+    },
+    /// Agent / CI sessions
+    #[command(subcommand)]
+    Session(SessionCmd),
+    /// Access requests from agents
+    #[command(subcommand)]
+    Access(AccessCmd),
+    /// Access policy
+    #[command(subcommand)]
+    Policy(PolicyCmd),
+    /// Brokered service manifests
+    #[command(subcommand)]
+    Service(ServiceCmd),
+    /// Agent gateway (credential broker)
+    #[command(subcommand)]
+    Gateway(GatewayCmd),
+    /// Serve MCP over stdio (session token from AEGIS_SESSION_TOKEN)
+    Mcp {
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+    },
+    /// Audit log
+    #[command(subcommand)]
+    Audit(AuditCmd),
+    /// Print version information
+    Version,
+    /// Shell completions
+    Completions { shell: clap_complete::Shell },
+}
+
+#[derive(Subcommand)]
+pub enum RootsCmd {
+    Add {
+        path: PathBuf,
+        /// Extra exclude globs
+        #[arg(long)]
+        exclude: Vec<String>,
+        /// Allow / or $HOME (not recommended)
+        #[arg(long)]
+        force: bool,
+    },
+    List,
+    Remove { path: PathBuf },
+}
+
+#[derive(Subcommand)]
+pub enum GraphCmd {
+    /// Who consumes a secret
+    Impact {
+        #[arg(value_name = "REF")]
+        reference: String,
+    },
+    /// Export nodes and edges (JSON)
+    Export {
+        #[arg(long)]
+        focus: Option<String>,
+        #[arg(long, default_value_t = 2000)]
+        limit: usize,
+    },
+    /// Same value under different names/projects
+    Duplicates,
+    /// Same name, different values within a project/environment
+    Conflicts,
+    /// Same name used across projects with different values
+    Collisions,
+}
+
+#[derive(Subcommand)]
+pub enum SecretCmd {
+    /// Store a value (read from a TTY without echo, or from stdin)
+    Put {
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    List {
+        #[arg(long)]
+        namespace: Option<String>,
+        #[arg(long)]
+        env: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long, default_value_t = 500)]
+        limit: usize,
+    },
+    /// Update metadata (never the value)
+    Meta {
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        tag: Vec<String>,
+        #[arg(long)]
+        alias: Vec<String>,
+        #[arg(long)]
+        classification: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ImportCmd {
+    /// Import keys from a dotenv file (the file is never modified)
+    Dotenv {
+        file: PathBuf,
+        /// KEY=aegis://ns/env/path (repeatable)
+        #[arg(long)]
+        map: Vec<String>,
+        /// Map every key to aegis://<namespace>/<env>/<key-lowercase>
+        #[arg(long)]
+        namespace: Option<String>,
+        #[arg(long)]
+        env: Option<String>,
+        /// With --namespace: only these keys
+        #[arg(long = "key")]
+        keys: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ProvidersCmd {
+    Add {
+        name: String,
+        /// YAML provider config (`kind: aws-ssm`, …) or - for stdin
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Shorthand for local providers: dotenv | sops
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    List,
+    /// List remote metadata (no values)
+    Sync { name: Option<String> },
+    Check { name: String },
+    /// Capability matrix
+    Caps { kind: Option<String> },
+    Remove { name: String },
+}
+
+#[derive(Subcommand)]
+pub enum KeyCmd {
+    /// New identity; re-encrypt all values
+    Rotate {
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Delete identities retired by rotation
+    Retire {
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Export the identity encrypted with a passphrase
+    Export {
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
+    },
+    /// Print the public recipient
+    Recipient,
+}
+
+#[derive(Subcommand)]
+pub enum SessionCmd {
+    Create {
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        ci: Option<String>,
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long, default_value = "8h")]
+        ttl: String,
+        #[arg(long)]
+        project: Vec<String>,
+        #[arg(long)]
+        env: Vec<String>,
+        #[arg(long)]
+        service: Vec<String>,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+    Revoke { id: String },
+}
+
+#[derive(Subcommand)]
+pub enum AccessCmd {
+    List {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        session: Option<String>,
+    },
+    Approve {
+        id: String,
+        #[arg(long, short)]
+        yes: bool,
+    },
+    Deny {
+        id: String,
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PolicyCmd {
+    Apply { file: PathBuf },
+    Show,
+    /// Run a policy test suite (YAML cases)
+    Test {
+        suite: PathBuf,
+        /// Test this policy file instead of the active one
+        #[arg(long)]
+        policy: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ServiceCmd {
+    Apply { file: PathBuf },
+    List,
+    Describe { name: String },
+    Remove { name: String },
+}
+
+#[derive(Subcommand)]
+pub enum GatewayCmd {
+    /// Run the gateway in the foreground
+    Serve {
+        #[arg(long)]
+        allow_weak_isolation: bool,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Invoke a service operation (session token from AEGIS_SESSION_TOKEN)
+    Invoke {
+        service: String,
+        operation: String,
+        #[arg(long)]
+        param: Vec<String>,
+        #[arg(long)]
+        query: Vec<String>,
+        #[arg(long)]
+        header: Vec<String>,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AuditCmd {
+    List {
+        #[arg(long)]
+        action: Option<String>,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        outcome: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
+    Verify,
+}

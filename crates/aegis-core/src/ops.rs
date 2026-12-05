@@ -284,14 +284,11 @@ pub fn validate(reg: &Registry, manifest_path: &Path, environment: Option<&str>)
                 }
             }
             if *access == crate::registry::model::Access::Brokered {
-                match service {
-                    Some(svc) => match crate::services::get(reg, svc) {
-                        Ok(m) if m.credential.reference != *reference => extra.push(manifest::Issue { severity: "error".into(), key: Some(e.key.clone()), code: "service_mismatch".into(), message: format!("{}: service '{svc}' uses a different credential", e.key) }),
-                        Ok(_) => {}
-                        Err(_) => extra.push(manifest::Issue { severity: "warning".into(), key: Some(e.key.clone()), code: "unknown_service".into(), message: format!("{}: gateway service '{svc}' is not registered", e.key) }),
-                    },
-                    None => {}
-                }
+                if let Some(svc) = service { match crate::services::get(reg, svc) {
+                    Ok(m) if m.credential.reference != *reference => extra.push(manifest::Issue { severity: "error".into(), key: Some(e.key.clone()), code: "service_mismatch".into(), message: format!("{}: service '{svc}' uses a different credential", e.key) }),
+                    Ok(_) => {}
+                    Err(_) => extra.push(manifest::Issue { severity: "warning".into(), key: Some(e.key.clone()), code: "unknown_service".into(), message: format!("{}: gateway service '{svc}' is not registered", e.key) }),
+                } }
             }
         }
     }
@@ -478,7 +475,7 @@ pub fn describe_variable(reg: &Registry, name: &str, project: Option<&str>) -> R
     let mut projects: Vec<String> = occ.iter().filter_map(|o| o.project.clone()).collect();
     projects.sort();
     projects.dedup();
-    let mut st = reg.conn.prepare(&format!("SELECT ref FROM secrets WHERE name=?1 OR aliases LIKE ?2 ORDER BY ref"))?;
+    let mut st = reg.conn.prepare("SELECT ref FROM secrets WHERE name=?1 OR aliases LIKE ?2 ORDER BY ref")?;
     let refs: Vec<String> = st.query_map(params![name, format!("%\"{name}\"%")], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     let secrets = refs.iter().filter_map(|r| crate::secrets::get(reg, r).ok()).collect();
     let note = (groups.len() > 1).then(|| format!("{name} has {} distinct values across locations: these are different secrets that share a name", groups.len()));

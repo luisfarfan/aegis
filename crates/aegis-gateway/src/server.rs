@@ -117,7 +117,7 @@ fn line(r: &InvokeResponse) -> Vec<u8> {
 }
 
 async fn handle(st: Arc<State>, mut stream: UnixStream) {
-    let rid = format!("gw_{}", &uuid_like());
+    let rid = format!("gw_{}", uuid_like());
     let peer = stream.peer_cred().map(|c| c.uid()).unwrap_or(u32::MAX);
     if peer != st.own_uid && !st.cfg.allowed_uids.contains(&peer) {
         let _ = stream.write_all(&line(&InvokeResponse::err(&rid, "forbidden_peer", "connection from an unauthorized local user"))).await;
@@ -308,6 +308,7 @@ fn client(st: &State, allow_private: bool, allow_http: bool) -> Result<reqwest::
 }
 
 /// Build, send and scrub. Returns (response, request bytes, response bytes).
+#[allow(clippy::result_large_err)]
 async fn forward(st: &State, p: &Prepared, req: &InvokeRequest, rid: &str) -> Result<(InvokeResponse, usize, usize), InvokeResponse> {
     let m = &p.manifest;
     let op = m.operations.get(&req.operation).ok_or_else(|| InvokeResponse::err(rid, "not_found", format!("operation '{}' is not declared by service '{}'", req.operation, m.name)))?;
@@ -483,7 +484,7 @@ async fn forward(st: &State, p: &Prepared, req: &InvokeRequest, rid: &str) -> Re
     Ok((InvokeResponse { ok: (200..300).contains(&status), request_id: rid.into(), status: Some(status), headers: out_headers, body, json, redactions, error: None }, req_bytes, resp_bytes))
 }
 
-fn zeroize_string(s: &mut String) {
+fn zeroize_string(s: &mut str) {
     // SAFETY: overwriting with zeros keeps the buffer valid UTF-8.
     unsafe { s.as_bytes_mut().iter_mut().for_each(|b| *b = 0) };
 }
