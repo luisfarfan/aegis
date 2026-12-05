@@ -1,3 +1,5 @@
+# Pinned for reproducible builds and CI (MSRV stays 1.94 in Cargo.toml; ADR 0010).
 [toolchain]
-channel = "stable"
+channel = "1.99.1"
 components = ["rustfmt", "clippy"]
+profile = "minimal"
