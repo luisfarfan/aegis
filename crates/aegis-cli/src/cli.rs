@@ -420,6 +420,9 @@ pub enum AccessCmd {
     },
     Approve {
         id: String,
+        /// How long the approval lasts (default 1h, at most 7d)
+        #[arg(long, default_value = "1h")]
+        ttl: String,
         #[arg(long, short)]
         yes: bool,
     },

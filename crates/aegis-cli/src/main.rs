@@ -1689,21 +1689,25 @@ fn cmd_access(ctx: &Ctx, c: AccessCmd) -> Result<i32> {
                 aegis_core::session::list_requests(&reg, session.as_deref(), status.as_deref())?;
             ctx.emit(&l, human::requests)?;
         }
-        AccessCmd::Approve { id, yes } => {
+        AccessCmd::Approve { id, ttl, yes } => {
             human_guard("aegis access approve")?;
+            let ttl = parse_ttl(&ttl)?;
             let r = aegis_core::session::get_request(&reg, &id)?;
+            let what = match (&r.service_operation, &r.method) {
+                (Some(o), Some(m)) => format!("{} {}.{} ({m})", r.operation, r.target, o),
+                _ => format!("{} on {} {}", r.operation, r.target_kind, r.target),
+            };
             confirm(
                 &format!(
-                    "approve {} on {} {} for {} ({})",
-                    r.operation,
-                    r.target_kind,
-                    r.target,
+                    "approve {what} for {} in {} for {}s ({})",
                     r.principal,
+                    r.environment.as_deref().unwrap_or("any environment"),
+                    ttl,
                     r.reason.as_deref().unwrap_or("no reason")
                 ),
                 yes,
             )?;
-            let r = aegis_core::session::decide(&reg, &id, true, &Actor::human().name)?;
+            let r = aegis_core::session::decide_for(&reg, &id, true, &Actor::human().name, ttl)?;
             let _ = audit::record(
                 &reg,
                 &Actor::human(),

@@ -611,12 +611,18 @@ mod tests {
         )
         .unwrap();
         let (s, token) = (issued.session, issued.token);
-        let req = crate::session::request_access(
+        let svc = crate::services::ServiceManifest::parse(
+            "version: 1\nname: openai\nbase_url: https://api.example.com\nenvironment: development\ncredential: {ref: aegis://ai/development/openai/key, scheme: bearer}\noperations:\n  chat: {method: POST, path: /v1/chat, body: json}\n",
+        )
+        .unwrap();
+        crate::services::apply(&reg, &svc).unwrap();
+        let req = crate::session::request_access_for(
             &reg,
             &s,
             "service",
             "openai",
             "service.invoke",
+            Some("chat"),
             Some("development"),
             Some("r"),
         )

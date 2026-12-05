@@ -64,21 +64,35 @@ containing CR, LF or NUL are rejected.
 ## Request path through the gateway
 
 1. The agent calls MCP `services_invoke {service, operation, path_params, query, headers, body}`.
-2. The MCP server forwards the request to `$AEGIS_HOME/run/gateway.sock`. The gateway checks
-   the peer UID.
-3. The gateway checks the session (exists, not expired, not revoked) and its scope, then the
-   policy for `service.invoke` (approval if required), then sensitivity against isolation.
-4. It applies the rate limit (per session) and the concurrency limit (per service).
-5. It builds the URL from `base_url` and the operation's template with validated params. Only
-   allowlisted query parameters and headers are added.
-6. It reads the credential from the vault (or an authorized provider read) and attaches it.
-7. It sends with **redirects disabled**. DNS answers and IP literals are checked against
+2. The MCP server forwards the request to the gateway socket. The gateway checks the peer UID
+   against its allowlist.
+3. The gateway checks the session: it must exist and be neither expired nor revoked.
+4. It **validates the request against the manifest** before reading anything else. The
+   operation must be declared, path parameters must match their patterns, only allowlisted
+   query parameters and headers are accepted, the body must have the declared kind, and the
+   size limits apply. It then builds the URL from `base_url` and the operation's template.
+   An invalid request never causes a credential or provider read.
+5. It checks the scope and the policy for `service.invoke`, with the service, the operation
+   name, its HTTP method, the environment and the credential reference. When approval is
+   required, the approval must name this operation and this manifest version, and must not
+   have expired. It then checks `require_isolation` and sensitivity against the caller's
+   isolation.
+6. It reads the credential from the vault (or from an authorized provider) and attaches it.
+   It applies the rate limit per session.
+7. It waits for a concurrency slot and sends, all within **one deadline** (`timeout_ms`), with
+   **redirects disabled**. DNS answers and IP literals are checked against
    private, loopback, link-local, CGNAT, multicast and unspecified ranges, and the connection
    uses the vetted address (anti-rebinding).
 8. A 3xx comes back as a status only, with `Location` stripped.
-9. It filters response headers, then **scrubs the credential** from the headers and body: raw,
-   base64, base64url, URL-encoded and hex forms are replaced with `[REDACTED:aegis]`.
-10. It writes an audit entry (`service.invoke`, target `service.operation`, outcome, status,
+9. It filters response headers, then **scrubs the credential** from the headers and body. The
+   scrubbed forms are raw, base64, base64url, URL-encoded (including stricter encoders that
+   encode every byte or every non-alphanumeric byte) and hex (both cases). A JSON response is
+   scrubbed again after parsing, because JSON escapes (`\u0041…`) decode into the value.
+   Every match is replaced with `[REDACTED:aegis]`. An upstream that transforms the
+   credential in other ways (it holds the key, after all) is out of scope.
+10. If the session was revoked or expired while the call was in flight, the response is
+    discarded and the agent gets `denied`.
+11. It writes an audit entry (`service.invoke`, target `service.operation`, outcome, status,
     duration; never bodies) and zeroizes the credential buffer.
 
 `ok: true` in the response means the upstream returned 2xx.
@@ -92,7 +106,12 @@ containing CR, LF or NUL are rejected.
 - **Use a credential scoped at the provider** (read-only token, project-scoped key). The gateway
   limits *how* the key is used; it cannot reduce what the key itself can do.
 - **Mark services `sensitivity: high`** when they hold production or billing-capable
-  credentials. Use the Keychain backend.
+  credentials. They are refused to callers that run as the gateway's own user (use
+  separate-user mode, [isolation.md](isolation.md)).
+- **Test modes** (`allow_private_network`, `allow_insecure_http`) are refused for
+  `production` services and for `sensitivity: high`.
+- **Ask agents to request one operation at a time.** Approvals are per operation, so approving
+  a read does not approve a write.
 - **Responses reach the agent.** If an upstream returns other secrets in its body (for example a
   "get credentials" endpoint), the gateway only scrubs *the attached credential*. Do not declare
   such operations.

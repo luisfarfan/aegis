@@ -269,6 +269,11 @@ fn getrandom(b: &mut [u8]) -> std::io::Result<()> {
     std::fs::File::open("/dev/urandom")?.read_exact(b)
 }
 
+enum PrepErr {
+    Auth(Actor, Error),
+    Invalid(Actor, Box<InvokeResponse>),
+}
+
 struct Prepared {
     manifest: ServiceManifest,
     secret: SecretValue,
@@ -321,12 +326,16 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
     let isolation = peer_isolation(st, peer_uid);
     let allow_weak = st.cfg.allow_weak_isolation;
     let st2 = st.clone();
-    let prep = tokio::task::spawn_blocking(move || -> Result<(Prepared, Option<(aegis_core::providers::ProviderConfig, String)>), (Actor, Error)> {
-        let reg = Registry::open(&home).map_err(|e| (Actor::unknown(), e))?;
-        let session = aegis_core::session::authenticate(&reg, &token).map_err(|e| (Actor::unknown(), e))?;
+    let (req2, rid2) = (req.clone(), rid.to_string());
+    let prep = tokio::task::spawn_blocking(move || -> Result<(Prepared, Built, Option<(aegis_core::providers::ProviderConfig, String)>), PrepErr> {
+        let reg = Registry::open(&home).map_err(|e| PrepErr::Auth(Actor::unknown(), e))?;
+        let session = aegis_core::session::authenticate(&reg, &token).map_err(|e| PrepErr::Auth(Actor::unknown(), e))?;
         let actor = Actor { kind: session.kind, name: session.principal.clone(), session_id: Some(session.id.clone()) };
-        require_isolation(&reg, isolation).map_err(|e| (actor.clone(), e))?;
-        let manifest = aegis_core::services::get(&reg, &service).map_err(|e| (actor.clone(), e))?;
+        let a = |e: Error| PrepErr::Auth(actor.clone(), e);
+        require_isolation(&reg, isolation).map_err(a)?;
+        let manifest = aegis_core::services::get(&reg, &service).map_err(a)?;
+        // the request must fit the service contract before anything else is read
+        let built = build(&manifest, &req2, &rid2).map_err(|r| PrepErr::Invalid(actor.clone(), Box::new(r)))?;
         let decision = aegis_core::session::authorize(
             &reg,
             &session,
@@ -335,33 +344,45 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
                 service: Some(service.clone()),
                 environment: Some(manifest.environment.clone()),
                 secret: Some(manifest.credential.reference.clone()),
+                service_operation: Some(req2.operation.clone()),
+                method: Some(built.method.as_str().to_string()),
                 ..Default::default()
             },
         )
-        .map_err(|e| (actor.clone(), e))?;
+        .map_err(a)?;
         if !decision.allowed {
-            return Err((actor, Error::denied(decision.reason)));
+            return Err(PrepErr::Auth(actor, Error::denied(decision.reason)));
         }
         if manifest.sensitivity == Sensitivity::High && isolation == Isolation::None && !allow_weak {
-            return Err((actor, Error::denied("service is marked sensitivity: high but the caller runs as the gateway's own user (no separate-user isolation)")));
+            return Err(PrepErr::Auth(actor, Error::denied("service is marked sensitivity: high but the caller runs as the gateway's own user (no separate-user isolation)")));
         }
-        let remote = aegis_core::secrets::remote_target(&reg, &manifest.credential.reference).map_err(|e| (actor.clone(), e))?;
+        let remote = aegis_core::secrets::remote_target(&reg, &manifest.credential.reference).map_err(|e| PrepErr::Auth(actor.clone(), e))?;
         let (secret, remote_cfg) = match remote {
             None => {
-                let vault = st2.current_vault().map_err(|e| (actor.clone(), e))?;
-                (aegis_core::secrets::read_vault_value(&reg, &vault, &manifest.credential.reference).map_err(|e| (actor.clone(), e))?, None)
+                let vault = st2.current_vault().map_err(|e| PrepErr::Auth(actor.clone(), e))?;
+                (aegis_core::secrets::read_vault_value(&reg, &vault, &manifest.credential.reference).map_err(|e| PrepErr::Auth(actor.clone(), e))?, None)
             }
             Some((provider, ext)) => {
-                let cfg = aegis_core::providers::get(&reg, &provider).map_err(|e| (actor.clone(), e))?;
+                let cfg = aegis_core::providers::get(&reg, &provider).map_err(|e| PrepErr::Auth(actor.clone(), e))?;
                 (SecretValue::new(vec![]), Some((cfg, ext)))
             }
         };
-        Ok((Prepared { manifest, secret, session_id: session.id, principal: session.principal, principal_kind: session.kind }, remote_cfg))
+        Ok((Prepared { manifest, secret, session_id: session.id, principal: session.principal, principal_kind: session.kind }, built, remote_cfg))
     })
     .await;
-    let (mut prep, remote) = match prep {
+    let (mut prep, built, remote) = match prep {
         Err(_) => return InvokeResponse::err(rid, "internal", "internal error"),
-        Ok(Err((actor, e))) => {
+        Ok(Err(PrepErr::Invalid(actor, r))) => {
+            audit_event(
+                &st.cfg.home,
+                &actor,
+                &target,
+                "denied",
+                serde_json::json!({"request_id": rid, "reason": r.error.as_ref().map(|e| e.message.clone())}),
+            );
+            return *r;
+        }
+        Ok(Err(PrepErr::Auth(actor, e))) => {
             audit_event(
                 &st.cfg.home,
                 &actor,
@@ -420,7 +441,26 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
         }
         e.0 -= 1.0;
     }
-    let outcome = forward(st, &prep, &req, rid).await;
+    let outcome = forward(st, &prep, built, rid).await;
+    // a session revoked while the call was in flight gets nothing back
+    let outcome = match outcome {
+        Ok(ok) => {
+            let (home, token) = (st.cfg.home.clone(), req.session_token.clone());
+            let still = tokio::task::spawn_blocking(move || {
+                Registry::open(&home).and_then(|r| aegis_core::session::authenticate(&r, &token))
+            })
+            .await;
+            match still {
+                Ok(Ok(_)) => Ok(ok),
+                _ => Err(InvokeResponse::err(
+                    rid,
+                    "denied",
+                    "the session was revoked or expired while the call was in flight; the response was discarded",
+                )),
+            }
+        }
+        Err(e) => Err(e),
+    };
     let (status, req_bytes, resp_bytes, redactions) = match &outcome {
         Ok((r, rb, sb)) => (r.status, *rb, *sb, r.redactions),
         Err(_) => (None, 0, 0, 0),
@@ -700,15 +740,19 @@ fn client(st: &State, allow_private: bool, allow_http: bool) -> Result<reqwest::
     Ok(cl)
 }
 
-/// Build, send and scrub. Returns (response, request bytes, response bytes).
+/// A request validated against the service contract, without the credential.
+struct Built {
+    url: url::Url,
+    method: reqwest::Method,
+    headers: reqwest::header::HeaderMap,
+    body: Option<Vec<u8>>,
+    req_bytes: usize,
+}
+
+/// Validate the agent's request against the applied manifest and build it **without** the
+/// credential, so an invalid request never causes a credential or provider read.
 #[allow(clippy::result_large_err)]
-async fn forward(
-    st: &State,
-    p: &Prepared,
-    req: &InvokeRequest,
-    rid: &str,
-) -> Result<(InvokeResponse, usize, usize), InvokeResponse> {
-    let m = &p.manifest;
+fn build(m: &ServiceManifest, req: &InvokeRequest, rid: &str) -> Result<Built, InvokeResponse> {
     let op = m.operations.get(&req.operation).ok_or_else(|| {
         InvokeResponse::err(
             rid,
@@ -802,23 +846,6 @@ async fn forward(
     if u.query() == Some("") {
         u.set_query(None);
     }
-    let secret_str = p
-        .secret
-        .expose_str()
-        .ok_or_else(|| InvokeResponse::err(rid, "internal", "credential is not valid UTF-8"))?;
-    if !clean_value(secret_str) || secret_str.is_empty() {
-        return Err(InvokeResponse::err(
-            rid,
-            "internal",
-            "credential has an invalid format for HTTP",
-        ));
-    }
-    if m.credential.scheme == Scheme::Query {
-        u.query_pairs_mut().append_pair(
-            m.credential.query_param.as_deref().unwrap_or("key"),
-            secret_str,
-        );
-    }
     // headers
     let mut headers = reqwest::header::HeaderMap::new();
     for (k, v) in &req.headers {
@@ -839,6 +866,74 @@ async fn forward(
         let val = reqwest::header::HeaderValue::from_str(v)
             .map_err(|_| bad(rid, format!("header '{k}' has an invalid value")))?;
         headers.insert(name, val);
+    }
+    // body
+    let body: Option<Vec<u8>> = match (op.body, &req.body) {
+        (BodyKind::None, None) => None,
+        (BodyKind::None, Some(_)) => return Err(bad(rid, "this operation does not accept a body")),
+        (BodyKind::Json, Some(v)) => {
+            headers.insert(
+                reqwest::header::CONTENT_TYPE,
+                reqwest::header::HeaderValue::from_static("application/json"),
+            );
+            Some(serde_json::to_vec(v).map_err(|_| bad(rid, "invalid JSON body"))?)
+        }
+        (BodyKind::Text, Some(serde_json::Value::String(s))) => Some(s.clone().into_bytes()),
+        (BodyKind::Text, Some(_)) => return Err(bad(rid, "this operation expects a text body")),
+        (_, None) => None,
+    };
+    let req_bytes = body.as_ref().map(|b| b.len()).unwrap_or(0);
+    if req_bytes > m.limits.max_request_bytes {
+        return Err(InvokeResponse::err(
+            rid,
+            "too_large",
+            "request body exceeds the service limit",
+        ));
+    }
+    let method = reqwest::Method::from_bytes(op.method.as_bytes())
+        .map_err(|_| InvokeResponse::err(rid, "internal", "invalid method"))?;
+    Ok(Built {
+        url: u,
+        method,
+        headers,
+        body,
+        req_bytes,
+    })
+}
+
+/// Attach the credential, send within the end-to-end deadline, scrub.
+/// Returns (response, request bytes, response bytes).
+#[allow(clippy::result_large_err)]
+async fn forward(
+    st: &State,
+    p: &Prepared,
+    built: Built,
+    rid: &str,
+) -> Result<(InvokeResponse, usize, usize), InvokeResponse> {
+    let m = &p.manifest;
+    let Built {
+        url: mut u,
+        method,
+        mut headers,
+        body,
+        req_bytes,
+    } = built;
+    let secret_str = p
+        .secret
+        .expose_str()
+        .ok_or_else(|| InvokeResponse::err(rid, "internal", "credential is not valid UTF-8"))?;
+    if !clean_value(secret_str) || secret_str.is_empty() {
+        return Err(InvokeResponse::err(
+            rid,
+            "internal",
+            "credential has an invalid format for HTTP",
+        ));
+    }
+    if m.credential.scheme == Scheme::Query {
+        u.query_pairs_mut().append_pair(
+            m.credential.query_param.as_deref().unwrap_or("key"),
+            secret_str,
+        );
     }
     let mut cred = match m.credential.scheme {
         Scheme::Bearer => Some(("authorization".to_string(), format!("Bearer {secret_str}"))),
@@ -874,33 +969,8 @@ async fn forward(
         let mut value = value;
         zeroize_string(&mut value);
     }
-    // body
-    let body: Option<Vec<u8>> = match (op.body, &req.body) {
-        (BodyKind::None, None) => None,
-        (BodyKind::None, Some(_)) => return Err(bad(rid, "this operation does not accept a body")),
-        (BodyKind::Json, Some(v)) => {
-            headers.insert(
-                reqwest::header::CONTENT_TYPE,
-                reqwest::header::HeaderValue::from_static("application/json"),
-            );
-            Some(serde_json::to_vec(v).map_err(|_| bad(rid, "invalid JSON body"))?)
-        }
-        (BodyKind::Text, Some(serde_json::Value::String(s))) => Some(s.clone().into_bytes()),
-        (BodyKind::Text, Some(_)) => return Err(bad(rid, "this operation expects a text body")),
-        (_, None) => None,
-    };
-    let req_bytes = body.as_ref().map(|b| b.len()).unwrap_or(0);
-    if req_bytes > m.limits.max_request_bytes {
-        return Err(InvokeResponse::err(
-            rid,
-            "too_large",
-            "request body exceeds the service limit",
-        ));
-    }
     let cl = client(st, m.allow_private_network, m.allow_insecure_http)
         .map_err(|_| InvokeResponse::err(rid, "internal", "cannot build HTTP client"))?;
-    let method = reqwest::Method::from_bytes(op.method.as_bytes())
-        .map_err(|_| InvokeResponse::err(rid, "internal", "invalid method"))?;
     let mut rb = cl
         .request(method, u)
         .headers(headers)
@@ -914,23 +984,42 @@ async fn forward(
             .or_insert_with(|| Arc::new(Semaphore::new(m.limits.concurrency as usize)))
             .clone()
     };
-    let _permit = sem
-        .acquire_owned()
+    // One deadline for the whole call: waiting for a concurrency slot, connecting, sending
+    // and reading the response all count against `timeout_ms`.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(m.limits.timeout_ms);
+    let late = || {
+        InvokeResponse::err(
+            rid,
+            "timeout",
+            "the call did not complete within the service timeout",
+        )
+    };
+    let _permit = tokio::time::timeout_at(deadline, sem.acquire_owned())
         .await
-        .map_err(|_| InvokeResponse::err(rid, "internal", "gateway shutting down"))?;
-    let mut resp = rb.send().await.map_err(|e| {
-        let (code, msg) = if e.is_timeout() {
-            ("timeout", "upstream did not respond in time")
-        } else if e.is_connect() {
-            (
-                "upstream_unreachable",
-                "could not connect to the service (or destination blocked)",
+        .map_err(|_| {
+            InvokeResponse::err(
+                rid,
+                "timeout",
+                "no concurrency slot for this service became free within its timeout",
             )
-        } else {
-            ("upstream_error", "request to the service failed")
-        };
-        InvokeResponse::err(rid, code, msg)
-    })?;
+        })?
+        .map_err(|_| InvokeResponse::err(rid, "internal", "gateway shutting down"))?;
+    let mut resp = tokio::time::timeout_at(deadline, rb.send())
+        .await
+        .map_err(|_| late())?
+        .map_err(|e| {
+            let (code, msg) = if e.is_timeout() {
+                ("timeout", "upstream did not respond in time")
+            } else if e.is_connect() {
+                (
+                    "upstream_unreachable",
+                    "could not connect to the service (or destination blocked)",
+                )
+            } else {
+                ("upstream_error", "request to the service failed")
+            };
+            InvokeResponse::err(rid, code, msg)
+        })?;
     let status = resp.status().as_u16();
     let mut out_headers = BTreeMap::new();
     for (k, v) in resp.headers() {
@@ -944,9 +1033,13 @@ async fn forward(
         }
     }
     let mut data = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|_| {
-        InvokeResponse::err(rid, "upstream_error", "failed reading the service response")
-    })? {
+    while let Some(chunk) = tokio::time::timeout_at(deadline, resp.chunk())
+        .await
+        .map_err(|_| late())?
+        .map_err(|_| {
+            InvokeResponse::err(rid, "upstream_error", "failed reading the service response")
+        })?
+    {
         data.extend_from_slice(&chunk);
         if data.len() > m.limits.max_response_bytes {
             return Err(InvokeResponse::err(
@@ -971,7 +1064,11 @@ async fn forward(
         .unwrap_or(false);
     let (body, json) = match String::from_utf8(data) {
         Ok(s) if is_json => match serde_json::from_str::<serde_json::Value>(&s) {
-            Ok(v) => (None, Some(v)),
+            Ok(mut v) => {
+                // JSON escapes (\u0041…) are decoded by the parser: scrub again
+                redactions += aegis_core::redact::scrub_json(&mut v, &[secret_bytes]);
+                (None, Some(v))
+            }
             Err(_) => (Some(s), None),
         },
         Ok(s) => (Some(s), None),

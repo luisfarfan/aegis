@@ -530,3 +530,15 @@ fn a_service_cannot_use_another_environments_credential() {
         .unwrap_err();
     assert!(e.message.contains("environment"), "{}", e.message);
 }
+
+#[test]
+fn test_modes_are_refused_for_production_and_high_sensitivity() {
+    let svc = |env: &str, extra: &str| {
+        format!(
+            "version: 1\nname: demo\nbase_url: http://127.0.0.1:9\nenvironment: {env}\nallow_private_network: true\nallow_insecure_http: true\n{extra}credential:\n  ref: aegis://shared/{env}/demo/key\n  scheme: bearer\noperations:\n  ping:\n    method: GET\n    path: /ping\n"
+        )
+    };
+    assert!(ServiceManifest::parse(&svc("development", "")).is_ok());
+    assert!(ServiceManifest::parse(&svc("production", "")).is_err());
+    assert!(ServiceManifest::parse(&svc("development", "sensitivity: high\n")).is_err());
+}

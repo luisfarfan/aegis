@@ -67,6 +67,7 @@ pub fn definitions() -> Value {
             "target_kind": {"type": "string", "enum": ["service", "secret"]},
             "target": {"type": "string", "maxLength": 512},
             "operation": {"type": "string", "enum": ["service.invoke", "runtime.inject", "secret.describe"]},
+            "service_operation": {"type": "string", "maxLength": 64, "description": "For service.invoke: the one service operation you need (approvals are per operation and expire)"},
             "environment": env,
             "reason": {"type": "string", "maxLength": 500}
          }), &["target_kind", "target", "operation", "reason"]),
@@ -137,6 +138,8 @@ struct RequestArgs {
     target_kind: String,
     target: String,
     operation: String,
+    #[serde(default)]
+    service_operation: Option<String>,
     environment: Option<String>,
     reason: String,
 }
@@ -423,11 +426,86 @@ fn search(ctx: &Ctx, a: SearchArgs) -> Result<Value, String> {
     )
 }
 
+/// Projects that consume a reference (occurrences, bindings and graph edges).
+fn ref_projects(ctx: &Ctx, r: &str) -> Vec<String> {
+    let mut v: Vec<String> = vec![];
+    if let Ok(i) = aegis_core::graph::impact(&ctx.reg, r) {
+        v.extend(i.consumers.into_iter().map(|c| c.project));
+    }
+    if let Ok(d) = aegis_core::secrets::describe(&ctx.reg, r) {
+        v.extend(d.sources.into_iter().filter_map(|o| o.project));
+        v.extend(
+            d.bindings
+                .iter()
+                .filter_map(|b| b["project"].as_str().map(str::to_string)),
+        );
+    }
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// May this session see `r` at all? Either without naming a project (unscoped sessions,
+/// rules without `projects:`), or through at least one project that uses it.
+fn check_ref(ctx: &Ctx, op: &str, r: &str, env: Option<&str>) -> Result<(), String> {
+    let direct = ctx.check(op, None, env, None, Some(r));
+    if direct.is_ok() {
+        return Ok(());
+    }
+    if ref_projects(ctx, r)
+        .iter()
+        .any(|p| ctx.check(op, Some(p), env, None, Some(r)).is_ok())
+    {
+        return Ok(());
+    }
+    direct
+}
+
+/// Per-object filter: is this project (in this environment) visible to the session?
+struct Visible<'a> {
+    ctx: &'a Ctx<'a>,
+    env: Option<String>,
+    cache: std::cell::RefCell<HashMap<Option<String>, bool>>,
+}
+
+impl<'a> Visible<'a> {
+    fn new(ctx: &'a Ctx<'a>, env: Option<&str>) -> Self {
+        Self {
+            ctx,
+            env: env.map(str::to_string),
+            cache: Default::default(),
+        }
+    }
+    fn project(&self, p: Option<&str>) -> bool {
+        *self
+            .cache
+            .borrow_mut()
+            .entry(p.map(str::to_string))
+            .or_insert_with(|| {
+                self.ctx
+                    .check("inventory.read", p, self.env.as_deref(), None, None)
+                    .is_ok()
+            })
+    }
+    fn service(&self, name: &str) -> bool {
+        self.ctx
+            .check(
+                "inventory.read",
+                None,
+                self.env.as_deref(),
+                Some(name),
+                None,
+            )
+            .is_ok()
+    }
+}
+
 fn describe(ctx: &Ctx, reference: &str) -> Result<Value, String> {
     let r = aegis_core::manifest::normalize_ref(reference).map_err(|e| e.message)?;
     let env = aegis_core::manifest::ref_environment(&r);
-    ctx.check("secret.describe", None, env.as_deref(), None, Some(&r))?;
+    check_ref(ctx, "secret.describe", &r, env.as_deref())?;
     let d = aegis_core::secrets::describe(&ctx.reg, &r).map_err(|e| e.message)?;
+    let vis = Visible::new(ctx, env.as_deref());
     let s = &d.secret;
     Ok(json!({
         "ref": s.reference,
@@ -438,10 +516,10 @@ fn describe(ctx: &Ctx, reference: &str) -> Result<Value, String> {
         "tags": s.tags,
         "verification": s.verification,
         "versions": d.versions.iter().map(|v| json!({"version": v.version, "created_at": v.created_at, "source": v.source})).collect::<Vec<_>>(),
-        "used_in": d.sources.iter().map(|o| json!({"project": o.project, "file": o.file, "line": o.line, "name": o.name})).collect::<Vec<_>>(),
-        "copies_elsewhere": d.same_value_locations.len(),
-        "bindings": d.bindings,
-        "services": d.services,
+        "used_in": d.sources.iter().filter(|o| vis.project(o.project.as_deref())).map(|o| json!({"project": o.project, "file": o.file, "line": o.line, "name": o.name})).collect::<Vec<_>>(),
+        "copies_elsewhere": d.same_value_locations.iter().filter(|l| vis.project(l.project.as_deref())).count(),
+        "bindings": d.bindings.iter().filter(|b| vis.project(b["project"].as_str())).collect::<Vec<_>>(),
+        "services": d.services.iter().filter(|n| vis.service(n)).collect::<Vec<_>>(),
     }))
 }
 
@@ -450,8 +528,12 @@ fn dependencies(ctx: &Ctx, a: DepArgs) -> Result<Value, String> {
         (Some(r), None) => {
             let r = aegis_core::manifest::normalize_ref(&r).map_err(|e| e.message)?;
             let env = aegis_core::manifest::ref_environment(&r);
-            ctx.check("secret.describe", None, env.as_deref(), None, Some(&r))?;
-            let i = aegis_core::graph::impact(&ctx.reg, &r).map_err(|e| e.message)?;
+            check_ref(ctx, "secret.describe", &r, env.as_deref())?;
+            let mut i = aegis_core::graph::impact(&ctx.reg, &r).map_err(|e| e.message)?;
+            let vis = Visible::new(ctx, env.as_deref());
+            i.consumers.retain(|c| vis.project(Some(&c.project)));
+            i.copies.retain(|l| vis.project(l.project.as_deref()));
+            i.services.retain(|n| vis.service(n));
             serde_json::to_value(i).map_err(|_| "serialization error".into())
         }
         (None, Some(p)) => {
@@ -464,9 +546,27 @@ fn dependencies(ctx: &Ctx, a: DepArgs) -> Result<Value, String> {
                 None,
                 None,
             )?;
-            let reqs =
+            let mut reqs =
                 aegis_core::graph::project_requirements(&ctx.reg, pid, a.environment.as_deref())
                     .map_err(|e| e.message)?;
+            // a binding to a reference the session may not describe is reported as hidden
+            for q in &mut reqs {
+                if let Some(b) = q.bound.clone() {
+                    let env = aegis_core::manifest::ref_environment(&b);
+                    if ctx
+                        .check(
+                            "secret.describe",
+                            Some(&name),
+                            env.as_deref(),
+                            None,
+                            Some(&b),
+                        )
+                        .is_err()
+                    {
+                        q.bound = Some("(hidden by policy)".into());
+                    }
+                }
+            }
             Ok(json!({"project": name, "environment": a.environment, "requirements": reqs}))
         }
         _ => Err("invalid arguments: give exactly one of `ref` or `project`".into()),
@@ -503,18 +603,34 @@ fn validate(ctx: &Ctx, a: ValidateArgs) -> Result<Value, String> {
             json!({"project": p.name, "manifest": null, "note": "project has no aegis.yaml; showing inferred requirements", "requirements": reqs}),
         );
     }
-    let wt = p
-        .worktrees
+    // the discovered manifest of this project (main worktree first; plain directories too)
+    let path: String = ctx
+        .reg
+        .conn()
+        .query_row(
+            "SELECT f.path FROM files f LEFT JOIN worktrees w ON w.id=f.worktree_id
+             WHERE f.project_id=?1 AND f.deleted=0 AND f.kind='aegis_manifest'
+             ORDER BY COALESCE(w.is_main, 1) DESC, f.path LIMIT 1",
+            [pid],
+            |r| r.get(0),
+        )
+        .map_err(|_| "project manifest not found (run `aegis scan`)".to_string())?;
+    let v = aegis_core::ops::validate(&ctx.reg, std::path::Path::new(&path), Some(&a.environment))
+        .map_err(|e| e.message)?;
+    // Literal values stay in the repository: report that a value is set, never the value.
+    let entries: Vec<Value> = v
+        .resolved
+        .entries
         .iter()
-        .find(|w| w.is_main)
-        .or(p.worktrees.first())
-        .ok_or("project has no worktree")?;
-    let path = std::path::Path::new(&wt.path)
-        .join(&p.rel_path)
-        .join("aegis.yaml");
-    let v =
-        aegis_core::ops::validate(&ctx.reg, &path, Some(&a.environment)).map_err(|e| e.message)?;
-    let entries = serde_json::to_value(&v.resolved.entries).map_err(|_| "serialization error")?;
+        .map(|e| {
+            let resolution = match &e.resolution {
+                aegis_core::manifest::Resolution::Value { .. } => json!({"kind": "value", "set": true}),
+                aegis_core::manifest::Resolution::Default { .. } => json!({"kind": "default", "set": true}),
+                other => serde_json::to_value(other).unwrap_or(Value::Null),
+            };
+            json!({"key": e.key, "required": e.required, "value_type": e.value_type, "resolution": resolution, "origin": e.origin, "via_alias": e.via_alias})
+        })
+        .collect();
     Ok(
         json!({"project": p.name, "environment": v.resolved.environment, "ok": v.ok, "entries": entries, "issues": v.resolved.issues}),
     )
@@ -531,12 +647,13 @@ fn request_access(ctx: &Ctx, a: RequestArgs) -> Result<Value, String> {
         (None, Some(a.target.as_str()))
     };
     ctx.check("access.request", None, env.as_deref(), svc, sec)?;
-    let r = session::request_access(
+    let r = session::request_access_for(
         &ctx.reg,
         &ctx.session,
         &a.target_kind,
         &a.target,
         &a.operation,
+        a.service_operation.as_deref(),
         env.as_deref(),
         Some(&a.reason),
     )

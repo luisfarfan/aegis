@@ -196,14 +196,24 @@ pub fn sessions(l: &Vec<aegis_core::session::Session>) {
 
 pub fn requests(l: &Vec<aegis_core::session::AccessRequest>) {
     for r in l {
+        let target = match (&r.service_operation, &r.method) {
+            (Some(o), Some(m)) => format!("{}.{o} ({m})", r.target),
+            _ => format!("{} {}", r.target_kind, r.target),
+        };
+        let until = r
+            .expires_at
+            .as_deref()
+            .filter(|_| r.status == "approved")
+            .map(|e| format!(" until {e}"))
+            .unwrap_or_default();
         println!(
-            "{} {:<9} {:<16} {} {} by {} — {}",
+            "{} {:<9} {:<16} {} by {}{} — {}",
             r.id,
             r.status,
             r.operation,
-            r.target_kind,
-            r.target,
+            target,
             r.principal,
+            until,
             r.reason.as_deref().unwrap_or("")
         );
     }

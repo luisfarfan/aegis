@@ -38,10 +38,10 @@ policy, and audited as `mcp.<tool>`.
 | Tool | Arguments (* required) | Returns | Policy operation |
 |---|---|---|---|
 | `secrets_search` | `query`*, `kind`, `project`, `environment`, `provider`, `limit` | Variable names, refs, projects, providers and services matching the query, filtered per hit by policy. `hidden_by_policy` counts what was filtered | `inventory.read` |
-| `secrets_describe` | `ref`* | Provider, classification, versions, consumers and services. No value, no value group | `secret.describe` |
+| `secrets_describe` | `ref`* | Provider, classification, versions, and the consumers, bindings and services **this session may see** (each project is checked). No value, no value group | `secret.describe` (directly, or through a project in scope that uses the ref) |
 | `secrets_dependencies` | `ref` or `project` (+ `environment`) | Impact of a secret, or what a project needs | `secret.describe` (with `ref`) / `inventory.read` (with `project`) |
-| `secrets_validate_env` | `project`*, `environment`* | Missing, broken and mismatched references from the project's `aegis.yaml` | `inventory.read` |
-| `secrets_request_access` | `target_kind`*, `target`*, `operation`* (`service.invoke`, `runtime.inject` or `secret.describe`), `reason`*, `environment` | A pending request id. A human approves it with `aegis access approve <id>` | `access.request` |
+| `secrets_validate_env` | `project`*, `environment`* | Missing, broken and mismatched references from the project's `aegis.yaml`. Literal values are reported as set, never returned | `inventory.read` |
+| `secrets_request_access` | `target_kind`*, `target`*, `operation`* (`service.invoke`, `runtime.inject` or `secret.describe`), `reason`*, `environment`, `service_operation` (required for `service.invoke`) | A pending request id. A human approves it with `aegis access approve <id> [--ttl 1h]`. A service approval covers that one operation, for the service manifest as applied now, until it expires | `access.request` |
 | `secrets_access_status` | `request_id` | The status of this session's own requests | none |
 | `services_list` | none | Services this session may invoke, each `invocable` or `approval_required`; others are not listed | `service.invoke` decision |
 | `services_describe` | `service`* | Operations, parameters and limits. No credential. A service the session cannot reach answers "service not found" | `service.invoke` decision |
@@ -57,6 +57,35 @@ Every tool result passes through `guard_output`. Text matching any credential de
 keys, Stripe keys, GitHub tokens, private keys, JWTs, generic high-entropy assignments, …) is
 withheld, so a mis-scoped result cannot carry a credential to the agent. This is
 defense-in-depth on top of the design rule that no tool reads values at all.
+
+### Per-object filtering
+
+A reference can be shared by several projects. Every project, binding, copy and service
+inside a result is checked on its own against the session scope and the policy, so a
+session scoped to one project learns nothing about the others through a shared reference.
+For a project the session may read, a binding to a reference it may not describe is
+reported as `(hidden by policy)`.
+
+## Connect mode (separate users)
+
+`aegis mcp --connect <socket>` (or `AEGIS_GATEWAY_SOCKET`) does not open `AEGIS_HOME`. Every
+tool call goes to the gateway, which runs as the custodian user. The gateway executes the
+tool, applies the output guard, and audits the call. See [isolation.md](isolation.md).
+
+## Why not the official Rust SDK
+
+We evaluated `rmcp`, the official Rust SDK, for 1.1.0. It supports 2026-07-28 and the
+legacy versions. We kept the hand-written server (ADR 0004) for three reasons:
+
+- The server is small: about 900 lines, covered by conformance tests for both protocol
+  eras.
+- It is synchronous, so the agent-side process carries no async runtime and no
+  proc-macro dependency tree.
+- Its security properties (strict schemas, output guard, no value tools, connect mode)
+  live in our code either way.
+
+Switching would add supply-chain surface to the process the agent runs, for no security
+gain. We will revisit the decision when we need a transport other than stdio.
 
 ## Brokered calls
 

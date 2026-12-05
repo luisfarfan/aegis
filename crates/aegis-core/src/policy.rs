@@ -57,6 +57,12 @@ pub struct Rule {
     pub secrets: Vec<String>,
     #[serde(default)]
     pub providers: Vec<String>,
+    /// `service.invoke` only: operation names (globs) of the service manifest.
+    #[serde(default)]
+    pub service_operations: Vec<String>,
+    /// `service.invoke` only: HTTP methods (e.g. GET, HEAD for read-only access).
+    #[serde(default)]
+    pub methods: Vec<String>,
     #[serde(default)]
     pub require_approval: bool,
     /// e.g. "30m", "2h", "1d"
@@ -110,6 +116,12 @@ pub struct Request {
     pub secret: Option<String>,
     #[serde(default)]
     pub provider: Option<String>,
+    /// For `service.invoke`: the operation name from the service manifest.
+    #[serde(default)]
+    pub service_operation: Option<String>,
+    /// For `service.invoke`: the HTTP method of that operation.
+    #[serde(default)]
+    pub method: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -288,6 +300,21 @@ impl Policy {
             && field_matches(&r.services, q.service.as_deref(), false, deny)
             && field_matches(&r.secrets, q.secret.as_deref(), false, deny)
             && field_matches(&r.providers, q.provider.as_deref(), false, deny)
+            && field_matches(
+                &r.service_operations,
+                q.service_operation.as_deref(),
+                false,
+                deny,
+            )
+            && field_matches(
+                &r.methods
+                    .iter()
+                    .map(|m| m.to_ascii_uppercase())
+                    .collect::<Vec<_>>(),
+                q.method.as_deref().map(str::to_ascii_uppercase).as_deref(),
+                false,
+                deny,
+            )
     }
 
     pub fn evaluate(&self, q: &Request) -> Decision {

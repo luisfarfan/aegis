@@ -188,6 +188,16 @@ impl ServiceManifest {
         if !valid_name(&self.name) {
             return Err(Error::invalid("service name must match [a-z0-9_-]{1,64}"));
         }
+        // test modes (loopback/private destinations, plain http) never apply to production
+        // or to services marked sensitivity: high
+        if (self.allow_private_network || self.allow_insecure_http)
+            && (crate::registry::model::normalize_env(&self.environment) == "production"
+                || self.sensitivity == Sensitivity::High)
+        {
+            return Err(Error::invalid(
+                "allow_private_network / allow_insecure_http are test modes: not allowed for production or sensitivity: high services",
+            ));
+        }
         let u = url::Url::parse(&self.base_url)
             .map_err(|_| Error::invalid("base_url is not a valid URL"))?;
         match u.scheme() {
@@ -350,10 +360,27 @@ pub fn template_params(path: &str) -> Vec<String> {
     out
 }
 
+/// SHA-256 of the manifest as applied (approvals are bound to it).
+pub fn applied_sha(reg: &Registry, name: &str) -> Result<String> {
+    reg.conn
+        .query_row("SELECT sha256 FROM services WHERE name=?1", [name], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .ok_or_else(|| Error::not_found(format!("service '{name}' is not registered")))
+}
+
 pub fn apply(reg: &Registry, m: &ServiceManifest) -> Result<String> {
     m.validate()?;
     let json = serde_json::to_string(m)?;
     let sha = sha256_hex(json.as_bytes());
+    // a changed contract invalidates every approval and pending request made for the old one
+    reg.conn.execute(
+        "UPDATE access_requests SET status='expired', decided_by='service-changed', decided_at=?3
+         WHERE target_kind='service' AND target=?1 AND status IN ('pending','approved')
+         AND target_sha256 IS NOT ?2",
+        params![m.name, sha, crate::paths::now_rfc3339()],
+    )?;
     reg.conn.execute(
         "INSERT INTO services(name, manifest, sha256, applied_at) VALUES(?1,?2,?3,?4)
          ON CONFLICT(name) DO UPDATE SET manifest=excluded.manifest, sha256=excluded.sha256, applied_at=excluded.applied_at",

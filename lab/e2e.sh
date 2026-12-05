@@ -184,9 +184,12 @@ agent_mcp secrets_search '{"query":"llm"}' --legacy | log
 agent_mcp services_list '{}' | log
 echo "# invoking before approval is denied:" | log
 expect_fail agent_mcp services_invoke '{"service":"llm-sim","operation":"list_models"}' | log
-REQ=$(agent_mcp secrets_request_access '{"target_kind":"service","target":"llm-sim","operation":"service.invoke","environment":"development","reason":"summarize lab docs"}' | tee -a "$F" | jq -r .request.id)
+echo "# approvals are per operation (read != write), bound to the service manifest, and expire:" | log
+for OP in list_models summarize follow_redirect; do
+  REQ=$(agent_mcp secrets_request_access "{\"target_kind\":\"service\",\"target\":\"llm-sim\",\"operation\":\"service.invoke\",\"service_operation\":\"$OP\",\"environment\":\"development\",\"reason\":\"summarize lab docs\"}" | tee -a "$F" | jq -r .request.id)
+  human access approve "$REQ" --ttl 30m --yes | log
+done
 human access list | log
-human access approve "$REQ" --yes | log
 echo "# approved run profile (ADR 0012): a human snapshots it, the agent runs only that snapshot" | log
 cat >> "$SVC/aegis.yaml" <<'EOF'
 profiles:

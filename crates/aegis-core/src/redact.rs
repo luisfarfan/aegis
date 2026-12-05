@@ -23,12 +23,53 @@ pub fn forms(secret: &[u8]) -> Vec<Vec<u8>> {
             out.push(pe.into_bytes());
         }
     }
+    // stricter percent-encoders: every byte, or every non-alphanumeric byte (both cases)
+    let pct = |all: bool, upper: bool| -> Vec<u8> {
+        secret
+            .iter()
+            .map(|&b| match (all || !b.is_ascii_alphanumeric(), upper) {
+                (false, _) => (b as char).to_string(),
+                (true, true) => format!("%{b:02X}"),
+                (true, false) => format!("%{b:02x}"),
+            })
+            .collect::<String>()
+            .into_bytes()
+    };
+    for (all, upper) in [(true, true), (true, false), (false, true), (false, false)] {
+        out.push(pct(all, upper));
+    }
     out.push(hex::encode(secret).into_bytes());
+    out.push(hex::encode_upper(secret).into_bytes());
     out.sort();
     out.dedup();
     // Longest first so a longer encoding is replaced before a substring of it.
     out.sort_by_key(|f| std::cmp::Reverse(f.len()));
     out
+}
+
+/// Scrub every string (and object key) inside a parsed JSON value. Escapes such as
+/// `\u0041` are decoded by the parser, so a parsed document must be scrubbed again.
+pub fn scrub_json(v: &mut serde_json::Value, secrets: &[&[u8]]) -> usize {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => {
+            let (out, n) = scrub_string(s, secrets);
+            *s = out;
+            n
+        }
+        Value::Array(a) => a.iter_mut().map(|x| scrub_json(x, secrets)).sum(),
+        Value::Object(m) => {
+            let mut n = 0;
+            let old = std::mem::take(m);
+            for (k, mut val) in old {
+                let (k2, kn) = scrub_string(&k, secrets);
+                n += kn + scrub_json(&mut val, secrets);
+                m.insert(k2, val);
+            }
+            n
+        }
+        _ => 0,
+    }
 }
 
 /// Replace every occurrence of any form of every secret in `data`. Returns the number of

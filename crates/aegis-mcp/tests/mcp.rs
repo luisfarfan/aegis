@@ -351,13 +351,37 @@ fn output_guard_withholds_credentials() {
 #[test]
 fn access_request_flow() {
     let t = setup();
+    let reg = Registry::open(&t.home).unwrap();
+    let m: aegis_core::services::ServiceManifest = serde_json::from_value(json!({
+        "version": 1, "name": "llm", "base_url": "https://api.example.com", "environment": "development",
+        "credential": {"ref": DEV_REF, "scheme": "bearer"},
+        "operations": {"models": {"method": "GET", "path": "/v1/models"}}
+    }))
+    .unwrap();
+    aegis_core::services::apply(&reg, &m).unwrap();
     let mut s = server(&t);
     let r = call(
         &mut s,
         "secrets_request_access",
         json!({"target_kind": "service", "target": "llm", "operation": "service.invoke", "environment": "development", "reason": "summarize docs"}),
     );
+    assert_eq!(
+        r["isError"], true,
+        "a service request must name the operation: {r}"
+    );
+    let r = call(
+        &mut s,
+        "secrets_request_access",
+        json!({"target_kind": "service", "target": "llm", "operation": "service.invoke", "service_operation": "nope", "environment": "development", "reason": "x"}),
+    );
+    assert_eq!(r["isError"], true, "unknown operation: {r}");
+    let r = call(
+        &mut s,
+        "secrets_request_access",
+        json!({"target_kind": "service", "target": "llm", "operation": "service.invoke", "service_operation": "models", "environment": "development", "reason": "summarize docs"}),
+    );
     assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(r["structuredContent"]["request"]["method"], "GET");
     let id = r["structuredContent"]["request"]["id"]
         .as_str()
         .unwrap()
@@ -527,4 +551,96 @@ fn connect_mode_forwards_tools_and_require_isolation_stops_local_mode() {
     assert_eq!(r["isError"], true);
     assert!(r.to_string().contains("separate-user"), "{r}");
     let _ = tx.send(());
+}
+
+/// Per-object filtering (1.1.0 §8): a session scoped to one project must not learn about
+/// other projects through a shared reference, and literal manifest values never leave.
+fn two_project_lab() -> (T, String) {
+    let t = setup();
+    let root = t._d.path().join("code");
+    for (p, extra) in [
+        (
+            "proj-a",
+            "  FEATURE_SALT: { value: \"literal-salt-9f8e7d\" }\n",
+        ),
+        ("proj-b", ""),
+    ] {
+        std::fs::create_dir_all(root.join(p)).unwrap();
+        std::fs::write(
+            root.join(p).join("aegis.yaml"),
+            format!(
+                "version: 1\nproject: {p}\nenvironment: development\nconfiguration:\n  LLM_KEY:\n    ref: {DEV_REF}\n  PORT: {{ value: 8080, type: port }}\n{extra}"
+            ),
+        )
+        .unwrap();
+    }
+    let mut reg = Registry::open(&t.home).unwrap();
+    aegis_core::discovery::add_root(&reg, &root, &[], false).unwrap();
+    aegis_core::ops::scan(&t.home, &mut reg, false, None).unwrap();
+    let s = session::create(
+        &reg,
+        PrincipalKind::Agent,
+        "claude-scoped",
+        3600,
+        Scope {
+            projects: vec!["proj-a".into()],
+            environments: vec!["development".into()],
+            ..Default::default()
+        },
+        "admin",
+        None,
+    )
+    .unwrap();
+    (t, s.token.to_string())
+}
+
+#[test]
+fn shared_references_do_not_reveal_out_of_scope_projects() {
+    let (t, token) = two_project_lab();
+    let mut s = Server::new(t.home.clone(), Some(Zeroizing::new(token)));
+    let r = call(&mut s, "secrets_describe", json!({"ref": DEV_REF}));
+    assert_eq!(
+        r["isError"], false,
+        "a ref used by an in-scope project is describable: {r}"
+    );
+    let raw = r.to_string();
+    assert!(raw.contains("proj-a"), "{raw}");
+    assert!(
+        !raw.contains("proj-b"),
+        "describe leaked an out-of-scope project: {raw}"
+    );
+    let r = call(&mut s, "secrets_dependencies", json!({"ref": DEV_REF}));
+    assert_eq!(r["isError"], false, "{r}");
+    assert!(
+        !r.to_string().contains("proj-b"),
+        "dependencies leaked: {r}"
+    );
+    let r = call(&mut s, "secrets_dependencies", json!({"project": "proj-b"}));
+    assert_eq!(r["isError"], true, "{r}");
+    let r = call(
+        &mut s,
+        "secrets_validate_env",
+        json!({"project": "proj-b", "environment": "development"}),
+    );
+    assert_eq!(r["isError"], true, "{r}");
+    let r = call(&mut s, "secrets_search", json!({"query": "LLM_KEY"}));
+    assert!(!r.to_string().contains("proj-b"), "search leaked: {r}");
+}
+
+#[test]
+fn literal_manifest_values_are_not_returned() {
+    let (t, token) = two_project_lab();
+    let mut s = Server::new(t.home.clone(), Some(Zeroizing::new(token)));
+    let r = call(
+        &mut s,
+        "secrets_validate_env",
+        json!({"project": "proj-a", "environment": "development"}),
+    );
+    assert_eq!(r["isError"], false, "{r}");
+    let raw = r.to_string();
+    assert!(raw.contains("FEATURE_SALT"), "{raw}");
+    assert!(
+        !raw.contains("literal-salt-9f8e7d"),
+        "literal value returned: {raw}"
+    );
 }

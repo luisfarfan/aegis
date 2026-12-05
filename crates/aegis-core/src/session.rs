@@ -263,12 +263,25 @@ pub fn authorize(reg: &Registry, s: &Session, mut req: Request) -> Result<Decisi
             .or(req.secret.clone())
             .or(req.project.clone())
             .unwrap_or_default();
+        // An approval counts only while it has not expired and, for service calls, only for
+        // the operation it names and the manifest version it was granted for.
+        let (sop, sha) = if req.operation == "service.invoke" {
+            let sha = match req.service.as_deref() {
+                Some(svc) => crate::services::applied_sha(reg, svc).ok(),
+                None => None,
+            };
+            (req.service_operation.clone(), sha)
+        } else {
+            (None, None)
+        };
         let approved: Option<String> = reg
             .conn
             .query_row(
                 "SELECT id FROM access_requests WHERE session_id=?1 AND target=?2 AND operation=?3 AND status='approved'
-                 AND (environment IS NULL OR environment=?4)",
-                params![s.id, target, req.operation, req.environment.as_deref().map(normalize_env)],
+                 AND (environment IS NULL OR environment=?4)
+                 AND expires_at IS NOT NULL AND expires_at > ?5
+                 AND service_operation IS ?6 AND target_sha256 IS ?7",
+                params![s.id, target, req.operation, req.environment.as_deref().map(normalize_env), crate::paths::now_rfc3339(), sop, sha],
                 |r| r.get(0),
             )
             .optional()?;
@@ -296,7 +309,16 @@ pub struct AccessRequest {
     pub created_at: String,
     pub decided_at: Option<String>,
     pub decided_by: Option<String>,
+    /// `service.invoke`: the one operation this request is for, and its HTTP method.
+    pub service_operation: Option<String>,
+    pub method: Option<String>,
+    /// SHA-256 of the service manifest the approval is bound to (first 12 hex chars).
+    pub manifest: Option<String>,
+    pub expires_at: Option<String>,
 }
+
+/// Default lifetime of an approval (1.1.0 §7: approvals are temporary).
+pub const DEFAULT_APPROVAL_TTL_SECS: i64 = 3600;
 
 pub fn request_access(
     reg: &Registry,
@@ -304,6 +326,32 @@ pub fn request_access(
     target_kind: &str,
     target: &str,
     operation: &str,
+    environment: Option<&str>,
+    reason: Option<&str>,
+) -> Result<AccessRequest> {
+    request_access_for(
+        reg,
+        s,
+        target_kind,
+        target,
+        operation,
+        None,
+        environment,
+        reason,
+    )
+}
+
+/// Request access. For `service.invoke` the request names one operation of the service; the
+/// approval is bound to that operation, its HTTP method and the service manifest as applied
+/// now (a changed manifest invalidates it), and it expires (`decide_for`).
+#[allow(clippy::too_many_arguments)]
+pub fn request_access_for(
+    reg: &Registry,
+    s: &Session,
+    target_kind: &str,
+    target: &str,
+    operation: &str,
+    service_operation: Option<&str>,
     environment: Option<&str>,
     reason: Option<&str>,
 ) -> Result<AccessRequest> {
@@ -319,12 +367,33 @@ pub fn request_access(
         return Err(Error::invalid("invalid target"));
     }
     let reason = reason.map(|r| r.chars().take(500).collect::<String>());
-    // dedupe pending requests
+    let (method, sha): (Option<String>, Option<String>) =
+        if target_kind == "service" && operation == "service.invoke" {
+            let op = service_operation.ok_or_else(|| {
+                Error::invalid(
+                    "name the service operation (service_operation): approvals are per operation",
+                )
+            })?;
+            let m = crate::services::get(reg, target)?;
+            let o = m.operations.get(op).ok_or_else(|| {
+                Error::not_found(format!("service '{target}' has no operation '{op}'"))
+            })?;
+            (
+                Some(o.method.clone()),
+                Some(crate::services::applied_sha(reg, target)?),
+            )
+        } else {
+            (None, None)
+        };
+    let now = crate::paths::now_rfc3339();
+    // dedupe: the same pending request, or an approval that is still valid
     if let Some(id) = reg
         .conn
         .query_row(
-            "SELECT id FROM access_requests WHERE session_id=?1 AND target=?2 AND operation=?3 AND status IN ('pending','approved')",
-            params![s.id, target, operation],
+            "SELECT id FROM access_requests WHERE session_id=?1 AND target=?2 AND operation=?3
+             AND service_operation IS ?4 AND target_sha256 IS ?5
+             AND (status='pending' OR (status='approved' AND expires_at > ?6))",
+            params![s.id, target, operation, service_operation, sha, now],
             |r| r.get::<_, String>(0),
         )
         .optional()?
@@ -333,13 +402,14 @@ pub fn request_access(
     }
     let id = format!("req_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     reg.conn.execute(
-        "INSERT INTO access_requests(id,session_id,target_kind,target,operation,environment,reason,status,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending',?8)",
-        params![id, s.id, target_kind, target, operation, environment.map(normalize_env), reason, crate::paths::now_rfc3339()],
+        "INSERT INTO access_requests(id,session_id,target_kind,target,operation,environment,reason,status,created_at,service_operation,method,target_sha256)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,'pending',?8,?9,?10,?11)",
+        params![id, s.id, target_kind, target, operation, environment.map(normalize_env), reason, now, service_operation, method, sha],
     )?;
     get_request(reg, &id)
 }
 
-const RCOLS: &str = "a.id, a.session_id, s.principal, a.target_kind, a.target, a.operation, a.environment, a.reason, a.status, a.created_at, a.decided_at, a.decided_by";
+const RCOLS: &str = "a.id, a.session_id, s.principal, a.target_kind, a.target, a.operation, a.environment, a.reason, a.status, a.created_at, a.decided_at, a.decided_by, a.service_operation, a.method, a.target_sha256, a.expires_at";
 
 fn rrow(r: &rusqlite::Row) -> rusqlite::Result<AccessRequest> {
     Ok(AccessRequest {
@@ -355,6 +425,12 @@ fn rrow(r: &rusqlite::Row) -> rusqlite::Result<AccessRequest> {
         created_at: r.get(9)?,
         decided_at: r.get(10)?,
         decided_by: r.get(11)?,
+        service_operation: r.get(12)?,
+        method: r.get(13)?,
+        manifest: r
+            .get::<_, Option<String>>(14)?
+            .map(|s| s.chars().take(12).collect()),
+        expires_at: r.get(15)?,
     })
 }
 
@@ -381,6 +457,22 @@ pub fn list_requests(
 }
 
 pub fn decide(reg: &Registry, id: &str, approve: bool, by: &str) -> Result<AccessRequest> {
+    decide_for(reg, id, approve, by, DEFAULT_APPROVAL_TTL_SECS)
+}
+
+/// Approve or deny. An approval expires `ttl_secs` after the decision.
+pub fn decide_for(
+    reg: &Registry,
+    id: &str,
+    approve: bool,
+    by: &str,
+    ttl_secs: i64,
+) -> Result<AccessRequest> {
+    if approve && !(60..=7 * 86400).contains(&ttl_secs) {
+        return Err(Error::invalid(
+            "approval TTL must be between 1 minute and 7 days",
+        ));
+    }
     let r = get_request(reg, id)?;
     if r.status != "pending" {
         return Err(Error::new(
@@ -388,12 +480,26 @@ pub fn decide(reg: &Registry, id: &str, approve: bool, by: &str) -> Result<Acces
             format!("request {id} is already {}", r.status),
         ));
     }
+    if let (true, Some(sha)) = (approve, r.manifest.as_deref())
+        && !crate::services::applied_sha(reg, &r.target)?.starts_with(sha)
+    {
+        return Err(Error::new(
+            Code::Conflict,
+            format!(
+                "service '{}' changed since request {id} was made; the agent must request again",
+                r.target
+            ),
+        ));
+    }
+    let now = crate::paths::now();
+    let expires = approve.then(|| crate::paths::fmt_ts(now + time::Duration::seconds(ttl_secs)));
     reg.conn.execute(
-        "UPDATE access_requests SET status=?1, decided_at=?2, decided_by=?3 WHERE id=?4",
+        "UPDATE access_requests SET status=?1, decided_at=?2, decided_by=?3, expires_at=?4 WHERE id=?5",
         params![
             if approve { "approved" } else { "denied" },
-            crate::paths::now_rfc3339(),
+            crate::paths::fmt_ts(now),
             by,
+            expires,
             id
         ],
     )?;
@@ -414,10 +520,26 @@ mod tests {
         }
     }
 
+    const SVC: &str = "version: 1\nname: gemini\nbase_url: https://api.example.com\nenvironment: development\ncredential: {ref: aegis://ai/development/gemini/key, scheme: bearer}\noperations:\n  list: {method: GET, path: /v1/models}\n  generate: {method: POST, path: /v1/generate, body: json}\n";
+
+    fn svc(reg: &Registry, extra: &str) {
+        let m = crate::services::ServiceManifest::parse(&format!("{SVC}{extra}")).unwrap();
+        crate::services::apply(reg, &m).unwrap();
+    }
+
+    fn invoke(op: &str) -> Request {
+        Request {
+            service_operation: Some(op.into()),
+            method: Some(if op == "list" { "GET" } else { "POST" }.into()),
+            ..req()
+        }
+    }
+
     #[test]
     fn lifecycle() {
         let reg = Registry::in_memory().unwrap();
         policy::apply(&reg, P, "t").unwrap();
+        svc(&reg, "");
         let issued = create(
             &reg,
             PrincipalKind::Agent,
@@ -430,20 +552,40 @@ mod tests {
         .unwrap();
         let s = authenticate(&reg, &issued.token).unwrap();
         // approval required
-        assert!(!authorize(&reg, &s, req()).unwrap().allowed);
-        let ar = request_access(
+        assert!(!authorize(&reg, &s, invoke("list")).unwrap().allowed);
+        // a service request must name one operation
+        assert!(
+            request_access(
+                &reg,
+                &s,
+                "service",
+                "gemini",
+                "service.invoke",
+                Some("development"),
+                None
+            )
+            .is_err()
+        );
+        let ar = request_access_for(
             &reg,
             &s,
             "service",
             "gemini",
             "service.invoke",
+            Some("list"),
             Some("development"),
             Some("tests"),
         )
         .unwrap();
         assert_eq!(ar.status, "pending");
-        decide(&reg, &ar.id, true, "admin").unwrap();
-        assert!(authorize(&reg, &s, req()).unwrap().allowed);
+        assert_eq!(ar.method.as_deref(), Some("GET"));
+        let ar = decide(&reg, &ar.id, true, "admin").unwrap();
+        assert!(ar.expires_at.is_some());
+        assert!(authorize(&reg, &s, invoke("list")).unwrap().allowed);
+        // read approval is not write approval
+        assert!(!authorize(&reg, &s, invoke("generate")).unwrap().allowed);
+        // and nothing without the operation
+        assert!(!authorize(&reg, &s, req()).unwrap().allowed);
         // revoked → denied
         revoke(&reg, &s.id).unwrap();
         let e = authenticate(&reg, &issued.token).unwrap_err();
@@ -454,6 +596,73 @@ mod tests {
             .query_row("SELECT token_hash FROM sessions", [], |r| r.get(0))
             .unwrap();
         assert!(!stored.contains(TOKEN_PREFIX));
+    }
+
+    #[test]
+    fn approvals_expire_and_die_with_the_contract() {
+        let reg = Registry::in_memory().unwrap();
+        policy::apply(&reg, P, "t").unwrap();
+        svc(&reg, "");
+        let issued = create(
+            &reg,
+            PrincipalKind::Agent,
+            "claude-code",
+            3600,
+            Scope::default(),
+            "admin",
+            None,
+        )
+        .unwrap();
+        let s = authenticate(&reg, &issued.token).unwrap();
+        let ask = || {
+            request_access_for(
+                &reg,
+                &s,
+                "service",
+                "gemini",
+                "service.invoke",
+                Some("list"),
+                Some("development"),
+                None,
+            )
+            .unwrap()
+        };
+        let ar = ask();
+        decide_for(&reg, &ar.id, true, "admin", 120).unwrap();
+        assert!(authorize(&reg, &s, invoke("list")).unwrap().allowed);
+        // expired
+        reg.conn
+            .execute(
+                "UPDATE access_requests SET expires_at='2000-01-01T00:00:00Z'",
+                [],
+            )
+            .unwrap();
+        assert!(!authorize(&reg, &s, invoke("list")).unwrap().allowed);
+        // a fresh approval, then the service contract changes: the approval is gone
+        let ar = ask();
+        assert_ne!(ar.status, "approved");
+        decide(&reg, &ar.id, true, "admin").unwrap();
+        assert!(authorize(&reg, &s, invoke("list")).unwrap().allowed);
+        svc(&reg, "  extra: {method: GET, path: /v1/extra}\n");
+        assert!(!authorize(&reg, &s, invoke("list")).unwrap().allowed);
+        assert_eq!(get_request(&reg, &ar.id).unwrap().status, "expired");
+        // a request made for the old contract cannot be approved after a change
+        let ar = ask();
+        svc(&reg, "  extra2: {method: GET, path: /v1/extra2}\n");
+        assert!(decide(&reg, &ar.id, true, "admin").is_err());
+        // TTL bounds
+        let ar = ask();
+        assert!(decide_for(&reg, &ar.id, true, "admin", 10).is_err());
+        assert!(decide_for(&reg, &ar.id, true, "admin", 30 * 86400).is_err());
+        // legacy approvals (1.0, no operation, no expiry) never count
+        reg.conn
+            .execute(
+                "INSERT INTO access_requests(id,session_id,target_kind,target,operation,environment,status,created_at)
+                 VALUES('req_legacy',?1,'service','gemini','service.invoke','development','approved','2026-01-01T00:00:00Z')",
+                [&s.id],
+            )
+            .unwrap();
+        assert!(!authorize(&reg, &s, req()).unwrap().allowed);
     }
 
     #[test]

@@ -692,3 +692,256 @@ fn brokered_calls_over_the_agent_plane_keep_the_callers_identity() {
     });
     assert_eq!(plane_code(&r), "tool_error");
 }
+
+// ------------------------------------------------------------------ 1.1.0 §7 gateway
+
+fn apply_service(e: &Env, yaml: &str) {
+    let reg = Registry::open(&e.home).unwrap();
+    let m: ServiceManifest = serde_norway::from_str(yaml).unwrap();
+    aegis_core::services::apply(&reg, &m).unwrap();
+}
+
+#[test]
+fn invalid_requests_never_read_the_credential() {
+    // The credential reference does not exist: a request that violates the contract must
+    // fail on the contract, before any credential (or provider) read.
+    let e = setup();
+    apply_service(
+        &e,
+        &format!(
+            "version: 1\nname: mock-nocred\nbase_url: \"{}\"\nenvironment: development\nallow_private_network: true\nallow_insecure_http: true\ncredential: {{ ref: \"aegis://acme/development/missing/token\", scheme: bearer }}\noperations:\n  get_item: {{ method: GET, path: \"/items/{{id}}\", params: {{ id: \"^[a-z0-9-]{{1,32}}$\" }} }}\n",
+            e.mock.url()
+        ),
+    );
+    let bad = |op: &str, params: &[(&str, &str)]| InvokeRequest {
+        service: "mock-nocred".into(),
+        path_params: params
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        ..e.req(op)
+    };
+    for r in [
+        bad("get_item", &[("id", "../etc")]),
+        bad("get_item", &[]),
+        bad("nope", &[]),
+        InvokeRequest {
+            query: [("x".to_string(), "1".to_string())].into(),
+            ..bad("get_item", &[("id", "a1")])
+        },
+    ] {
+        let resp = e.call(&r);
+        assert!(
+            matches!(code(&resp), "invalid_request" | "not_found"),
+            "{resp:?}"
+        );
+        assert!(
+            !resp.error.unwrap().message.contains("missing/token"),
+            "the credential lookup ran before validation"
+        );
+    }
+    // a valid request reaches the credential lookup (and fails there)
+    let resp = e.call(&bad("get_item", &[("id", "a1")]));
+    assert_eq!(code(&resp), "not_found", "{resp:?}");
+}
+
+#[test]
+fn service_policy_can_allow_reads_and_not_writes() {
+    let e = setup();
+    let reg = Registry::open(&e.home).unwrap();
+    aegis_core::policy::apply(
+        &reg,
+        r#"version: 1
+rules:
+  - id: read-only
+    effect: allow
+    principals: [{kind: agent, name: "test-*"}]
+    operations: [service.invoke]
+    services: [mock]
+    methods: [GET]
+    environments: [development]
+"#,
+        "admin",
+    )
+    .unwrap();
+    let r = e.call(&InvokeRequest {
+        path_params: [("id".to_string(), "a1".to_string())].into(),
+        ..e.req("get_item")
+    });
+    assert!(r.ok, "{r:?}");
+    let r = e.call(&InvokeRequest {
+        body: Some(serde_json::json!({"a": 1})),
+        ..e.req("create")
+    });
+    assert_eq!(
+        code(&r),
+        "denied",
+        "POST must not be covered by a GET-only rule: {r:?}"
+    );
+}
+
+#[test]
+fn approvals_are_per_operation_and_bound_to_the_manifest() {
+    let e = setup();
+    let reg = Registry::open(&e.home).unwrap();
+    aegis_core::policy::apply(
+        &reg,
+        &POLICY.replace(
+            "services: [\"mock\", \"mock-*\"]",
+            "services: [\"mock\", \"mock-*\"]\n    require_approval: true",
+        ),
+        "admin",
+    )
+    .unwrap();
+    let s = session::authenticate(&reg, &e.token).unwrap();
+    let get = InvokeRequest {
+        path_params: [("id".to_string(), "a1".to_string())].into(),
+        ..e.req("get_item")
+    };
+    assert_eq!(code(&e.call(&get)), "denied");
+    let ar = session::request_access_for(
+        &reg,
+        &s,
+        "service",
+        "mock",
+        "service.invoke",
+        Some("get_item"),
+        Some("development"),
+        None,
+    )
+    .unwrap();
+    session::decide(&reg, &ar.id, true, "admin").unwrap();
+    assert!(e.call(&get).ok);
+    // the approval does not cover another operation
+    let create = InvokeRequest {
+        body: Some(serde_json::json!({"a": 1})),
+        ..e.req("create")
+    };
+    assert_eq!(code(&e.call(&create)), "denied");
+    // re-applying a changed contract invalidates the approval
+    aegis_core::services::apply(
+        &reg,
+        &manifest(
+            "mock",
+            &e.mock.url(),
+            true,
+            "  extra: { method: GET, path: /extra }\n",
+        ),
+    )
+    .unwrap();
+    assert_eq!(code(&e.call(&get)), "denied");
+}
+
+#[test]
+fn a_session_revoked_mid_call_gets_nothing_back() {
+    let e = setup();
+    let slow = testkit::start(|_| {
+        std::thread::sleep(Duration::from_millis(800));
+        Response::json(200, serde_json::json!({"late": true}))
+    });
+    apply_service(
+        &e,
+        &manifest("mock-slow", &slow.url(), true, "").pipe_yaml(),
+    );
+    let (home, token) = (e.home.clone(), e.token.clone());
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        let reg = Registry::open(&home).unwrap();
+        let s = session::authenticate(&reg, &token).unwrap();
+        session::revoke(&reg, &s.id).unwrap();
+    });
+    let r = e.call(&InvokeRequest {
+        service: "mock-slow".into(),
+        path_params: [("id".to_string(), "a1".to_string())].into(),
+        ..e.req("get_item")
+    });
+    t.join().unwrap();
+    assert_eq!(code(&r), "denied", "{r:?}");
+    assert!(r.json.is_none() && r.body.is_none());
+    assert_eq!(slow.requests().len(), 1, "the call itself was in flight");
+}
+
+#[test]
+fn the_deadline_includes_waiting_for_a_concurrency_slot() {
+    let e = setup();
+    let slow = testkit::start(|_| {
+        std::thread::sleep(Duration::from_millis(900));
+        Response::json(200, serde_json::json!({"ok": true}))
+    });
+    let mut m = manifest("mock-one", &slow.url(), true, "");
+    m.limits.concurrency = 1;
+    m.limits.timeout_ms = 1300;
+    let y = m.pipe_yaml();
+    apply_service(&e, &y);
+    let req = InvokeRequest {
+        service: "mock-one".into(),
+        path_params: [("id".to_string(), "a1".to_string())].into(),
+        ..e.req("get_item")
+    };
+    let (sock, r2) = (e.socket.clone(), req.clone());
+    let first =
+        std::thread::spawn(move || client::invoke(&sock, &r2, Duration::from_secs(20)).unwrap());
+    std::thread::sleep(Duration::from_millis(100));
+    let second = e.call(&req);
+    let first = first.join().unwrap();
+    assert!(first.ok, "{first:?}");
+    // waited ~800 ms for the slot, then 900 ms upstream: over the 1300 ms budget
+    assert_eq!(code(&second), "timeout", "{second:?}");
+}
+
+#[test]
+fn fragmented_and_encoded_reflections_are_scrubbed() {
+    use std::io::{Read, Write};
+    let e = setup();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for s in listener.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let enc_b64 = {
+                use base64::Engine;
+                base64::engine::general_purpose::STANDARD.encode(CANARY)
+            };
+            let pct = CANARY.replace('-', "%2D");
+            let parts: Vec<String> = vec![
+                "{\"a\":\"AEGIS-CANARY-gw7".into(),
+                format!("Hq2LmZx9Pk\",\"b\":\"{enc_b64}\",\"c\":\"{pct}\",\"d\":\""),
+                format!(
+                    "{}\",\"e\":\"\\u0041EGIS-CANARY-gw7Hq2LmZx9Pk\",\"f\":\"{}\"}}",
+                    hex_of(CANARY),
+                    hex_of(CANARY).to_uppercase()
+                ),
+            ];
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n");
+            for p in parts {
+                let _ = s.write_all(format!("{:x}\r\n{p}\r\n", p.len()).as_bytes());
+                let _ = s.flush();
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            let _ = s.write_all(b"0\r\n\r\n");
+        }
+    });
+    apply_service(&e, &manifest("mock-frag", &url, true, "").pipe_yaml());
+    let r = e.call(&InvokeRequest {
+        service: "mock-frag".into(),
+        path_params: [("id".to_string(), "a1".to_string())].into(),
+        ..e.req("get_item")
+    });
+    assert!(r.ok, "{r:?}");
+    assert!(r.redactions >= 4, "{r:?}");
+}
+
+fn hex_of(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+trait PipeYaml {
+    fn pipe_yaml(&self) -> String;
+}
+impl PipeYaml for ServiceManifest {
+    fn pipe_yaml(&self) -> String {
+        serde_norway::to_string(self).unwrap()
+    }
+}

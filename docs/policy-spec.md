@@ -34,12 +34,15 @@ rules:
 | Field | Meaning |
 |---|---|
 | `version` | `1` |
-| `default` | `deny` (default) or `allow`. Even with `allow`, the sensitive operations `secret.read`, `secret.write`, `service.invoke`, `runtime.inject` and `policy.apply` always need an explicit allow rule. |
+| `default` | `deny` (default) or `allow`. `allow` covers only `inventory.read`, `secret.describe` and `access.request`. Every other operation needs an explicit allow rule. |
+| `require_isolation` | `true` refuses every agent request that does not come from another OS user than the owner of `AEGIS_HOME` ([isolation.md](isolation.md)). Default `false`. |
 | `rules[].id` | A unique identifier. It appears in decisions and audit entries. |
 | `rules[].effect` | `allow` or `deny` |
 | `rules[].principals` | `[{kind, name?}]`. `kind` is one of `human`, `app`, `ci`, `agent` or `unknown`. `name` is a glob over the session principal (for example `claude-*`). Allow rules must name principals; a deny rule with no principals applies to everyone. |
 | `rules[].operations` | Operations (below), or `*` |
 | `rules[].projects`, `environments`, `services`, `secrets`, `providers` | Glob lists. An empty or missing list matches anything. Environments are normalized (`dev` = `development`, …). |
+| `rules[].service_operations` | `service.invoke` only: globs over the operation names of the service manifest (for example `[list_*, get_*]`) |
+| `rules[].methods` | `service.invoke` only: HTTP methods of the operation (for example `[GET, HEAD]` for read-only access) |
 | `rules[].require_approval` | The request must be approved by a human (`aegis access approve`) before it is allowed |
 | `rules[].max_session_ttl` | `30m`, `2h`, `1d`, …. Sessions older than this are refused by this rule. |
 
@@ -64,7 +67,8 @@ For a request `(principal kind and name, operation, project, environment, servic
 1. **Unknown principals are always denied.** A request without a valid session is unknown.
 2. **Deny rules are checked first. Any match denies.** A deny rule constrained on a field still
    applies when the request does not carry that field: a production-deny rule also hides results
-   whose environment cannot be determined.
+   whose environment cannot be determined. An **allow** rule constrained on a field never
+   matches a request without that field.
 3. **The human administrator** (the local user, outside any session) is allowed unless a deny
    rule matches.
 4. Otherwise, the matching allow rules are collected. If any matches, the request is allowed.
@@ -77,7 +81,11 @@ Session scope is checked **before** the policy. A session created with `--projec
 
 - if the matching rule has `max_session_ttl` and the session is older, the request is denied;
 - if it has `require_approval`, the request is denied until an access request for the same
-  session, target, operation and environment has been approved.
+  session, target, operation and environment has been approved and has not expired. For
+  `service.invoke`, the approval also has to name the same service operation (and so its
+  HTTP method) and the service manifest as it is applied now. Re-applying a changed service
+  invalidates its approvals. Approvals expire (`aegis access approve --ttl`, default 1h,
+  at most 7d). Approvals from 1.0 have no operation or expiry, and never count.
 
 ## Validation (on apply)
 

@@ -38,6 +38,8 @@
         "projects": { "$ref": "#/$defs/patterns" },
         "environments": { "$ref": "#/$defs/patterns" },
         "services": { "$ref": "#/$defs/patterns" },
+        "service_operations": { "$ref": "#/$defs/patterns" },
+        "methods": { "type": "array", "items": { "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "get", "head", "post", "put", "patch", "delete"] } },
         "secrets": { "$ref": "#/$defs/patterns" },
         "providers": { "$ref": "#/$defs/patterns" },
         "require_approval": { "type": "boolean" },
