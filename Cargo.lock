@@ -59,6 +59,21 @@ dependencies = [
 [[package]]
 name = "aegis-gateway"
 version = "1.0.0"
+dependencies = [
+ "aegis-core",
+ "base64 0.22.1",
+ "libc",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+]
 
 [[package]]
 name = "aegis-mcp"

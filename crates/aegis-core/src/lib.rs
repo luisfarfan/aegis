@@ -3,11 +3,13 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod audit;
+pub mod backup;
 pub mod discovery;
 pub mod error;
 pub mod fingerprint;
 pub mod graph;
 pub mod manifest;
+pub mod ops;
 pub mod paths;
 pub mod policy;
 pub mod providers;
