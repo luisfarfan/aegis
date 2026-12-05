@@ -1,7 +1,21 @@
 [package]
 name = "aegis-mcp"
+description = "AEGIS MCP server (stdio): inventory, validation, access requests and brokered service calls; never returns secret values"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
+aegis-core = { workspace = true, features = ["remote"] }
+aegis-gateway.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+aegis-core = { workspace = true, features = ["remote", "testkit"] }
+tempfile.workspace = true
+aegis-gateway.workspace = true
+tokio.workspace = true

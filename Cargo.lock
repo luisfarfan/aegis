@@ -78,6 +78,15 @@ dependencies = [
 [[package]]
 name = "aegis-mcp"
 version = "1.0.0"
+dependencies = [
+ "aegis-core",
+ "aegis-gateway",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
 
 [[package]]
 name = "aes"
