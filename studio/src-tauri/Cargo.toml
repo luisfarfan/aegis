@@ -1,0 +1,22 @@
+[package]
+name = "aegis-studio"
+version = "1.0.0"
+description = "AEGIS Studio desktop app"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.85"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+aegis-core = { path = "../../crates/aegis-core" }
+serde = "1"
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

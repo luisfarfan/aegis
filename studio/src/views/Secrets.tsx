@@ -1,5 +1,5 @@
 import type { Nav } from "../App";
-import { Badge, Page, Ref, Seal, State, useApi } from "../ui";
+import { Badge, Clipped, Page, Ref, Seal, State, shortPath, useApi } from "../ui";
 
 type S = { ref: string; name: string; namespace: string; environment: string; classification: string; provider: string; description?: string; tags: string[]; current_version?: number; value_readable: boolean; updated_at: string; verification: string };
 type Occ = { name: string; project?: string; file: string; line?: number; role: string; environment?: string; classification: string; detector?: string; value_group?: string };
@@ -60,24 +60,24 @@ function SecretDetail({ reference, nav }: { reference: string; nav: Nav }) {
             </div>
             <h2>Who depends on it</h2>
             <State loading={impact.loading} error={impact.error} empty={impact.data?.consumers.length === 0 && "No project consumes this reference yet."}>
-              <ul className="plain" data-testid="impact">
-                {impact.data?.consumers.map((c, i) => (
-                  <li key={i}><strong>{c.project}</strong> <span className="muted">{c.relation} · {c.confidence}{c.evidence ? ` · ${c.evidence}` : ""}</span></li>
-                ))}
-              </ul>
+              <Clipped
+                testId="impact"
+                items={impact.data?.consumers ?? []}
+                render={(c) => <><strong>{c.project}</strong> <span className="muted">{c.relation === "binds" ? "bound in its manifest" : c.relation === "holds_copy" ? "keeps a plaintext copy" : c.relation}{c.confidence === "inferred" ? " (inferred)" : ""}</span></>}
+              />
             </State>
             {data!.same_value_locations.length > 0 && (
               <>
                 <h2>Plaintext copies still on disk</h2>
                 <p className="notice notice-warn">The same value is still written in these files. Remove them once projects use <code>aegis run</code>.</p>
-                <ul className="plain">{data!.same_value_locations.map((l, i) => <li key={i}><Ref>{l.file}{l.line ? `:${l.line}` : ""}</Ref> as {l.name}</li>)}</ul>
+                <Clipped items={data!.same_value_locations} render={(l) => <><Ref>{shortPath(l.file)}{l.line ? `:${l.line}` : ""}</Ref> as {l.name}</>} />
               </>
             )}
             {data!.services.length > 0 && (<><h2>Brokered services</h2><p>{data!.services.join(", ")}</p></>)}
             <h2>Versions</h2>
             <table className="grid">
               <thead><tr><th className="num">Version</th><th>Created</th><th>Source</th><th>Value</th></tr></thead>
-              <tbody>{data!.versions.map((v) => <tr key={v.version}><td className="num">{v.version}</td><td>{new Date(v.created_at).toLocaleString()}</td><td>{v.source}</td><td><Seal /></td></tr>)}</tbody>
+              <tbody>{data!.versions.map((v) => <tr key={v.version}><td className="num">{v.version}</td><td>{new Date(v.created_at).toLocaleString()}</td><td>{shortPath(v.source.replace(/^import:/, "imported from "))}</td><td><Seal /></td></tr>)}</tbody>
             </table>
           </>
         )}
@@ -107,7 +107,7 @@ function Variable({ name, nav }: { name: string; nav: Nav }) {
             {data?.occurrences.map((o, i) => (
               <tr key={i}>
                 <td>{o.project ?? "—"}</td>
-                <td><Ref>{o.file}{o.line ? `:${o.line}` : ""}</Ref></td>
+                <td><Ref>{shortPath(o.file)}{o.line ? `:${o.line}` : ""}</Ref></td>
                 <td>{o.role}</td>
                 <td>{o.environment ?? "—"}</td>
                 <td>{o.role === "definition" ? <span className="group" title="Rows with the same mark hold the same value">{o.value_group ? <><Seal /> <span className="muted">group {o.value_group.slice(0, 4)}</span></> : <Seal />}</span> : "—"}</td>

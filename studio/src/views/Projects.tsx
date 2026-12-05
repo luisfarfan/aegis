@@ -1,11 +1,16 @@
 import { useState } from "react";
 import type { Nav } from "../App";
-import { Badge, Page, Ref, State, useApi } from "../ui";
+import { Badge, Page, Ref, State, shortPath, useApi } from "../ui";
 
 type Wt = { path: string; branch?: string; is_main: boolean };
 type P = { id: number; name: string; kind: string; repository: string; rel_path: string; worktrees: Wt[]; has_manifest: boolean; variables: number; credentials: number; missing: number; environments: string[] };
 type Req = { name: string; sources: string[]; confidence: string; defined_in: string[]; bound?: string; status: string };
-type Detail = { project: P; requirements: Req[]; files: { path: string; kind: string; environment?: string; encrypted: boolean; entries: number; findings: number }[]; manifest?: string };
+type Detail = { project: P; requirements: Req[]; files: { path: string; kind: string; environment?: string; encrypted: boolean; worktree?: string; entries: number; findings: number }[]; manifest?: string };
+
+function branchOf(p: P, wt?: string) {
+  const w = p.worktrees.find((x) => x.path === wt);
+  return w ? w.branch ?? (w.is_main ? "main" : "—") : "—";
+}
 
 const STATUS_TONE: Record<string, "seal" | "warn" | "risk" | "plain"> = { bound: "seal", defined_locally: "warn", missing: "risk", unresolved: "risk", optional: "plain" };
 const STATUS_LABEL: Record<string, string> = { bound: "bound to a reference", defined_locally: "plaintext file only", missing: "missing", unresolved: "unresolved", optional: "optional" };
@@ -70,7 +75,7 @@ function ProjectDetail({ id, nav }: { id: string; nav: Nav }) {
             <h2>Worktrees</h2>
             <ul className="plain">
               {p.worktrees.map((w) => (
-                <li key={w.path}><Ref>{w.path}</Ref> {w.branch && <span className="muted">on {w.branch}</span>} {w.is_main && <Badge>main</Badge>}</li>
+                <li key={w.path}><Ref>{shortPath(w.path)}</Ref> {w.branch && <span className="muted">on {w.branch}</span>} {w.is_main && <Badge>main</Badge>}</li>
               ))}
             </ul>
             <h2>What this project needs</h2>
@@ -89,11 +94,12 @@ function ProjectDetail({ id, nav }: { id: string; nav: Nav }) {
             </table>
             <h2>Files</h2>
             <table className="grid">
-              <thead><tr><th>File</th><th>Kind</th><th>Environment</th><th className="num">Variables</th><th className="num">Findings</th></tr></thead>
+              <thead><tr><th>File</th><th>Worktree</th><th>Kind</th><th>Environment</th><th className="num">Variables</th><th className="num">Findings</th></tr></thead>
               <tbody>
                 {data!.files.map((f) => (
                   <tr key={f.path}>
-                    <td><Ref>{f.path}</Ref> {f.encrypted && <Badge tone="seal">encrypted</Badge>}</td>
+                    <td><Ref>{f.worktree && f.path.startsWith(f.worktree + "/") ? f.path.slice(f.worktree.length + 1) : shortPath(f.path)}</Ref> {f.encrypted && <Badge tone="seal">encrypted</Badge>}</td>
+                    <td>{branchOf(p, f.worktree)}</td>
                     <td>{f.kind}</td>
                     <td>{f.environment || "—"}</td>
                     <td className="num">{f.entries}</td>

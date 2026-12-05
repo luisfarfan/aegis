@@ -58,3 +58,25 @@ export function Severity({ level }: { level: string }) {
 export function Badge({ tone = "plain", children }: { tone?: "plain" | "seal" | "warn" | "risk"; children: ReactNode }) {
   return <span className={`badge badge-${tone}`}>{children}</span>;
 }
+
+/** Long lists show their first rows and say how many more there are. */
+export function Clipped<T>({ items, limit = 8, render, testId }: { items: T[]; limit?: number; render: (t: T, i: number) => ReactNode; testId?: string }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? items : items.slice(0, limit);
+  return (
+    <>
+      <ul className="plain" data-testid={testId}>{shown.map((t, i) => <li key={i}>{render(t, i)}</li>)}</ul>
+      {items.length > limit && (
+        <button className="ghost more" onClick={() => setAll(!all)} aria-expanded={all}>
+          {all ? "Show fewer" : `Show all ${items.length}`}
+        </button>
+      )}
+    </>
+  );
+}
+
+/** Paths are shown relative to the lab/user root when they share a long common prefix. */
+export function shortPath(p: string): string {
+  const home = p.match(/^\/(Users|home)\/[^/]+\//);
+  return home ? "~/" + p.slice(home[0].length) : p;
+}

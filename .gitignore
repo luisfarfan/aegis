@@ -6,3 +6,6 @@ studio/src-tauri/target/
 /dist/
 *.age.tmp
 .DS_Store
+studio/src-tauri/gen/
+studio/test-results/
+studio/playwright-report/

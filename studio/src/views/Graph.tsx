@@ -8,6 +8,7 @@ type E = { source: string; target: string; rel: string; confidence: string };
 type G = { nodes: N[]; edges: E[]; truncated: boolean };
 type SN = N & SimulationNodeDatum;
 
+const KIND_LABEL: Record<string, string> = { project: "projects", name: "variable names", secret: "stored references", service: "services", value: "value groups", file: "files", provider: "providers" };
 const W = 1000;
 const H = 640;
 
@@ -16,16 +17,23 @@ export function Graph({ param, nav }: { param: string; nav: Nav }) {
   const { data, error, loading } = useApi<G>("graph", { focus: focus || undefined }, [focus]);
   const [pos, setPos] = useState<Map<string, { x: number; y: number }>>(new Map());
   const [hover, setHover] = useState<string | null>(null);
+  const [hidden, setHidden] = useState<Set<string>>(new Set(["value"]));
+  const view = useMemo<G | null>(() => {
+    if (!data) return null;
+    const nodes = data.nodes.filter((n) => !hidden.has(n.kind));
+    const keep = new Set(nodes.map((n) => n.id));
+    return { ...data, nodes, edges: data.edges.filter((e) => keep.has(e.source) && keep.has(e.target)) };
+  }, [data, hidden]);
 
   const kinds = useMemo(() => [...new Set(data?.nodes.map((n) => n.kind) ?? [])].sort(), [data]);
 
   useEffect(() => {
-    if (!data) return;
-    const nodes: SN[] = data.nodes.map((n) => ({ ...n }));
-    const links = data.edges.map((e) => ({ ...e }));
+    if (!view) return;
+    const nodes: SN[] = view.nodes.map((n) => ({ ...n }));
+    const links = view.edges.map((e) => ({ ...e }));
     const sim = forceSimulation(nodes)
-      .force("link", forceLink<SN, any>(links).id((d) => d.id).distance(46).strength(0.6))
-      .force("charge", forceManyBody().strength(-90))
+      .force("link", forceLink<SN, any>(links).id((d) => d.id).distance(70).strength(0.5))
+      .force("charge", forceManyBody().strength(-220))
       .force("center", forceCenter(W / 2, H / 2))
       .force("collide", forceCollide(14))
       .stop();
@@ -45,17 +53,29 @@ export function Graph({ param, nav }: { param: string; nav: Nav }) {
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [data]);
+  }, [view]);
 
   const neighbours = useMemo(() => {
-    if (!hover || !data) return null;
+    if (!hover || !view) return null;
     const s = new Set([hover]);
-    data.edges.forEach((e) => {
+    view.edges.forEach((e) => {
       if (e.source === hover) s.add(e.target);
       if (e.target === hover) s.add(e.source);
     });
     return s;
-  }, [hover, data]);
+  }, [hover, view]);
+
+  const box = useMemo(() => {
+    if (pos.size === 0) return `0 0 ${W} ${H}`;
+    let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+    pos.forEach(({ x, y }) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); });
+    const pad = 60;
+    let w = x1 - x0 + pad * 2, h = y1 - y0 + pad * 2;
+    // keep the frame's aspect ratio so the drawing is neither stretched nor tiny
+    if (w / h < W / H) w = h * (W / H); else h = w / (W / H);
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    return `${cx - w / 2} ${cy - h / 2} ${w} ${h}`;
+  }, [pos]);
 
   const open = (n: N) => {
     if (n.kind === "secret") nav("secrets/" + n.id.replace(/^secret:/, ""));
@@ -71,11 +91,17 @@ export function Graph({ param, nav }: { param: string; nav: Nav }) {
       <State loading={loading} error={error} empty={data?.nodes.length === 0 && "Nothing to draw yet. Scan a root first."}>
         <div className="graph-wrap">
           <ul className="legend" aria-label="Node kinds">
-            {kinds.map((k) => <li key={k}><span className={`dot node-${k}`} aria-hidden="true" />{k}</li>)}
+            {kinds.map((k) => (
+              <li key={k}>
+                <button aria-pressed={!hidden.has(k)} onClick={() => setHidden((h) => { const n = new Set(h); n.has(k) ? n.delete(k) : n.add(k); return n; })}>
+                  <span className={`dot node-${k}`} aria-hidden="true" />{KIND_LABEL[k] ?? k}
+                </button>
+              </li>
+            ))}
           </ul>
-          <svg viewBox={`0 0 ${W} ${H}`} className="graph" role="img" aria-label={`Graph with ${data?.nodes.length ?? 0} nodes and ${data?.edges.length ?? 0} links`} data-testid="graph">
+          <svg viewBox={box} preserveAspectRatio="xMidYMid meet" className="graph" role="img" aria-label={`Graph with ${view?.nodes.length ?? 0} nodes and ${view?.edges.length ?? 0} links`} data-testid="graph">
             <g>
-              {data?.edges.map((e, i) => {
+              {view?.edges.map((e, i) => {
                 const a = pos.get(e.source);
                 const b = pos.get(e.target);
                 if (!a || !b) return null;
@@ -84,7 +110,7 @@ export function Graph({ param, nav }: { param: string; nav: Nav }) {
               })}
             </g>
             <g>
-              {data?.nodes.map((n) => {
+              {view?.nodes.map((n) => {
                 const p = pos.get(n.id);
                 if (!p) return null;
                 const dim = neighbours && !neighbours.has(n.id);
@@ -104,7 +130,7 @@ export function Graph({ param, nav }: { param: string; nav: Nav }) {
                     onKeyDown={(e) => e.key === "Enter" && open(n)}
                   >
                     <circle r={n.kind === "project" ? 9 : 6} />
-                    {(n.kind === "project" || hover === n.id || (neighbours?.has(n.id) ?? false)) && <text x={12} y={4}>{n.label}</text>}
+                    {(n.kind === "project" || n.kind === "secret" || n.kind === "service" || hover === n.id || (neighbours?.has(n.id) ?? false)) && <text x={12} y={4}>{n.label}</text>}
                   </g>
                 );
               })}

@@ -1,5 +1,5 @@
 import type { Nav } from "../App";
-import { Badge, Page, Ref, Severity, State, useApi } from "../ui";
+import { Badge, Page, Ref, Severity, State, shortPath, useApi } from "../ui";
 
 type F = { id: number; kind: string; severity: string; file?: string; project?: string; line?: number; detector?: string; name?: string; message: string };
 type Report = {
@@ -31,7 +31,7 @@ export function Security({ nav }: { param: string; nav: Nav }) {
                     <tr key={f.id}>
                       <td><Severity level={f.severity} /></td>
                       <td>{f.message}{f.detector && <div className="muted small">detector: {f.detector}</div>}</td>
-                      <td><Ref>{f.file}{f.line ? `:${f.line}` : ""}</Ref></td>
+                      <td><Ref>{shortPath(f.file ?? "")}{f.line ? `:${f.line}` : ""}</Ref></td>
                       <td>{f.name ? <button className="link" onClick={() => nav("secrets/var:" + f.name)}>{f.name}</button> : "—"}</td>
                     </tr>
                   ))}
@@ -59,7 +59,7 @@ export function Security({ nav }: { param: string; nav: Nav }) {
             {r.data.unencrypted_files.length > 0 && (
               <>
                 <h2>Credential files in plaintext</h2>
-                <ul className="plain">{r.data.unencrypted_files.map((f) => <li key={f}><Ref>{f}</Ref></li>)}</ul>
+                <ul className="plain">{r.data.unencrypted_files.map((f) => <li key={f}><Ref>{shortPath(f)}</Ref></li>)}</ul>
               </>
             )}
           </>
