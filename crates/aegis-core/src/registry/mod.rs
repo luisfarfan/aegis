@@ -8,7 +8,27 @@ use crate::paths::{AegisHome, set_private_file};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::path::Path;
 
-pub const SCHEMA_VERSION: i64 = 1;
+/// 1.1.0: granular, expiring approvals bound to a service contract version; human-approved
+/// run profiles (the authority for agent `aegis run`); devices for encrypted transfer.
+const SCHEMA_V2: &str = r#"
+ALTER TABLE access_requests ADD COLUMN service_operation TEXT;
+ALTER TABLE access_requests ADD COLUMN method TEXT;
+ALTER TABLE access_requests ADD COLUMN target_sha256 TEXT;
+ALTER TABLE access_requests ADD COLUMN expires_at TEXT;
+CREATE TABLE run_profiles(
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, profile TEXT NOT NULL, environment TEXT NOT NULL,
+  manifest_path TEXT NOT NULL, mapping TEXT NOT NULL, command TEXT NOT NULL, sha256 TEXT NOT NULL,
+  approved_at TEXT NOT NULL, approved_by TEXT NOT NULL, revoked_at TEXT,
+  UNIQUE(project, profile, environment));
+CREATE TABLE devices(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, recipient TEXT NOT NULL, verify_key TEXT NOT NULL,
+  added_at TEXT NOT NULL, revoked_at TEXT, last_seq INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE device_grants(
+  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, pattern TEXT NOT NULL,
+  PRIMARY KEY(device_id, pattern));
+"#;
+
+pub const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -203,13 +223,19 @@ impl Registry {
             let tx = self.conn.transaction()?;
             tx.execute_batch(SCHEMA_V1)?;
             tx.execute(
-                "INSERT INTO meta(key,value) VALUES('schema_version', ?1)",
-                params![SCHEMA_VERSION.to_string()],
+                "INSERT INTO meta(key,value) VALUES('schema_version', '1')",
+                [],
             )?;
             tx.execute(
                 "INSERT INTO meta(key,value) VALUES('created_at', ?1)",
                 params![crate::paths::now_rfc3339()],
             )?;
+            tx.commit()?;
+        }
+        if version < 2 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(SCHEMA_V2)?;
+            tx.execute("UPDATE meta SET value='2' WHERE key='schema_version'", [])?;
             tx.commit()?;
         }
         Ok(())
@@ -271,7 +297,7 @@ mod tests {
     #[test]
     fn migrates_in_memory() {
         let r = Registry::in_memory().unwrap();
-        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("1"));
+        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("2"));
         assert!(r.local_machine().unwrap() > 0);
     }
     #[test]
@@ -280,6 +306,26 @@ mod tests {
         let p = t.path().join("r.db");
         drop(Registry::open_path(&p, false).unwrap());
         let r = Registry::open_path(&p, false).unwrap();
-        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("1"));
+        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("2"));
+    }
+    #[test]
+    fn migrates_a_v1_database() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("r.db");
+        {
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch(SCHEMA_V1).unwrap();
+            c.execute(
+                "INSERT INTO meta(key,value) VALUES('schema_version','1')",
+                [],
+            )
+            .unwrap();
+        }
+        let r = Registry::open_path(&p, false).unwrap();
+        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("2"));
+        r.conn
+            .execute("SELECT expires_at, target_sha256 FROM access_requests", [])
+            .ok();
+        r.conn.prepare("SELECT id FROM run_profiles").unwrap();
     }
 }

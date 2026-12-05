@@ -1,0 +1,12 @@
+# Backup findings on the audited commit f0060d5 (synthetic values)
+1) restore with ONLY the independent recovery identity:
+error: decryption failed (wrong identity?)
+2) restore with the vault identity; status of the session revoked after the backup:
+['active']
+
+# Same script after the fix (aegis-backup/2)
+1) restore with ONLY the independent recovery identity:
+permissions were not restored: 1 sessions revoked, 0 access requests expired, 0 run profiles and 0 devices to re-approve
+export the new identity now: `aegis key export`
+2) restore with the vault identity; status of the session revoked after the backup:
+['revoked']

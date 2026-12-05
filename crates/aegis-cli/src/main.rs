@@ -430,14 +430,15 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
                 "backup.create",
                 Some(&out.display().to_string()),
                 "ok",
-                json!({"secrets": m.secrets}),
+                json!({"secrets": m.secrets, "versions": m.secret_versions, "recipients": m.recipients.len()}),
             );
             ctx.emit(&m, |m| {
                 println!(
-                    "backup written to {} ({} secrets, {} vault files)",
+                    "backup written to {} ({} secrets, {} versions, {} recipients)",
                     out.display(),
                     m.secrets,
-                    m.vault_files
+                    m.secret_versions,
+                    m.recipients.len()
                 );
                 println!("the identity is NOT included: keep `aegis key export` output separately");
             })?;
@@ -479,9 +480,17 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             let r = aegis_core::backup::restore(&ctx.home, &from, identity.trim(), backend)?;
             ctx.emit(&r, |r| {
                 println!(
-                    "restored {} files into {}; {} secrets verified",
-                    r.restored_files, r.home, r.verified_secrets
-                )
+                    "restored {} files into {}; {} secrets / {} versions verified with a new vault identity",
+                    r.restored_files, r.home, r.verified_secrets, r.verified_versions
+                );
+                println!(
+                    "permissions were not restored: {} sessions revoked, {} access requests expired, {} run profiles and {} devices to re-approve",
+                    r.revoked_sessions, r.expired_requests, r.revoked_profiles, r.suspended_devices
+                );
+                if let Some(p) = &r.policy_sha256 {
+                    println!("the restored policy is {}…; review it before issuing sessions (`aegis policy show`)", &p[..12]);
+                }
+                println!("export the new identity now: `aegis key export`");
             })?;
             Ok(0)
         }

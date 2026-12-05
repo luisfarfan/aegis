@@ -79,10 +79,26 @@ impl std::fmt::Debug for Vault {
 }
 
 fn keychain_account(home: &AegisHome) -> String {
-    // One keychain item per AEGIS_HOME (tests and multiple homes must not collide).
+    // One keychain item per AEGIS home. Homes created by 1.1+ carry a random id in
+    // keys/keychain-id (so a home built in a temporary directory, e.g. by restore, keeps its
+    // items when moved); 1.0 homes fall back to a hash of the path.
+    if let Ok(id) = std::fs::read_to_string(home.keys_dir().join("keychain-id"))
+        && let id = id.trim()
+        && !id.is_empty()
+        && id.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return format!("identity:{id}");
+    }
     format!(
         "identity:{}",
         crate::fingerprint::sha256_hex(home.root().to_string_lossy().as_bytes())[..16].to_owned()
+    )
+}
+
+fn write_keychain_id(home: &AegisHome) -> Result<()> {
+    write_atomic(
+        &home.keys_dir().join("keychain-id"),
+        uuid::Uuid::new_v4().simple().to_string().as_bytes(),
     )
 }
 
@@ -383,11 +399,11 @@ pub fn decrypt_with_passphrase(passphrase: &str, ciphertext: &[u8]) -> Result<Ze
     Ok(out)
 }
 
-struct HomeLock {
+pub(crate) struct HomeLock {
     _file: std::fs::File,
 }
 
-fn lock_home(home: &AegisHome) -> Result<HomeLock> {
+pub(crate) fn lock_home(home: &AegisHome) -> Result<HomeLock> {
     use std::os::unix::io::AsRawFd;
     let f = std::fs::OpenOptions::new()
         .create(true)
@@ -414,6 +430,7 @@ impl Vault {
                 .with_hint("use `aegis key rotate` to change keys"));
         }
         let _l = lock_home(home)?;
+        write_keychain_id(home)?;
         let id = age::pq::Identity::generate();
         store_slot_verified(home, backend, &Slot::Active, &id)?;
         // public recipient is not secret; kept for encrypt-only callers (backups, other machines)
@@ -726,6 +743,11 @@ impl Vault {
         Ok(slots.len())
     }
 
+    /// Decrypt one vault blob with any loaded identity (backup).
+    pub(crate) fn decrypt_blob(&self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        decrypt_with(&self.identities(), ciphertext)
+    }
+
     /// Export the identity wrapped with a passphrase (age scrypt) for offline recovery.
     pub fn export_identity(&self, passphrase: &str) -> Result<Vec<u8>> {
         if passphrase.chars().count() < 12 {
@@ -758,6 +780,40 @@ fn collect_age_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Create the keys of a home being restored: a **new** identity (the backup's identity or a
+/// recovery identity is only used to read the backup, never installed), a new file-digest
+/// key and the backend marker. Returns the new recipient.
+pub(crate) fn init_keys_for_restore(
+    home: &AegisHome,
+    backend: KeyBackend,
+) -> Result<age::pq::Recipient> {
+    home.ensure_dirs()?;
+    write_keychain_id(home)?;
+    let id = age::pq::Identity::generate();
+    store_slot_verified(home, backend, &Slot::Active, &id)?;
+    let r = id.to_public();
+    write_atomic(
+        &home.keys_dir().join("recipient.txt"),
+        r.to_string().as_bytes(),
+    )?;
+    write_atomic(
+        &home.keys_dir().join("scan.key"),
+        hex::encode(Fingerprinter::random_key()).as_bytes(),
+    )?;
+    bump_generation(home)?;
+    write_atomic(
+        &home.keys_dir().join("backend"),
+        backend.as_str().as_bytes(),
+    )?;
+    Ok(r)
+}
+
+/// Remove every key slot of a home that is being discarded (failed restore).
+pub(crate) fn discard_keys(home: &AegisHome, backend: KeyBackend) {
+    let _ = delete_slot(home, backend, &Slot::Active);
+    let _ = delete_slot(home, backend, &Slot::Pending);
 }
 
 /// Install an identity into a fresh home (used by restore).
