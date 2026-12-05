@@ -7,7 +7,7 @@ exclude = ["studio/src-tauri"]
 version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/aegis-secrets/aegis"
+repository = "https://github.com/luisfarfan/aegis"
 rust-version = "1.94"
 authors = ["AEGIS contributors"]
 

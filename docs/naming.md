@@ -22,8 +22,9 @@ and npm it is impossible.
 - The workspace crates are `aegis-core`, `aegis-gateway`, `aegis-mcp` and `aegis-cli`, all
   marked `publish = false`. They **cannot be published under these names**.
 - The binary is `aegis`, which is fine locally but may collide with other tools on `PATH`.
-- `Cargo.toml`'s `repository = "https://github.com/aegis-secrets/aegis"` is a **placeholder**.
-  No repository was created.
+- The source repository is <https://github.com/luisfarfan/aegis> (public since 2026-12-05).
+  `Cargo.toml`'s `repository` points there. No crate, npm package or release has been
+  published.
 - The Studio bundle identifier is `dev.aegis.studio`.
 - JSON schema `$id`s use the reserved `aegis.invalid` domain on purpose.
 
