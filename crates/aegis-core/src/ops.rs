@@ -767,19 +767,30 @@ pub fn doctor(home: &AegisHome) -> Vec<Check> {
     ));
     match vault::read_backend(home) {
         Ok(b) => {
-            let iso = if b == vault::KeyBackend::Keychain {
-                "keychain"
-            } else {
-                "none"
-            };
             v.push(c("key_backend", Some(true), b.as_str().into()));
+            // Neither backend separates agents that run as this user (ADR 0014): the keychain
+            // protects the identity at rest and from other users, not from same-user processes.
             v.push(c(
                 "agent_isolation",
-                if iso == "none" { None } else { Some(true) },
-                if iso == "none" {
-                    "identity is a file readable by any process of this user: agents running as you could decrypt the vault (see THREAT_MODEL A1/A2)".into()
+                None,
+                if b == vault::KeyBackend::Keychain {
+                    "same-user: the keychain protects the identity at rest, but agents running as this user are not isolated; use separate-user mode (docs/isolation.md)".into()
                 } else {
-                    "identity in the OS keychain (per-application access control)".into()
+                    "same-user: the identity is a file readable by every process of this user; use separate-user mode (docs/isolation.md)".into()
+                },
+            ));
+            let require = Registry::open(home)
+                .ok()
+                .and_then(|r| crate::policy::active(&r).ok())
+                .map(|p| p.require_isolation)
+                .unwrap_or(false);
+            v.push(c(
+                "require_isolation",
+                if require { Some(true) } else { None },
+                if require {
+                    "the policy refuses agent requests that do not come from another OS user".into()
+                } else {
+                    "not set: agents running as this user are served (check an agent's view with `aegis doctor --connect`)".into()
                 },
             ));
         }

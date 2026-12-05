@@ -406,6 +406,7 @@ fn invoke_goes_through_gateway_and_never_returns_credential() {
         allow_weak_isolation: true,
         allowed_uids: vec![],
         max_connections: 4,
+        shared_socket: false,
     })
     .unwrap();
     let sock = t.home.socket_path();
@@ -445,4 +446,85 @@ fn invoke_goes_through_gateway_and_never_returns_credential() {
     assert!(events.iter().any(|e| e.action == "service.invoke"));
     let dump = serde_json::to_string(&events).unwrap();
     assert!(!dump.contains(CANARY_DEV));
+}
+
+/// Connect mode (ADR 0014): the MCP process never opens AEGIS_HOME; the gateway executes the
+/// tools with `aegis_mcp::execute_tool`, and `require_isolation` stops local-mode servers.
+#[test]
+fn connect_mode_forwards_tools_and_require_isolation_stops_local_mode() {
+    let t = setup();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    let sock = t.home.socket_path();
+    let (home, s3) = (t.home.clone(), sock.clone());
+    let gw = aegis_gateway::server::Gateway::new(aegis_gateway::server::GatewayConfig {
+        home: t.home.clone(),
+        allow_weak_isolation: true,
+        allowed_uids: vec![],
+        max_connections: 4,
+        shared_socket: false,
+    })
+    .unwrap()
+    .with_tool_handler(std::sync::Arc::new(move |token, tool, args| {
+        aegis_mcp::execute_tool(home.clone(), s3.clone(), token, tool, args)
+    }));
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let s2 = sock.clone();
+    rt.spawn(async move {
+        gw.serve(&s2, async {
+            let _ = rx.await;
+        })
+        .await
+        .unwrap()
+    });
+    for _ in 0..100 {
+        if sock.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut remote = Server::connect(sock.clone(), Some(Zeroizing::new(t.token.clone())));
+    let r = call(&mut remote, "secrets_search", json!({"query": "llm"}));
+    assert_eq!(r["isError"], false, "{r}");
+    assert!(r.to_string().contains(DEV_REF), "{r}");
+    let r = call(&mut remote, "secrets_describe", json!({"ref": PROD_REF}));
+    assert_eq!(
+        r["isError"], true,
+        "production stays denied through the gateway: {r}"
+    );
+    let r = send(
+        &mut remote,
+        modern(
+            "tools/call",
+            json!({"name": "no_such_tool", "arguments": {}}),
+        ),
+    );
+    assert!(
+        r["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Unknown tool")
+    );
+    let mut bad = Server::connect(sock.clone(), Some(Zeroizing::new("aegis_s_bogus".into())));
+    assert_eq!(
+        call(&mut bad, "secrets_search", json!({"query": "llm"}))["isError"],
+        true
+    );
+
+    // with require_isolation, a local-mode server (same user, opens AEGIS_HOME) refuses
+    let reg = Registry::open(&t.home).unwrap();
+    aegis_core::policy::apply(&reg, &format!("require_isolation: true\n{POLICY}"), "admin")
+        .unwrap();
+    let mut local = server(&t);
+    let r = call(&mut local, "secrets_search", json!({"query": "llm"}));
+    assert_eq!(r["isError"], true);
+    assert!(r.to_string().contains("separate-user"), "{r}");
+    // and the gateway refuses this caller too, because it has the gateway's own UID
+    let r = call(&mut remote, "secrets_search", json!({"query": "llm"}));
+    assert_eq!(r["isError"], true);
+    assert!(r.to_string().contains("separate-user"), "{r}");
+    let _ = tx.send(());
 }

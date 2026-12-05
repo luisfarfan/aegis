@@ -70,6 +70,10 @@ pub struct Policy {
     pub version: u32,
     #[serde(default = "default_deny")]
     pub default: Effect,
+    /// Refuse every agent request that does not come from another OS user than the one that
+    /// owns `AEGIS_HOME` (separate-user mode, ADR 0014).
+    #[serde(default)]
+    pub require_isolation: bool,
     #[serde(default)]
     pub rules: Vec<Rule>,
 }
@@ -83,6 +87,7 @@ impl Default for Policy {
         Policy {
             version: 1,
             default: Effect::Deny,
+            require_isolation: false,
             rules: vec![],
         }
     }

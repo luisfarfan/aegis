@@ -11,4 +11,4 @@ pub mod net;
 pub mod protocol;
 pub mod server;
 
-pub use protocol::{InvokeRequest, InvokeResponse};
+pub use protocol::{InvokeRequest, InvokeResponse, PlaneRequest, PlaneResponse};

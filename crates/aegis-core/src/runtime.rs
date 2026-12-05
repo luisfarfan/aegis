@@ -196,6 +196,16 @@ pub fn plan_snapshot(
     Ok(plan)
 }
 
+/// Names of the parent variables a run inherits: the profile's list or the default
+/// allowlist, limited to what is set in this process.
+pub fn inherited_names(list: Option<&[String]>) -> Vec<String> {
+    list.map(<[String]>::to_vec)
+        .unwrap_or_else(|| DEFAULT_INHERIT.iter().map(|s| s.to_string()).collect())
+        .into_iter()
+        .filter(|k| std::env::var_os(k).is_some())
+        .collect()
+}
+
 impl RunPlan {
     /// The variables to inject (for transfer from the custodian to the agent-side runner).
     pub fn into_vars(self) -> Vec<(String, SecretValue)> {
@@ -207,10 +217,15 @@ impl RunPlan {
         vars: Vec<(String, SecretValue)>,
         inherited: Vec<String>,
     ) -> Self {
+        let injected: Vec<String> = vars.iter().map(|(k, _)| k.clone()).collect();
+        let inherited = inherited
+            .into_iter()
+            .filter(|k| !injected.contains(k))
+            .collect();
         RunPlan {
             project,
             environment,
-            injected: vars.iter().map(|(k, _)| k.clone()).collect(),
+            injected,
             skipped_brokered: vec![],
             skipped_optional_missing: vec![],
             inherited,

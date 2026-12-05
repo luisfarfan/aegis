@@ -1,0 +1,52 @@
+== build (rust-toolchain.toml pin)
+aegis 1.0.0; Linux 7.2.9-orbstack-00391-g2b298d05fbd4; 0=root
+== users
+custodian aegis uid=999; agent uid=1000; intruder uid=1001
+== synthetic workspace (agent-owned, readable by the custodian)
+== custodian: init, inventory, policy, service, session
+drwxr-xr-x aegis aegis /run/aegis
+srw-rw-rw- aegis aegis /run/aegis/gateway.sock
+drwx------ aegis aegis /var/lib/aegis
+drwx------ aegis aegis /var/lib/aegis/home
+== 1. the agent cannot reach the vault, the identity or the registry
+PASS  agent lists the custodian home -> ls: cannot open directory '/var/lib/aegis': Permission denied
+PASS  agent reads the identity file -> cat: /var/lib/aegis/home/keys/identity.txt: Permission denied
+PASS  agent opens the registry -> cat: /var/lib/aegis/home/registry.db: Permission denied
+PASS  agent runs the CLI against the custodian home -> error: AEGIS is not initialized
+hint: run `aegis init`
+PASS  agent approves a request with the admin CLI -> error: AEGIS is not initialized
+hint: run `aegis init`
+PASS  agent creates a session with the admin CLI -> error: AEGIS is not initialized
+hint: run `aegis init`
+PASS  agent changes the policy -> error: AEGIS is not initialized
+hint: run `aegis init`
+PASS  agent reads the gateway's environment -> cat: /proc/621/environ: Permission denied
+PASS  agent reads the gateway's memory -> dd: failed to open '/proc/621/mem': Permission denied
+       ptrace_scope=0; different UID => no ptrace without CAP_SYS_PTRACE
+== 2. the agent plane works without any access to AEGIS_HOME
+PASS  doctor --connect -> [ok  ] gateway                  /run/aegis/gateway.sock (aegis 1.0.0)
+[ok  ] isolation                separate-user: this process is uid 1000, the gateway uid 999
+[ok  ] home_unreachable         AEGIS
+[ok  ] gateway                  /run/aegis/gateway.sock (aegis 1.0.0)
+[ok  ] isolation                separate-user: this process is uid 1000, the gateway uid 999
+[ok  ] home_unreachable         AEGIS_HOME, keys, registry and vault are not readable by this user
+[ok  ] require_isolation        the policy refuses agent requests from the gateway's own user
+[ok  ] session                  agent lab-agent until 2026-12-06T00:16:52Z
+PASS  MCP secrets_search through the gateway -> {"hidden_by_policy": 0, "note": "metadata only; values are never returned", "results": [{"detail": "credential aegis-canary []", "environments": ["development"], "id": "aegis://app/development/api/tok
+PASS  MCP describe of a production ref -> {"error": "denied: outside the session scope"}
+PASS  MCP services_invoke (credential attached by the gateway, scrubbed) -> {"headers": {"content-type": "application/json"}, "json": {"echo_authorization": "Bearer [REDACTED:aegis]", "path": "/v1/models"}, "ok": true, "redactions": 1, "request_id": "gw_7eb3ff4ec32939b1", "st
+PASS  agent run before a human approves the profile -> error: profile 'smoke' of project 'app' (development) is not approved for agents
+PASS  agent run of the approved profile -> agent run: API_TOKEN injected (29 chars), PORT=8080
+PASS  agent run of another command -> error: this profile only allows its pinned command (approved snapshot)
+== 3. who may connect
+PASS  intruder (not allowlisted) uses the socket -> [fail] gateway                  connection from an unauthorized local user (forbidden_peer)
+PASS  custodian-user MCP in local mode (require_isolation) -> {"error": "denied: the policy requires separate-user isolation; run the MCP server as `aegis mcp --connect <gateway socket>` from the agent's own OS user (docs/
+PASS  same-user caller through the gateway (require_isolation) -> error: the policy requires separate-user isolation: agents must connect from another OS user (docs/isolation.md)
+PASS  unknown admin request kind on the socket -> {'code': 'invalid_request', 'message': 'request is not a valid gateway request'}
+== 4. revocation
+PASS  revoked session: MCP -> {"error": "session ses_25f835037d4d has been revoked"}
+PASS  revoked session: run -> error: session ses_25f835037d4d has been revoked
+== 5. canary sweep (the agent saw lengths, never values)
+PASS  canary absent from agent-visible output and gateway log
+audit chain valid (20 events)
+== result: 0 failure(s)

@@ -136,6 +136,9 @@ pub enum Command {
         /// Show what would be injected (names only) without running
         #[arg(long)]
         dry_run: bool,
+        /// Agent on another OS user: ask the gateway at this socket (env AEGIS_GATEWAY_SOCKET)
+        #[arg(long, env = "AEGIS_GATEWAY_SOCKET")]
+        connect: Option<PathBuf>,
         #[arg(last = true)]
         argv: Vec<String>,
     },
@@ -143,7 +146,11 @@ pub enum Command {
     #[command(subcommand)]
     Providers(ProvidersCmd),
     /// Check installation, permissions and isolation
-    Doctor,
+    Doctor {
+        /// Check an agent's view of a gateway instead (separate-user mode)
+        #[arg(long)]
+        connect: Option<PathBuf>,
+    },
     /// Vault identity management
     #[command(subcommand)]
     Key(KeyCmd),
@@ -192,6 +199,10 @@ pub enum Command {
     Mcp {
         #[arg(long)]
         token_file: Option<PathBuf>,
+        /// Forward every tool call to the gateway at this socket; never open AEGIS_HOME
+        /// (agent on another OS user, ADR 0014). Env: AEGIS_GATEWAY_SOCKET
+        #[arg(long, env = "AEGIS_GATEWAY_SOCKET")]
+        connect: Option<PathBuf>,
     },
     /// Audit log
     #[command(subcommand)]
@@ -450,6 +461,12 @@ pub enum GatewayCmd {
         allow_weak_isolation: bool,
         #[arg(long)]
         socket: Option<PathBuf>,
+        /// Let these local users connect (separate-user mode). Needs --socket outside
+        /// AEGIS_HOME, in a directory only the gateway user can write.
+        #[arg(long)]
+        allow_user: Vec<String>,
+        #[arg(long)]
+        allow_uid: Vec<u32>,
     },
     /// Invoke a service operation (session token from AEGIS_SESSION_TOKEN)
     Invoke {

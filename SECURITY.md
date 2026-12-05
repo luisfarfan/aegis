@@ -44,8 +44,9 @@ has, do not rely on it as the only control protecting critical production secret
 
 ## Hardening checklist for users
 
-- Use the Keychain backend (`aegis init --backend keychain`) before brokering
-  `sensitivity: high` services, and keep agents in a sandbox that cannot read `AEGIS_HOME`.
+- Run AEGIS in separate-user mode (docs/isolation.md) and set `require_isolation: true` in
+  the policy before giving agents access to anything that matters. The keychain backend
+  protects the identity at rest; it does not isolate agents running as your user.
 - Give agents short sessions (`--ttl`), scoped with `--project`, `--env` and `--service`.
 - Keep `require_approval: true` on agent rules that invoke services with side effects.
 - Run `aegis audit verify` and `aegis doctor` regularly.

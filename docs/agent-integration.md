@@ -79,15 +79,16 @@ Brokered entries are never injected, in any mode.
 
 These limits come from THREAT_MODEL A1/T2/T3.
 
-- **Same-user isolation is weak.** An agent with a shell running as your user can read
-  `keys/identity.txt` when the file backend is used, unset agent markers, and call
-  human-only commands. AEGIS's guards stop *careless* agents and prompt-injected tool calls,
-  not a determined process running as you. For strong separation:
-  - use the **Keychain backend** (macOS asks before other apps read the item);
-  - run the agent in a sandbox or container that does not mount `AEGIS_HOME`, or as another OS
-    user that cannot read it. Running the *gateway* as a separate OS user is designed for
-    (peer-UID allowlist and `separate-user` isolation in `aegis-gateway`), but **v1's CLI does
-    not expose it**: the socket is 0600 and `gateway serve` admits only its own UID.
+- **Same-user mode is not isolation.** An agent with a shell running as your user can do
+  four things: read `keys/identity.txt` (file backend), read the keychain item once it is
+  allowed, unset agent markers, and call human-only commands. The guards stop *careless*
+  agents and prompt-injected tool calls, not a determined process running as you. For a
+  real boundary, use **separate-user mode**
+  ([isolation.md](isolation.md), ADR 0014):
+  - a custodian user owns `AEGIS_HOME` and runs the gateway;
+  - agents run as another user with `aegis mcp --connect <socket>` and
+    `aegis run --connect <socket>`;
+  - the policy sets `require_isolation: true`.
 - **Approvals are only as good as the human reading them.** The request shows target,
   operation, environment and the agent's stated reason. Read it.
 - **A brokered credential can still be misused within its allowlist.** Scope the upstream

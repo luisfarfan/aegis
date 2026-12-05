@@ -47,13 +47,19 @@ Assets, in order of value:
   gateway, or read `registry.db`. AEGIS cannot protect secrets from a compromised account
   or from an agent that runs with the same permissions as the store. We say so loudly
   (`aegis doctor`, gateway startup banner, this document).
-* **A2 — Meaningful agent isolation requires one of:** (a) the identity stored in the macOS
-  Keychain / Secret Service with an access-control prompt, (b) the gateway running as a
-  different OS user than the agent (designed in `aegis-gateway`, **not configurable from the
-  v1 CLI**), or (c) the agent running in a sandbox/container that
-  cannot see `AEGIS_HOME`. `aegis doctor` reports which isolation level is in effect and the
-  gateway refuses services marked `sensitivity: high` unless isolation is at least
-  `keychain` or `separate-user` (override: `--allow-weak-isolation`, audited).
+* **A2 — Agent isolation means another OS user (ADR 0014).** AEGIS isolates an agent only
+  when the agent runs as a different OS user than the custodian that owns `AEGIS_HOME`. In
+  that setup the agent uses the gateway's agent plane (`aegis mcp --connect`,
+  `aegis run --connect`), and the kernel denies it the vault, the identity, the registry
+  and the gateway's memory. A sandbox or container that cannot see `AEGIS_HOME` is
+  equivalent. The keychain backend is **not** isolation from same-user agents: it
+  protects the identity at rest and from other users. `aegis doctor` and
+  `aegis doctor --connect` report the mode in effect. Two settings refuse anything that
+  does not come from another UID: the gateway refuses `sensitivity: high` services, and
+  `require_isolation: true` in the policy refuses every agent request (override for the
+  first: `--allow-weak-isolation`, audited). Certified on Linux with real users
+  (`docs/evidence/1.1.0/isolation-linux.txt`); the macOS run is pending external
+  certification.
 * **A3 — The OS, kernel, root and the human administrator are trusted.** A compromised
   admin or root is out of scope.
 * **A4 — Crypto primitives are not ours.** age (hybrid ML-KEM-768 + X25519 recipients via
@@ -72,7 +78,7 @@ Legend: **M** = mitigated (control + test), **P** = partially mitigated, **O** =
 | T3 | **Malicious generated code** run via `aegis run` reads the injected env | O (by design) / P | Env injection is *not* isolation. Only `access: runtime` entries for the resolved project+environment are injected; inherited env filtered to an allowlist; profiles pin the command. Documented in docs/agent-integration.md. | `run_injects_only_authorized` (also asserts the parent env is cleared) |
 | T4 | **Compromised dependency** (supply chain) | P | Small dependency set, `cargo deny` (advisories, licenses, sources), lockfile committed, no install scripts in Studio beyond pinned npm deps, `npm audit` in CI | `deny.toml`, certification report |
 | T5 | **Credential theft from disk** (vault, backups) | M | Values only stored age-encrypted (0600 files, 0700 dirs); identity in keychain or 0600 file; SQLite stores no plaintext values (canary scan of the DB in tests) | `vault_roundtrip_and_versions`, `canary_not_in_sqlite` |
-| T6 | **Same-user process reads the store** | O | See A1. Mitigation is deployment guidance (keychain, separate user, sandbox). | doctor output |
+| T6 | **Same-user process reads the store** | M (separate-user) / O (same-user) | Separate-user mode: custodian-owned 0700 home, agent plane on an allowlisted socket, no admin requests on the socket, `require_isolation` (ADR 0014). Same-user mode stays open (A1). | `lab/isolation/run.sh` (23 checks, CI job `isolation`), `require_isolation_refuses_every_same_user_request` |
 | T7 | **Reading environment variables** of a process launched with secrets (`/proc/<pid>/environ`, `ps eww`) | P | Secrets are never passed in argv; `aegis run` uses `execve` env only for the child; values never in shell history (no secret CLI args: `aegis import` reads from files or stdin). Same-user env reading remains possible (A1). | design rule; CLI `secret_put_from_stdin_and_list` |
 | T8 | **Leaks via logs / tracing** | M | No `Debug`/`Display` for secret types (`SecretValue` prints `[REDACTED]`); tracing never receives values; audit `details` built from whitelisted fields; canary scan over logs/audit/db/artifacts | `secret_value_debug_redacted`, e2e canary sweep |
 | T9 | **Leaks via crash dumps / core files** | P | `aegis run`/gateway set `RLIMIT_CORE=0` on Unix; buffers holding values use `zeroize` on drop where we own them. We do **not** claim memory is guaranteed wiped (allocator copies, OS swap, HTTP client buffers). | `set_no_core_dumps` |

@@ -6,6 +6,9 @@
 //! Security properties (THREAT_MODEL T13–T18):
 //! * there is no tool that returns a secret value and no tool that runs commands;
 //! * the process never unlocks the vault: brokered calls go to the gateway socket;
+//! * in connect mode (`aegis mcp --connect`, ADR 0014) the process does not touch
+//!   `AEGIS_HOME` at all: every tool call is executed by the gateway, which runs as another
+//!   OS user;
 //! * every call is authenticated with a human-issued session token and authorized
 //!   against the session scope and the active policy;
 //! * every result passes an output guard that withholds anything matching a credential
@@ -39,6 +42,10 @@ pub struct Server {
     pub(crate) token: Option<Zeroizing<String>>,
     pub(crate) socket: PathBuf,
     legacy_version: Option<String>,
+    /// Forward every tool call to the gateway instead of opening `AEGIS_HOME`.
+    remote: bool,
+    /// The caller was verified to run as another OS user (set by the gateway).
+    pub(crate) isolated: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -81,6 +88,21 @@ impl Server {
             token,
             socket,
             legacy_version: None,
+            remote: false,
+            isolated: false,
+        }
+    }
+
+    /// Connect mode: tool calls are executed by the gateway at `socket`; this process never
+    /// opens `AEGIS_HOME` (ADR 0014).
+    pub fn connect(socket: PathBuf, token: Option<Zeroizing<String>>) -> Self {
+        Self {
+            home: AegisHome::at(PathBuf::from("/nonexistent/aegis-connect-mode")),
+            token,
+            socket,
+            legacy_version: None,
+            remote: true,
+            isolated: false,
         }
     }
 
@@ -201,13 +223,41 @@ impl Server {
     }
 
     fn call(&self, name: &str, args: Value) -> Value {
-        let (payload, is_error) = match tools::call(self, name, args) {
+        let result = if self.remote {
+            self.forward(name, args)
+        } else {
+            tools::call(self, name, args)
+        };
+        let (payload, is_error) = match result {
             Ok(v) => (v, false),
             Err(m) => (json!({"error": m}), true),
         };
         let (payload, is_error) = guard_output(payload, is_error);
         let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
         json!({"content": [{"type": "text", "text": text}], "structuredContent": payload, "isError": is_error})
+    }
+
+    fn forward(&self, name: &str, args: Value) -> Result<Value, String> {
+        if !tools::exists(name) {
+            return Err(format!("unknown tool: {name}"));
+        }
+        let token = self.token.as_ref().ok_or(
+            "no AEGIS session: the administrator must create one and set AEGIS_SESSION_TOKEN for this MCP server",
+        )?;
+        let resp = aegis_gateway::client::plane(
+            &self.socket,
+            &aegis_gateway::PlaneRequest::Tool {
+                session_token: token.to_string(),
+                tool: name.to_string(),
+                arguments: args,
+            },
+            std::time::Duration::from_secs(90),
+        )?;
+        match (resp.result, resp.error) {
+            (Some(v), None) if resp.ok => Ok(v),
+            (_, Some(e)) => Err(e.message),
+            _ => Err("invalid response from the gateway".into()),
+        }
     }
 
     /// Serve newline-delimited JSON-RPC over stdin/stdout. Diagnostics go to stderr only.
@@ -264,4 +314,37 @@ pub fn guard_output(payload: Value, is_error: bool) -> (Value, bool) {
         );
     }
     (payload, is_error)
+}
+
+/// Execute one tool for an agent connected to the gateway from another OS user (ADR 0014).
+/// The gateway installs this as its tool handler; the output guard runs here, on the
+/// custodian side, before anything crosses the socket.
+pub fn execute_tool(
+    home: AegisHome,
+    socket: PathBuf,
+    token: &str,
+    name: &str,
+    args: Value,
+) -> Result<Value, String> {
+    let server = Server {
+        home,
+        token: Some(Zeroizing::new(token.to_string())),
+        socket,
+        legacy_version: None,
+        remote: false,
+        isolated: true,
+    };
+    let (payload, is_error) = match tools::call(&server, name, args) {
+        Ok(v) => guard_output(v, false),
+        Err(m) => guard_output(json!({"error": m}), true),
+    };
+    if is_error {
+        Err(payload
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("error")
+            .to_string())
+    } else {
+        Ok(payload)
+    }
 }

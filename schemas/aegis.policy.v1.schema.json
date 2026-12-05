@@ -9,6 +9,10 @@
   "properties": {
     "version": { "const": 1 },
     "default": { "enum": ["deny", "allow"], "default": "deny" },
+    "require_isolation": {
+      "type": "boolean", "default": false,
+      "description": "Refuse agent requests that do not come from another OS user than the owner of AEGIS_HOME (ADR 0014)"
+    },
     "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } }
   },
   "$defs": {

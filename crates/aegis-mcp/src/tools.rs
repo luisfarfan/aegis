@@ -240,6 +240,21 @@ pub fn call(server: &Server, name: &str, args: Value) -> Result<Value, String> {
         );
         return Err("no AEGIS session: the administrator must create one with `aegis session create --agent <name>` and set AEGIS_SESSION_TOKEN for this MCP server".into());
     };
+    if !server.isolated
+        && aegis_core::policy::active(&reg)
+            .map(|p| p.require_isolation)
+            .unwrap_or(true)
+    {
+        let _ = audit::record(
+            &reg,
+            &Actor::unknown(),
+            &format!("mcp.{name}"),
+            None,
+            "denied",
+            json!({"reason": "isolation required"}),
+        );
+        return Err("denied: the policy requires separate-user isolation; run the MCP server as `aegis mcp --connect <gateway socket>` from the agent's own OS user (docs/isolation.md)".into());
+    }
     let session = match session::authenticate(&reg, token) {
         Ok(s) => s,
         Err(e) => {

@@ -1,7 +1,9 @@
 //! Gateway server.
 
 use crate::net::{GuardedResolver, is_public};
-use crate::protocol::{InvokeRequest, InvokeResponse, MAX_REQUEST_LINE};
+use crate::protocol::{
+    InvokeRequest, InvokeResponse, MAX_REQUEST_LINE, PlaneRequest, PlaneResponse,
+};
 use aegis_core::audit::{self, Actor};
 use aegis_core::error::Error;
 use aegis_core::paths::AegisHome;
@@ -40,7 +42,15 @@ pub struct GatewayConfig {
     /// Additional UIDs allowed to connect (default: only the gateway's own UID).
     pub allowed_uids: Vec<u32>,
     pub max_connections: usize,
+    /// The socket lives outside `AEGIS_HOME` and is reachable by other local users
+    /// (separate-user mode, ADR 0014). Who may use it is still decided by `allowed_uids`.
+    pub shared_socket: bool,
 }
+
+/// Executes an MCP tool for an agent that connected over the socket (installed by the CLI,
+/// which links `aegis-mcp`): `(session token, tool name, arguments)`.
+pub type ToolHandler =
+    Arc<dyn Fn(&str, &str, serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync>;
 
 struct State {
     cfg: GatewayConfig,
@@ -51,6 +61,7 @@ struct State {
     service_limits: Mutex<HashMap<String, Arc<Semaphore>>>,
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
     clients: Mutex<HashMap<(bool, bool), reqwest::Client>>,
+    tool_handler: Option<ToolHandler>,
 }
 
 pub struct Gateway {
@@ -75,10 +86,22 @@ impl Gateway {
                 service_limits: Mutex::new(HashMap::new()),
                 buckets: Mutex::new(HashMap::new()),
                 clients: Mutex::new(HashMap::new()),
+                tool_handler: None,
             }),
         })
     }
 
+    /// Serve MCP tool calls from agents that connect over the socket (`aegis mcp --connect`).
+    pub fn with_tool_handler(mut self, h: ToolHandler) -> Self {
+        if let Some(st) = Arc::get_mut(&mut self.state) {
+            st.tool_handler = Some(h);
+        }
+        self
+    }
+
+    /// Where the identity is kept. This is **not** agent isolation: a keychain item is
+    /// readable by any process of the same user that the keychain lets in (ADR 0014). Only a
+    /// caller with a different UID than the gateway is isolated.
     pub fn isolation(&self) -> Isolation {
         self.state.vault.lock().unwrap().isolation()
     }
@@ -90,7 +113,11 @@ impl Gateway {
         shutdown: impl std::future::Future<Output = ()>,
     ) -> aegis_core::Result<()> {
         if let Some(dir) = socket.parent() {
-            aegis_core::paths::ensure_private_dir(dir)?;
+            if self.state.cfg.shared_socket {
+                check_shared_dir(dir)?;
+            } else {
+                aegis_core::paths::ensure_private_dir(dir)?;
+            }
         }
         if socket.exists() {
             if UnixStream::connect(socket).await.is_ok() {
@@ -102,7 +129,13 @@ impl Gateway {
         }
         let listener = UnixListener::bind(socket)
             .map_err(|e| aegis_core::error::io_ctx(e, "cannot bind", socket))?;
-        aegis_core::paths::set_private_file(socket)?;
+        if self.state.cfg.shared_socket {
+            // reachable by other users; the peer UID allowlist and the session token decide
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))?;
+        } else {
+            aegis_core::paths::set_private_file(socket)?;
+        }
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
@@ -125,6 +158,21 @@ impl Gateway {
         let _ = std::fs::remove_file(socket);
         Ok(())
     }
+}
+
+/// A shared socket's directory must belong to the gateway user and must not be writable by
+/// anyone else, or another user could replace the socket with their own.
+fn check_shared_dir(dir: &std::path::Path) -> aegis_core::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let md = std::fs::symlink_metadata(dir)
+        .map_err(|e| aegis_core::error::io_ctx(e, "cannot use socket directory", dir))?;
+    if !md.is_dir() || md.uid() != own_uid() || md.mode() & 0o022 != 0 {
+        return Err(Error::denied(format!(
+            "socket directory {} must be a directory owned by the gateway user and writable only by it (e.g. 0755)",
+            dir.display()
+        )));
+    }
+    Ok(())
 }
 
 impl State {
@@ -166,6 +214,24 @@ async fn handle(st: Arc<State>, mut stream: UnixStream) {
         Ok(Err(_)) => InvokeResponse::err(&rid, "invalid_request", "could not read request"),
         Ok(Ok(n)) if n > MAX_REQUEST_LINE => {
             InvokeResponse::err(&rid, "too_large", "request exceeds the gateway limit")
+        }
+        Ok(Ok(_)) if is_plane(&buf) => {
+            let r = match serde_json::from_str::<PlaneRequest>(buf.trim_end()) {
+                Err(_) => PlaneResponse::err(
+                    &rid,
+                    "invalid_request",
+                    "request is not a valid gateway request",
+                ),
+                Ok(req) => {
+                    buf.clear();
+                    process_plane(&st, req, peer, &rid).await
+                }
+            };
+            let mut v = serde_json::to_vec(&r).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
+            v.push(b'\n');
+            let _ = wr.write_all(&v).await;
+            let _ = wr.shutdown().await;
+            return;
         }
         Ok(Ok(_)) => match serde_json::from_str::<InvokeRequest>(buf.trim_end()) {
             Err(_) => InvokeResponse::err(
@@ -252,17 +318,14 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
     let home = st.cfg.home.clone();
     let token = req.session_token.clone();
     let service = req.service.clone();
-    let isolation = if peer_uid != st.own_uid {
-        Isolation::SeparateUser
-    } else {
-        st.vault.lock().unwrap().isolation()
-    };
+    let isolation = peer_isolation(st, peer_uid);
     let allow_weak = st.cfg.allow_weak_isolation;
     let st2 = st.clone();
     let prep = tokio::task::spawn_blocking(move || -> Result<(Prepared, Option<(aegis_core::providers::ProviderConfig, String)>), (Actor, Error)> {
         let reg = Registry::open(&home).map_err(|e| (Actor::unknown(), e))?;
         let session = aegis_core::session::authenticate(&reg, &token).map_err(|e| (Actor::unknown(), e))?;
         let actor = Actor { kind: session.kind, name: session.principal.clone(), session_id: Some(session.id.clone()) };
+        require_isolation(&reg, isolation).map_err(|e| (actor.clone(), e))?;
         let manifest = aegis_core::services::get(&reg, &service).map_err(|e| (actor.clone(), e))?;
         let decision = aegis_core::session::authorize(
             &reg,
@@ -280,7 +343,7 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
             return Err((actor, Error::denied(decision.reason)));
         }
         if manifest.sensitivity == Sensitivity::High && isolation == Isolation::None && !allow_weak {
-            return Err((actor, Error::denied("service is marked sensitivity: high but the gateway has no agent isolation (file identity, same user)")));
+            return Err((actor, Error::denied("service is marked sensitivity: high but the caller runs as the gateway's own user (no separate-user isolation)")));
         }
         let remote = aegis_core::secrets::remote_target(&reg, &manifest.credential.reference).map_err(|e| (actor.clone(), e))?;
         let (secret, remote_cfg) = match remote {
@@ -375,6 +438,239 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
             "duration_ms": started.elapsed().as_millis() as u64, "error": resp.error.as_ref().map(|e| e.code.clone())}),
     );
     resp
+}
+
+/// Isolation the gateway can vouch for: only a caller with another UID is isolated from the
+/// vault. The keychain does not separate processes of the same user (ADR 0014).
+fn peer_isolation(st: &State, peer_uid: u32) -> Isolation {
+    if peer_uid != st.own_uid {
+        Isolation::SeparateUser
+    } else {
+        Isolation::None
+    }
+}
+
+/// `require_isolation: true` in the policy refuses every agent request that does not come
+/// from another OS user.
+fn require_isolation(reg: &Registry, iso: Isolation) -> aegis_core::Result<()> {
+    if iso != Isolation::SeparateUser && aegis_core::policy::active(reg)?.require_isolation {
+        return Err(Error::denied(
+            "the policy requires separate-user isolation: agents must connect from another OS user (docs/isolation.md)",
+        ));
+    }
+    Ok(())
+}
+
+fn is_plane(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line.trim_end())
+        .ok()
+        .and_then(|v| v.as_object().map(|o| o.contains_key("kind")))
+        .unwrap_or(false)
+}
+
+async fn process_plane(
+    st: &Arc<State>,
+    req: PlaneRequest,
+    peer_uid: u32,
+    rid: &str,
+) -> PlaneResponse {
+    let iso = peer_isolation(st, peer_uid);
+    let home = st.cfg.home.clone();
+    match req {
+        PlaneRequest::Hello { session_token } => {
+            let own = st.own_uid;
+            let res = tokio::task::spawn_blocking(move || {
+                let reg = Registry::open(&home).ok();
+                let require = reg
+                    .as_ref()
+                    .and_then(|r| aegis_core::policy::active(r).ok())
+                    .map(|p| p.require_isolation)
+                    .unwrap_or(false);
+                let session = match (session_token, reg.as_ref()) {
+                    (Some(t), Some(reg)) => match aegis_core::session::authenticate(reg, &t) {
+                        Ok(s) => serde_json::json!({"valid": true, "id": s.id, "principal": s.principal, "kind": s.kind.as_str(), "expires_at": s.expires_at}),
+                        Err(e) => serde_json::json!({"valid": false, "error": e.message}),
+                    },
+                    _ => serde_json::Value::Null,
+                };
+                serde_json::json!({
+                    "version": aegis_core::VERSION,
+                    "isolation": match iso { Isolation::SeparateUser => "separate-user", _ => "same-user" },
+                    "gateway_uid": own,
+                    "peer_uid": peer_uid,
+                    "home": home.root().display().to_string(),
+                    "require_isolation": require,
+                    "session": session,
+                })
+            })
+            .await;
+            match res {
+                Ok(v) => PlaneResponse::ok(rid, v),
+                Err(_) => PlaneResponse::err(rid, "internal", "internal error"),
+            }
+        }
+        PlaneRequest::Tool {
+            session_token,
+            tool,
+            arguments,
+        } => {
+            // A brokered call is executed here, with the caller's own UID, rather than by the
+            // tool handler: the handler would reach the gateway again as the gateway's user and
+            // lose the caller's isolation (found by the separate-user certification).
+            if tool == "services_invoke" {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    service: String,
+                    operation: String,
+                    #[serde(default)]
+                    path_params: BTreeMap<String, String>,
+                    #[serde(default)]
+                    query: BTreeMap<String, String>,
+                    #[serde(default)]
+                    headers: BTreeMap<String, String>,
+                    #[serde(default)]
+                    body: Option<serde_json::Value>,
+                }
+                let a: Args = match serde_json::from_value(arguments) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        return PlaneResponse::err(
+                            rid,
+                            "tool_error",
+                            format!("invalid arguments: {e}"),
+                        );
+                    }
+                };
+                let resp = process(
+                    st,
+                    InvokeRequest {
+                        session_token,
+                        service: a.service,
+                        operation: a.operation,
+                        path_params: a.path_params,
+                        query: a.query,
+                        headers: a.headers,
+                        body: a.body,
+                    },
+                    peer_uid,
+                    rid,
+                )
+                .await;
+                return match &resp.error {
+                    Some(e) => PlaneResponse::err(
+                        rid,
+                        &e.code,
+                        if e.code == "denied" || e.code == "forbidden_peer" {
+                            format!("denied: {} ({})", e.message, e.code)
+                        } else {
+                            format!("{} ({})", e.message, e.code)
+                        },
+                    ),
+                    None => PlaneResponse::ok(rid, serde_json::to_value(&resp).unwrap_or_default()),
+                };
+            }
+            let Some(h) = st.tool_handler.clone() else {
+                return PlaneResponse::err(
+                    rid,
+                    "unsupported",
+                    "this gateway does not serve MCP tools",
+                );
+            };
+            let res = tokio::task::spawn_blocking(move || {
+                let reg = Registry::open(&home).map_err(|e| e.message)?;
+                require_isolation(&reg, iso).map_err(|e| format!("denied: {}", e.message))?;
+                drop(reg);
+                h(&session_token, &tool, arguments)
+            })
+            .await;
+            match res {
+                Ok(Ok(v)) => PlaneResponse::ok(rid, v),
+                Ok(Err(m)) => PlaneResponse::err(
+                    rid,
+                    if m.starts_with("denied") {
+                        "denied"
+                    } else {
+                        "tool_error"
+                    },
+                    m,
+                ),
+                Err(_) => PlaneResponse::err(rid, "internal", "internal error"),
+            }
+        }
+        PlaneRequest::Run {
+            session_token,
+            project,
+            profile,
+            environment,
+            argv,
+        } => {
+            let st2 = st.clone();
+            let handle = tokio::runtime::Handle::current();
+            let res = tokio::task::spawn_blocking(move || -> aegis_core::Result<serde_json::Value> {
+                let reg = Registry::open(&home)?;
+                let s = aegis_core::session::authenticate(&reg, &session_token)?;
+                let actor = Actor {
+                    kind: s.kind,
+                    name: s.principal.clone(),
+                    session_id: Some(s.id.clone()),
+                };
+                let authorized = require_isolation(&reg, iso).and_then(|_| {
+                    aegis_core::profiles::authorize_agent_run(&reg, &s, &project, &profile, &environment, &argv)
+                });
+                let p = match authorized {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = audit::record(&reg, &actor, "runtime.inject", Some(&project), "denied",
+                            serde_json::json!({"profile": profile, "environment": environment, "via": "gateway", "reason": e.message}));
+                        return Err(e);
+                    }
+                };
+                let plan = aegis_core::runtime::plan_snapshot(&p, |r| {
+                    match aegis_core::secrets::remote_target(&reg, r)? {
+                        None => {
+                            let vault = st2.current_vault()?;
+                            aegis_core::secrets::read_vault_value(&reg, &vault, r)
+                        }
+                        Some((provider, ext)) => {
+                            let cfg = aegis_core::providers::get(&reg, &provider)?;
+                            handle.block_on(aegis_core::providers::read(&cfg, &ext))
+                        }
+                    }
+                })?;
+                let _ = audit::record(&reg, &actor, "runtime.inject", Some(&p.project), "ok",
+                    serde_json::json!({"profile": p.profile, "environment": p.environment, "snapshot": p.sha256, "injected": plan.injected, "via": "gateway", "isolation": "separate-user"}));
+                let injected = plan.injected.clone();
+                let mut vars = serde_json::Map::new();
+                for (k, v) in plan.into_vars() {
+                    vars.insert(k, serde_json::Value::String(v.expose_str().unwrap_or_default().to_string()));
+                }
+                Ok(serde_json::json!({
+                    "project": p.project,
+                    "profile": p.profile,
+                    "environment": p.environment,
+                    "snapshot": p.sha256,
+                    "command": p.command,
+                    "inherit_env": p.inherit_env,
+                    "injected": injected,
+                    "vars": vars,
+                }))
+            })
+            .await;
+            match res {
+                Ok(Ok(v)) => PlaneResponse::ok(rid, v),
+                Ok(Err(e)) => {
+                    let r = denied(rid, &e);
+                    let err = r.error.unwrap_or(crate::protocol::GatewayError {
+                        code: "internal".into(),
+                        message: "internal error".into(),
+                    });
+                    PlaneResponse::err(rid, &err.code, err.message)
+                }
+                Err(_) => PlaneResponse::err(rid, "internal", "internal error"),
+            }
+        }
+    }
 }
 
 fn bad(rid: &str, m: impl Into<String>) -> InvokeResponse {

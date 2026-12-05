@@ -11,7 +11,7 @@ use aegis_core::session::{self, Scope};
 use aegis_core::vault::{KeyBackend, Vault};
 use aegis_gateway::client;
 use aegis_gateway::server::{Gateway, GatewayConfig};
-use aegis_gateway::{InvokeRequest, InvokeResponse};
+use aegis_gateway::{InvokeRequest, InvokeResponse, PlaneRequest, PlaneResponse};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -157,8 +157,12 @@ fn setup() -> Env {
         allow_weak_isolation: true,
         allowed_uids: vec![],
         max_connections: 16,
+        shared_socket: false,
     })
-    .unwrap();
+    .unwrap()
+    .with_tool_handler(std::sync::Arc::new(|token, tool, args| {
+        Ok(serde_json::json!({"tool": tool, "args": args, "token_len": token.len()}))
+    }));
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let sock = socket.clone();
     rt.spawn(async move {
@@ -486,4 +490,205 @@ fn running_gateway_follows_a_key_rotation() {
         e.mock.requests().last().unwrap().header("authorization"),
         Some(format!("Bearer {CANARY}").as_str())
     );
+}
+
+// ------------------------------------------------------------------ agent plane (ADR 0014)
+
+impl Env {
+    fn plane(&self, r: &PlaneRequest) -> PlaneResponse {
+        let resp = client::plane(&self.socket, r, Duration::from_secs(20)).unwrap();
+        let raw = serde_json::to_string(&resp).unwrap();
+        assert!(!raw.contains(CANARY), "canary leaked to the agent: {raw}");
+        resp
+    }
+    fn tool(&self, name: &str) -> PlaneResponse {
+        self.plane(&PlaneRequest::Tool {
+            session_token: self.token.clone(),
+            tool: name.into(),
+            arguments: serde_json::json!({"query": "x"}),
+        })
+    }
+    fn run(&self) -> PlaneResponse {
+        self.plane(&PlaneRequest::Run {
+            session_token: self.token.clone(),
+            project: "acme".into(),
+            profile: "test".into(),
+            environment: "development".into(),
+            argv: vec![],
+        })
+    }
+}
+
+fn plane_code(r: &PlaneResponse) -> &str {
+    r.error.as_ref().map(|e| e.code.as_str()).unwrap_or("")
+}
+
+#[test]
+fn hello_reports_same_user_and_the_session() {
+    let e = setup();
+    let r = e.plane(&PlaneRequest::Hello {
+        session_token: Some(e.token.clone()),
+    });
+    assert!(r.ok);
+    let h = r.result.unwrap();
+    assert_eq!(
+        h["isolation"], "same-user",
+        "a caller with the gateway's UID is never isolated"
+    );
+    assert_eq!(h["gateway_uid"], h["peer_uid"]);
+    assert_eq!(h["session"]["valid"], true);
+    assert_eq!(h["session"]["principal"], "test-agent");
+    assert_eq!(h["require_isolation"], false);
+    let r = e.plane(&PlaneRequest::Hello {
+        session_token: Some("aegis_s_bogus".into()),
+    });
+    assert_eq!(r.result.unwrap()["session"]["valid"], false);
+}
+
+#[test]
+fn tool_calls_reach_the_handler_and_unapproved_runs_are_denied() {
+    let e = setup();
+    let r = e.tool("secrets_search");
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.result.unwrap()["tool"], "secrets_search");
+    let r = e.run();
+    assert!(!r.ok);
+    assert_eq!(plane_code(&r), "denied");
+    assert!(r.error.unwrap().message.contains("not approved"));
+    // an invalid token never reaches a profile lookup
+    let r = e.plane(&PlaneRequest::Run {
+        session_token: "aegis_s_bogus".into(),
+        project: "acme".into(),
+        profile: "test".into(),
+        environment: "development".into(),
+        argv: vec![],
+    });
+    assert!(!r.ok);
+}
+
+#[test]
+fn malformed_plane_requests_are_rejected() {
+    let e = setup();
+    for raw in [
+        r#"{"kind":"admin","op":"session.create"}"#,
+        r#"{"kind":"tool","session_token":"t","tool":"x","arguments":{},"extra":1}"#,
+        r#"{"kind":"run"}"#,
+    ] {
+        use std::io::{BufRead, BufReader, Write};
+        let mut s = std::os::unix::net::UnixStream::connect(&e.socket).unwrap();
+        s.write_all(raw.as_bytes()).unwrap();
+        s.write_all(b"\n").unwrap();
+        let mut out = String::new();
+        BufReader::new(s).read_line(&mut out).unwrap();
+        let r: PlaneResponse = serde_json::from_str(&out).unwrap();
+        assert!(!r.ok);
+        assert_eq!(plane_code(&r), "invalid_request", "{raw}");
+    }
+}
+
+#[test]
+fn require_isolation_refuses_every_same_user_request() {
+    let e = setup();
+    let reg = Registry::open(&e.home).unwrap();
+    aegis_core::policy::apply(&reg, &format!("require_isolation: true\n{POLICY}"), "admin")
+        .unwrap();
+    let r = e.call(&InvokeRequest {
+        path_params: [("id".to_string(), "a1".to_string())].into(),
+        ..e.req("get_item")
+    });
+    assert_eq!(code(&r), "denied", "{r:?}");
+    assert!(r.error.unwrap().message.contains("separate-user"));
+    let r = e.tool("secrets_search");
+    assert_eq!(plane_code(&r), "denied");
+    let r = e.run();
+    assert_eq!(plane_code(&r), "denied");
+    assert!(r.error.unwrap().message.contains("separate-user"));
+    // the diagnostic still answers
+    let r = e.plane(&PlaneRequest::Hello {
+        session_token: None,
+    });
+    assert_eq!(r.result.unwrap()["require_isolation"], true);
+}
+
+#[test]
+fn a_shared_socket_needs_a_directory_only_the_gateway_can_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new()
+        .prefix("agws")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let home = AegisHome::at(dir.path().join("h"));
+    Vault::init(&home, KeyBackend::File).unwrap();
+    Registry::open(&home).unwrap();
+    let open = dir.path().join("open");
+    std::fs::create_dir(&open).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let gw = Gateway::new(GatewayConfig {
+        home: home.clone(),
+        allow_weak_isolation: false,
+        allowed_uids: vec![65534],
+        max_connections: 4,
+        shared_socket: true,
+    })
+    .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let r = rt.block_on(gw.serve(&open.join("gw.sock"), async {}));
+    assert!(r.unwrap_err().message.contains("writable only by it"));
+    // 0755, owned by us: accepted, and the socket itself is reachable by other users
+    let ok = dir.path().join("ok");
+    std::fs::create_dir(&ok).unwrap();
+    std::fs::set_permissions(&ok, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sock = ok.join("gw.sock");
+    let sock2 = sock.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let rt2 = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    rt2.spawn(async move {
+        gw.serve(&sock2, async {
+            let _ = rx.await;
+        })
+        .await
+        .unwrap();
+    });
+    for _ in 0..100 {
+        if sock.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o666);
+    let _ = tx.send(());
+}
+
+#[test]
+fn brokered_calls_over_the_agent_plane_keep_the_callers_identity() {
+    // services_invoke from a connected MCP server is executed by the gateway with the
+    // caller's UID, not handed to the tool handler (which would reconnect as the gateway's
+    // own user and lose the caller's isolation).
+    let e = setup();
+    let r = e.plane(&PlaneRequest::Tool {
+        session_token: e.token.clone(),
+        tool: "services_invoke".into(),
+        arguments: serde_json::json!({"service": "mock", "operation": "get_item", "path_params": {"id": "a1"}}),
+    });
+    assert!(r.ok, "{r:?}");
+    let v = r.result.unwrap();
+    assert_eq!(v["status"], 200, "{v}");
+    assert!(
+        v.get("tool").is_none(),
+        "must not go through the tool handler"
+    );
+    let r = e.plane(&PlaneRequest::Tool {
+        session_token: e.token.clone(),
+        tool: "services_invoke".into(),
+        arguments: serde_json::json!({"service": "mock", "operation": "get_item", "smuggled": 1}),
+    });
+    assert_eq!(plane_code(&r), "tool_error");
 }

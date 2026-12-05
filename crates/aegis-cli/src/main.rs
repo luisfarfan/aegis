@@ -30,6 +30,15 @@ pub struct Ctx {
 
 impl Ctx {
     fn reg(&self) -> Result<Registry> {
+        if let Err(e) = std::fs::read_dir(self.home.root())
+            && e.kind() == std::io::ErrorKind::PermissionDenied
+        {
+            return Err(Error::denied(format!(
+                "cannot access {} (permission denied)",
+                self.home.root().display()
+            ))
+            .with_hint("in separate-user mode, agents use the gateway: --connect <socket> or AEGIS_GATEWAY_SOCKET (docs/isolation.md)"));
+        }
         if !self.home.is_initialized() {
             return Err(Error::new(Code::NotInitialized, "AEGIS is not initialized")
                 .with_hint("run `aegis init`"));
@@ -410,10 +419,19 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             project,
             manifest,
             dry_run,
+            connect,
             argv,
-        } => cmd_run(ctx, env, profile, project, manifest, dry_run, argv),
+        } => cmd_run(ctx, env, profile, project, manifest, dry_run, connect, argv),
         Command::Providers(c) => cmd_providers(ctx, c),
-        Command::Doctor => {
+        Command::Doctor {
+            connect: Some(socket),
+        } => {
+            let checks = doctor_connect(&socket);
+            let fail = checks.iter().any(|c| c.status == "fail");
+            ctx.emit(&checks, human::doctor)?;
+            Ok(if fail { 1 } else { 0 })
+        }
+        Command::Doctor { connect: None } => {
             let checks = aegis_core::ops::doctor(&ctx.home);
             let fail = checks.iter().any(|c| c.status == "fail");
             ctx.emit(&checks, human::doctor)?;
@@ -501,7 +519,10 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
         Command::Policy(c) => cmd_policy(ctx, c),
         Command::Service(c) => cmd_service(ctx, c),
         Command::Gateway(c) => cmd_gateway(ctx, c),
-        Command::Mcp { token_file } => {
+        Command::Mcp {
+            token_file,
+            connect,
+        } => {
             if let Some(f) = &token_file {
                 use std::os::unix::fs::PermissionsExt;
                 let mode = std::fs::metadata(f)
@@ -532,7 +553,10 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
                     "aegis mcp: no session token (AEGIS_SESSION_TOKEN); every tool call will be denied"
                 );
             }
-            let mut server = aegis_mcp::Server::new(ctx.home.clone(), token);
+            let mut server = match connect {
+                Some(socket) => aegis_mcp::Server::connect(socket, token),
+                None => aegis_mcp::Server::new(ctx.home.clone(), token),
+            };
             server.run_stdio()?;
             Ok(0)
         }
@@ -872,10 +896,11 @@ fn cmd_run(
     project: Option<String>,
     manifest: Option<PathBuf>,
     dry_run: bool,
+    connect: Option<PathBuf>,
     argv: Vec<String>,
 ) -> Result<i32> {
-    if is_agent_context() {
-        return cmd_run_agent(ctx, env, profile, project, manifest, dry_run, argv);
+    if is_agent_context() || connect.is_some() {
+        return cmd_run_agent(ctx, env, profile, project, manifest, dry_run, connect, argv);
     }
     let reg = ctx.reg()?;
     let path = manifest_path(manifest.as_deref())?;
@@ -978,6 +1003,7 @@ fn cmd_run_agent(
     project: Option<String>,
     manifest: Option<PathBuf>,
     dry_run: bool,
+    connect: Option<PathBuf>,
     argv: Vec<String>,
 ) -> Result<i32> {
     let profile = profile.ok_or_else(|| {
@@ -998,7 +1024,24 @@ fn cmd_run_agent(
                 .and_then(|p| p.environment.clone())
         })
         .ok_or_else(|| Error::invalid("give --env"))?;
-    let reg = ctx.reg()?;
+    if let Some(socket) = connect {
+        return cmd_run_agent_remote(&socket, &project, &profile, &env, dry_run, &argv);
+    }
+    let reg = ctx.reg().map_err(|e| {
+        if e.code == Code::NotInitialized {
+            e.with_hint("an agent on another OS user must use --connect <gateway socket> (or AEGIS_GATEWAY_SOCKET)")
+        } else {
+            e
+        }
+    })?;
+    if aegis_core::policy::active(&reg)
+        .map(|p| p.require_isolation)
+        .unwrap_or(true)
+    {
+        return Err(Error::denied(
+            "the policy requires separate-user isolation: run as the agent's own OS user with --connect <gateway socket>",
+        ));
+    }
     let s = session_from_env(&reg)?;
     let actor = Actor {
         kind: s.kind,
@@ -1034,6 +1077,193 @@ fn cmd_run_agent(
     );
     let argv = p.command.clone();
     finish_run(ctx, reg, vault, plan, &argv, dry_run)
+}
+
+/// Agent on another OS user (ADR 0014): the gateway authorizes the approved profile and
+/// returns its variables; this process never opens `AEGIS_HOME`.
+fn cmd_run_agent_remote(
+    socket: &Path,
+    project: &str,
+    profile: &str,
+    env: &str,
+    dry_run: bool,
+    argv: &[String],
+) -> Result<i32> {
+    let token = Zeroizing::new(
+        std::env::var(aegis_core::session::TOKEN_ENV)
+            .map_err(|_| Error::denied("AEGIS_SESSION_TOKEN is not set"))?,
+    );
+    let resp = aegis_gateway::client::plane(
+        socket,
+        &aegis_gateway::PlaneRequest::Run {
+            session_token: token.to_string(),
+            project: project.into(),
+            profile: profile.into(),
+            environment: env.into(),
+            argv: argv.to_vec(),
+        },
+        std::time::Duration::from_secs(60),
+    )
+    .map_err(Error::unsupported)?;
+    let mut v = match (resp.ok, resp.result, resp.error) {
+        (true, Some(v), _) => v,
+        (_, _, Some(e)) if e.code == "denied" => return Err(Error::denied(e.message)),
+        (_, _, Some(e)) if e.code == "not_found" => return Err(Error::not_found(e.message)),
+        (_, _, Some(e)) => return Err(Error::invalid(format!("{} ({})", e.message, e.code))),
+        _ => return Err(Error::internal("invalid response from the gateway")),
+    };
+    let command: Vec<String> = serde_json::from_value(v["command"].take()).unwrap_or_default();
+    let inherit: Option<Vec<String>> =
+        serde_json::from_value(v["inherit_env"].take()).unwrap_or(None);
+    let mut vars = vec![];
+    if let Some(Value::Object(m)) = v.get_mut("vars").map(Value::take) {
+        for (k, val) in m {
+            if let Value::String(mut s) = val {
+                vars.push((k, SecretValue::from_str_value(&s)));
+                zeroize::Zeroize::zeroize(&mut s);
+            }
+        }
+    }
+    let inherited = aegis_core::runtime::inherited_names(inherit.as_deref());
+    let plan = aegis_core::runtime::RunPlan::from_parts(
+        v["project"].as_str().unwrap_or(project).to_string(),
+        v["environment"].as_str().unwrap_or(env).to_string(),
+        vars,
+        inherited,
+    );
+    if dry_run {
+        println!(
+            "project {} / {} (via gateway, separate user)",
+            plan.project, plan.environment
+        );
+        println!("would inject: {}", plan.injected.join(", "));
+        return Ok(0);
+    }
+    match aegis_core::runtime::exec(plan, &command)? {}
+}
+
+/// `aegis doctor --connect`: what an agent on another OS user can and cannot reach.
+fn doctor_connect(socket: &Path) -> Vec<aegis_core::ops::Check> {
+    let mut v = vec![];
+    let c = |n: &str, ok: Option<bool>, d: String| aegis_core::ops::Check {
+        name: n.into(),
+        status: match ok {
+            Some(true) => "ok",
+            Some(false) => "fail",
+            None => "warn",
+        }
+        .into(),
+        detail: d,
+    };
+    let token = std::env::var(aegis_core::session::TOKEN_ENV).ok();
+    let hello = aegis_gateway::client::plane(
+        socket,
+        &aegis_gateway::PlaneRequest::Hello {
+            session_token: token.clone(),
+        },
+        std::time::Duration::from_secs(10),
+    );
+    let h = match hello {
+        Ok(r) if r.ok => r.result.unwrap_or_default(),
+        Ok(r) => {
+            let e = r
+                .error
+                .map(|e| format!("{} ({})", e.message, e.code))
+                .unwrap_or_default();
+            v.push(c("gateway", Some(false), e));
+            return v;
+        }
+        Err(e) => {
+            v.push(c("gateway", Some(false), e));
+            return v;
+        }
+    };
+    v.push(c(
+        "gateway",
+        Some(true),
+        format!(
+            "{} (aegis {})",
+            socket.display(),
+            h["version"].as_str().unwrap_or("?")
+        ),
+    ));
+    let separate = h["isolation"] == "separate-user";
+    v.push(c(
+        "isolation",
+        Some(separate),
+        if separate {
+            format!(
+                "separate-user: this process is uid {}, the gateway uid {}",
+                h["peer_uid"], h["gateway_uid"]
+            )
+        } else {
+            "same-user: this process runs as the gateway's user and could read the vault directly"
+                .into()
+        },
+    ));
+    if let Some(home) = h["home"].as_str() {
+        let home = Path::new(home);
+        let probes = [
+            home.to_path_buf(),
+            home.join("keys"),
+            home.join("registry.db"),
+            home.join("vault"),
+        ];
+        let readable: Vec<String> = probes
+            .iter()
+            .filter(|p| {
+                if p.is_dir() {
+                    std::fs::read_dir(p).is_ok()
+                } else {
+                    std::fs::File::open(p).is_ok()
+                }
+            })
+            .map(|p| p.display().to_string())
+            .collect();
+        v.push(c(
+            "home_unreachable",
+            Some(readable.is_empty()),
+            if readable.is_empty() {
+                "AEGIS_HOME, keys, registry and vault are not readable by this user".into()
+            } else {
+                format!("readable by this user: {}", readable.join(", "))
+            },
+        ));
+    }
+    v.push(c(
+        "require_isolation",
+        if h["require_isolation"] == true {
+            Some(true)
+        } else {
+            None
+        },
+        if h["require_isolation"] == true {
+            "the policy refuses agent requests from the gateway's own user".into()
+        } else {
+            "the policy does not set `require_isolation: true`; same-user agents are still served"
+                .into()
+        },
+    ));
+    match (&token, h.get("session")) {
+        (None, _) => v.push(c("session", None, "AEGIS_SESSION_TOKEN is not set".into())),
+        (Some(_), Some(s)) if s["valid"] == true => v.push(c(
+            "session",
+            Some(true),
+            format!(
+                "{} {} until {}",
+                s["kind"].as_str().unwrap_or(""),
+                s["principal"].as_str().unwrap_or(""),
+                s["expires_at"].as_str().unwrap_or("")
+            ),
+        )),
+        (Some(_), Some(s)) => v.push(c(
+            "session",
+            Some(false),
+            s["error"].as_str().unwrap_or("invalid").to_string(),
+        )),
+        _ => v.push(c("session", Some(false), "no answer".into())),
+    }
+    v
 }
 
 fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
@@ -1651,32 +1881,54 @@ fn cmd_gateway(ctx: &Ctx, c: GatewayCmd) -> Result<i32> {
         GatewayCmd::Serve {
             allow_weak_isolation,
             socket,
+            allow_user,
+            allow_uid,
         } => {
             human_guard("aegis gateway serve")?;
             ctx.reg()?;
+            let mut uids = allow_uid;
+            for u in &allow_user {
+                uids.push(uid_of(u)?);
+            }
+            let shared = !uids.is_empty();
+            let socket = socket.unwrap_or_else(|| ctx.home.socket_path());
+            if shared && socket.starts_with(ctx.home.root()) {
+                return Err(Error::invalid(
+                    "--allow-user/--allow-uid need --socket outside AEGIS_HOME (e.g. /var/run/aegis/gateway.sock)",
+                ));
+            }
             let gw = aegis_gateway::server::Gateway::new(aegis_gateway::server::GatewayConfig {
                 home: ctx.home.clone(),
                 allow_weak_isolation,
-                allowed_uids: vec![],
+                allowed_uids: uids.clone(),
                 max_connections: 64,
+                shared_socket: shared,
             })?;
-            let socket = socket.unwrap_or_else(|| ctx.home.socket_path());
+            let (home, sock) = (ctx.home.clone(), socket.clone());
+            let gw = gw.with_tool_handler(std::sync::Arc::new(move |token, tool, args| {
+                aegis_mcp::execute_tool(home.clone(), sock.clone(), token, tool, args)
+            }));
             let iso = gw.isolation();
             eprintln!(
-                "aegis gateway listening on {} (isolation: {:?})",
+                "aegis gateway listening on {} (key storage: {:?}; agent users: {})",
                 socket.display(),
-                iso
+                iso,
+                if shared {
+                    uids.iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    "none (same user only)".into()
+                }
             );
-            if iso == aegis_core::vault::Isolation::None {
+            if !shared {
                 eprintln!(
-                    "warning: the vault identity is a file readable by your user; agents running as your user could read it directly."
-                );
-                eprintln!(
-                    "         use the keychain backend or run the gateway as a separate user (docs/agent-integration.md)."
+                    "warning: agents running as your own user are not isolated from the vault, keychain or not (docs/isolation.md)."
                 );
                 if !allow_weak_isolation {
                     eprintln!(
-                        "         services with `sensitivity: high` will be refused (override: --allow-weak-isolation)."
+                        "         services with `sensitivity: high` are refused to same-user callers (override: --allow-weak-isolation)."
                     );
                 }
             }
@@ -1690,7 +1942,7 @@ fn cmd_gateway(ctx: &Ctx, c: GatewayCmd) -> Result<i32> {
                 "gateway.start",
                 Some(&socket.display().to_string()),
                 "ok",
-                json!({"isolation": format!("{iso:?}")}),
+                json!({"key_storage": format!("{iso:?}"), "agent_uids": uids}),
             );
             rt.block_on(gw.serve(&socket, async {
                 let _ = tokio::signal::ctrl_c().await;
@@ -1727,6 +1979,17 @@ fn cmd_gateway(ctx: &Ctx, c: GatewayCmd) -> Result<i32> {
             Ok(if resp.ok { 0 } else { 1 })
         }
     }
+}
+
+fn uid_of(user: &str) -> Result<u32> {
+    let name = std::ffi::CString::new(user).map_err(|_| Error::invalid("invalid user name"))?;
+    // SAFETY: getpwnam takes a NUL-terminated string and returns a pointer into static
+    // storage (or NULL); we read one field immediately.
+    let pw = unsafe { libc::getpwnam(name.as_ptr()) };
+    if pw.is_null() {
+        return Err(Error::not_found(format!("no local user '{user}'")));
+    }
+    Ok(unsafe { (*pw).pw_uid })
 }
 
 fn cmd_audit(ctx: &Ctx, c: AuditCmd) -> Result<i32> {

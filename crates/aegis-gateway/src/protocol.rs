@@ -66,3 +66,63 @@ impl InvokeResponse {
         }
     }
 }
+
+/// Agent-plane requests other than service calls (ADR 0014), tagged with `kind`. They let an
+/// agent that runs as another OS user use AEGIS without any access to `AEGIS_HOME`: the MCP
+/// server forwards tool calls, `aegis run` asks for an approved profile's variables, and
+/// `aegis doctor --connect` asks what isolation the gateway sees. There is no administrative
+/// request: sessions, approvals, policies and keys are only reachable by the custodian user.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PlaneRequest {
+    Hello {
+        #[serde(default)]
+        session_token: Option<String>,
+    },
+    Tool {
+        session_token: String,
+        tool: String,
+        #[serde(default)]
+        arguments: serde_json::Value,
+    },
+    Run {
+        session_token: String,
+        project: String,
+        profile: String,
+        environment: String,
+        #[serde(default)]
+        argv: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PlaneResponse {
+    pub ok: bool,
+    pub request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<GatewayError>,
+}
+
+impl PlaneResponse {
+    pub fn ok(request_id: &str, result: serde_json::Value) -> Self {
+        Self {
+            ok: true,
+            request_id: request_id.into(),
+            result: Some(result),
+            error: None,
+        }
+    }
+    pub fn err(request_id: &str, code: &str, message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            request_id: request_id.into(),
+            result: None,
+            error: Some(GatewayError {
+                code: code.into(),
+                message: message.into(),
+            }),
+        }
+    }
+}
