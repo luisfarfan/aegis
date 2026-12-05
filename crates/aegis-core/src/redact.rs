@@ -32,15 +32,59 @@ pub fn forms(secret: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// Replace every occurrence of any form of every secret in `data`. Returns the number of
-/// replacements.
+/// replacements. Afterwards no form of any secret occurs in `data` (fuzzed: `fuzz/redact`).
 pub fn scrub_bytes(data: &mut Vec<u8>, secrets: &[&[u8]]) -> usize {
+    // Longest forms first across all secrets, so a longer value is replaced before a
+    // substring of it.
+    let mut all: Vec<Vec<u8>> = secrets.iter().flat_map(|s| forms(s)).collect();
+    all.sort();
+    all.dedup();
+    all.sort_by_key(|f| std::cmp::Reverse(f.len()));
     let mut count = 0;
-    for s in secrets {
-        for form in forms(s) {
-            count += replace_all(data, &form, REDACTED.as_bytes());
+    match marker_for(&all) {
+        Some(m) => {
+            for form in &all {
+                count += replace_all(data, form, &m);
+            }
         }
+        // Degenerate: the forms use every byte value. Delete occurrences until none is left
+        // (each pass shrinks the data, so this terminates).
+        None => loop {
+            let k: usize = all.iter().map(|f| replace_all(data, f, b"")).sum();
+            if k == 0 {
+                break;
+            }
+            count += k;
+        },
     }
     count
+}
+
+/// The marker that replaces every form. Normally [`REDACTED`]. If any form
+/// overlaps it (is inside it, contains it, or one's edge is the other's edge), a replacement
+/// could recreate a form next to the surrounding bytes. Then the marker is made of one byte
+/// that no form contains: a remaining occurrence would have to include a marker byte, so
+/// one left-to-right pass per form leaves none.
+fn marker_for(forms: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let m = REDACTED.as_bytes();
+    if !forms.iter().any(|f| overlaps(f, m)) {
+        return Some(m.to_vec());
+    }
+    (b"*#~_=+".iter().copied())
+        .chain(0u8..=255)
+        .find(|b| !forms.iter().any(|f| f.contains(b)))
+        .map(|b| vec![b; 8])
+}
+
+fn overlaps(form: &[u8], m: &[u8]) -> bool {
+    let contains = |hay: &[u8], needle: &[u8]| {
+        needle.len() <= hay.len() && hay.windows(needle.len()).any(|w| w == needle)
+    };
+    if contains(m, form) || contains(form, m) {
+        return true;
+    }
+    (1..m.len().min(form.len()))
+        .any(|k| form[..k] == m[m.len() - k..] || form[form.len() - k..] == m[..k])
 }
 
 pub fn scrub_string(s: &str, secrets: &[&[u8]]) -> (String, usize) {
@@ -116,5 +160,49 @@ mod tests {
             strip_url_credentials("git@github.com:o/r.git"),
             "git@github.com:o/r.git"
         );
+    }
+
+    fn assert_gone(mut data: Vec<u8>, secrets: &[&[u8]]) {
+        scrub_bytes(&mut data, secrets);
+        for s in secrets {
+            for f in forms(s) {
+                assert!(
+                    !data.windows(f.len()).any(|w| w == f.as_slice()),
+                    "form {:?} survived in {:?}",
+                    String::from_utf8_lossy(&f),
+                    String::from_utf8_lossy(&data)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn secret_overlapping_the_marker_does_not_survive() {
+        // Found by the CI fuzz run: a secret inside the marker was recreated by it.
+        assert_gone(b"[REDACTE".to_vec(), &[b"[REDACTE"]);
+        // The marker's last byte followed by the text after the secret.
+        assert_gone(b"]tail-tail".to_vec(), &[b"]tail"]);
+        // The text before the secret followed by the marker's first bytes.
+        assert_gone(b"abc[REabc[RE".to_vec(), &[b"abc[RE"]);
+        // A secret that contains the marker.
+        assert_gone(b"x[REDACTED:aegis]y".to_vec(), &[b"x[REDACTED:aegis]y"]);
+        // Across secrets: the marker used for one must not recreate the other.
+        assert_gone(b"]tail zzzz".to_vec(), &[b"]tail", b"zzzz"]);
+    }
+
+    #[test]
+    fn ordinary_secrets_keep_the_standard_marker() {
+        let (out, n) = scrub_string("k=tok-abcdef12345-synthetic", &[b"tok-abcdef12345-synthetic"]);
+        assert_eq!(n, 1);
+        assert_eq!(out, format!("k={REDACTED}"));
+    }
+
+    #[test]
+    fn secret_with_every_byte_value_is_still_removed() {
+        let secret: Vec<u8> = (0u8..=255).collect();
+        let mut data = b"head".to_vec();
+        data.extend_from_slice(&secret);
+        data.extend_from_slice(b"tail");
+        assert_gone(data, &[&secret]);
     }
 }
