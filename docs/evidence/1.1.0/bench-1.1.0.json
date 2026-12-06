@@ -1,0 +1,219 @@
+{
+  "_lab": {
+    "services": 1000,
+    "files": 6298,
+    "dotenv_files": 4057
+  },
+  "cli start (aegis version)": {
+    "median_ms": 5.39,
+    "p95_ms": 6.63,
+    "runs": 50,
+    "max_rss_mib": 8.2,
+    "note": ""
+  },
+  "cli start (aegis --help)": {
+    "median_ms": 5.66,
+    "p95_ms": 6.54,
+    "runs": 50,
+    "max_rss_mib": 8.2,
+    "note": ""
+  },
+  "scan initial": {
+    "median_ms": 972.6,
+    "runs": 1,
+    "files_seen": 6092,
+    "new": 5069,
+    "occurrences": 32603,
+    "note": "includes parsing, fingerprinting, graph and FTS5 index build"
+  },
+  "scan incremental (no changes)": {
+    "median_ms": 377.12,
+    "p95_ms": 378.82,
+    "runs": 5,
+    "max_rss_mib": 23.8,
+    "note": "mtime/size/inode short-circuit, graph + index rebuild"
+  },
+  "scan incremental (1 file changed)": {
+    "median_ms": 364.28,
+    "runs": 5
+  },
+  "scan rescan max_rss_mib": 23.9,
+  "_registry_db_mib": 13.09,
+  "search STRIPE_SECRET_KEY": {
+    "median_ms": 6.74,
+    "p95_ms": 7.29,
+    "runs": 20,
+    "max_rss_mib": 10.8,
+    "note": ""
+  },
+  "search fuzzy 'proxima stripe'": {
+    "median_ms": 6.28,
+    "p95_ms": 6.65,
+    "runs": 20,
+    "max_rss_mib": 10.7,
+    "note": ""
+  },
+  "describe variable": {
+    "median_ms": 8.08,
+    "p95_ms": 8.87,
+    "runs": 20,
+    "max_rss_mib": 13.0,
+    "note": ""
+  },
+  "validate (resolve aegis.yaml)": {
+    "median_ms": 10.03,
+    "p95_ms": 10.54,
+    "runs": 20,
+    "max_rss_mib": 15.1,
+    "note": "3 vault refs, 1 import, 1 brokered entry, 3 plain values"
+  },
+  "run --dry-run (resolve + plan injection)": {
+    "median_ms": 11.52,
+    "p95_ms": 11.9,
+    "runs": 20,
+    "max_rss_mib": 15.8,
+    "note": ""
+  },
+  "graph impact (secret ref)": {
+    "median_ms": 8.33,
+    "p95_ms": 13.82,
+    "runs": 20,
+    "max_rss_mib": 12.5,
+    "note": ""
+  },
+  "graph duplicates": {
+    "median_ms": 33.39,
+    "p95_ms": 34.58,
+    "runs": 20,
+    "max_rss_mib": 17.4,
+    "note": ""
+  },
+  "status / overview": {
+    "median_ms": 31.79,
+    "p95_ms": 36.87,
+    "runs": 20,
+    "max_rss_mib": 12.8,
+    "note": ""
+  },
+  "mcp first response (spawn + server/discover)": {
+    "median_ms": 7.33,
+    "runs": 1
+  },
+  "mcp secrets_search (persistent session)": {
+    "median_ms": 6.389,
+    "p95_ms": 7.837,
+    "runs": 200,
+    "max_rss_mib": 16.0
+  },
+  "parallel search x1": {
+    "median_wall_ms": 7.7,
+    "runs": 5
+  },
+  "parallel search x8": {
+    "median_wall_ms": 22.0,
+    "runs": 5
+  },
+  "parallel search x32": {
+    "median_wall_ms": 73.4,
+    "runs": 5
+  },
+  "gateway brokered call (unix socket \u2192 loopback upstream)": {
+    "median_ms": 2.679,
+    "p95_ms": 3.249,
+    "runs": 300,
+    "rss_after_mib": 18.7
+  },
+  "direct call to the same upstream (baseline)": {
+    "median_ms": 0.599,
+    "p95_ms": 0.785,
+    "runs": 300
+  },
+  "gateway overhead (median)": {
+    "median_ms": 2.08
+  },
+  "gateway concurrent clients=1": {
+    "calls": 100,
+    "ok": 100,
+    "errors": 0,
+    "first_errors": [],
+    "throughput_per_s": 342.8,
+    "median_ms": 2.829,
+    "p95_ms": 3.442,
+    "audit_events_added": 100,
+    "db_bytes_added": 959960
+  },
+  "gateway concurrent clients=4": {
+    "calls": 400,
+    "ok": 400,
+    "errors": 0,
+    "first_errors": [],
+    "throughput_per_s": 611.4,
+    "median_ms": 6.272,
+    "p95_ms": 8.992,
+    "audit_events_added": 400,
+    "db_bytes_added": 0
+  },
+  "gateway concurrent clients=16": {
+    "calls": 1600,
+    "ok": 1598,
+    "errors": 2,
+    "first_errors": [
+      "AssertionError({'ok': False, 'request_id': 'gw_867ec87db368ab1b', 'redactions': 0, 'error': {'code': 'upstream_unreachab",
+      "AssertionError({'ok': False, 'request_id': 'gw_867ec87dee003239', 'redactions': 0, 'error': {'code': 'upstream_unreachab"
+    ],
+    "throughput_per_s": 543.4,
+    "median_ms": 28.785,
+    "p95_ms": 36.119,
+    "audit_events_added": 1600,
+    "db_bytes_added": 15808440
+  },
+  "gateway rss after concurrency": {
+    "mib": 27.0
+  },
+  "audit growth": {
+    "calls": 2098,
+    "events": 2100,
+    "events_per_call": 1.0,
+    "wal_and_db_bytes_per_call": 7992.6,
+    "note": "registry.db + WAL growth during the run: mostly WAL churn, checkpointed later; see 'audit storage' for the durable size"
+  },
+  "audit verify": {
+    "median_ms": 10.9,
+    "p95_ms": 11.06,
+    "runs": 5,
+    "max_rss_mib": 11.3,
+    "note": "2666 events",
+    "events": 2666,
+    "chain_valid": true
+  },
+  "audit storage": {
+    "events": 2666,
+    "bytes": 1044480,
+    "bytes_per_event": 391.8,
+    "mib_per_100k_events": 37.4,
+    "registry_db_mib_at_end": 13.09
+  },
+  "studio frontend bundle (dist)": {
+    "kib": 328.6
+  },
+  "studio app binary": {
+    "mib": 11.41
+  },
+  "studio startup (spawn to WebKit content process)": {
+    "median_ms": 259.7,
+    "runs": 3,
+    "note": "proxy for window creation; first paint is not instrumented"
+  },
+  "studio app process after 3 s": {
+    "alive": true,
+    "rss_mib": 111.7,
+    "with_webkit_mib": 189.5,
+    "note": "main process, and main plus the WebKit processes it started"
+  },
+  "_machine": {
+    "os": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "cpu_count": 18,
+    "aegis": "aegis 1.1.0"
+  }
+}
