@@ -51,7 +51,9 @@ name = "aegis-fuzz"
 version = "0.0.0"
 dependencies = [
  "aegis-core",
+ "base64 0.22.1",
  "libfuzzer-sys",
+ "serde_json",
 ]
 
 [[package]]

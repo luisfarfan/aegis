@@ -235,7 +235,7 @@ jobs:
       - name: 60 s per target
         working-directory: fuzz
         run: |
-          for t in dotenv manifest policy_service analyze redact; do
+          for t in dotenv manifest policy_service analyze redact redact_forms; do
             cargo +"$FUZZ_TOOLCHAIN" fuzz run "$t" -- -max_total_time=60 -max_len=4096
           done
       - name: keep crash inputs

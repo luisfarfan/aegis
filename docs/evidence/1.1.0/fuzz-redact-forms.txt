@@ -1,0 +1,18 @@
+fuzz target redact_forms (cargo-fuzz 0.13, libFuzzer, nightly), macOS arm64, 2026-12-05
+
+Invariant: after scrub_bytes, a reflection of the secret in raw, base64, Basic
+base64(user:secret) at three alignments, upper-case percent, JSON \uXXXX or HTML numeric
+entity form either no longer appears or contains_encoded flags it (the gateway then withholds
+the response); scrub_json removes the decoded secret from strings and keys; parse_error never
+returns quoted input and stays within 240 characters.
+
+Run 1: stopped on a harness false positive. The serialized JSON `\u0000` followed by "000&"
+contains the 8-byte secret "0000000&", but no decoded string does. The check now inspects the
+decoded strings.
+Run 2: stopped when a random prefix ended in a backslash, turning `\u0004` into `\\u0004`. The
+remaining escapes decode to 7 of the 8 secret bytes. This is the deliberate-transformation case,
+which a scrubber cannot cover, and it is now recorded as residual risk in THREAT_MODEL T25. The
+harness separates the reflection from the random prefix.
+Run 3: Done 618961 runs in 151 second(s); 0 crashes.
+
+CI fuzz-smoke runs the target for 60 s on every push.
