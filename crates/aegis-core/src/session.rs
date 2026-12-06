@@ -216,10 +216,12 @@ pub fn in_scope(patterns: &[String], v: Option<&str>, env: bool) -> bool {
     }
 }
 
-/// Session scope check. A service call is not bound to a project, so the project dimension
-/// does not apply to `service.invoke`; every other dimension applies whenever the scope sets it.
+/// Session scope check. A service is not bound to a project, so the project dimension does
+/// not apply to a request about a service (`service.invoke`, and reading or requesting access
+/// to a service); the session's service list still does. Every other dimension applies
+/// whenever the scope sets it.
 pub fn scope_allows(scope: &Scope, req: &Request) -> bool {
-    let project_applies = req.operation != "service.invoke";
+    let project_applies = req.operation != "service.invoke" && req.service.is_none();
     (!project_applies || in_scope(&scope.projects, req.project.as_deref(), false))
         && in_scope(&scope.environments, req.environment.as_deref(), true)
         && (req.service.is_none() && req.operation != "service.invoke"
@@ -689,6 +691,36 @@ mod tests {
         );
         assert!(authenticate(&reg, "aegis_st_forged").is_err());
         assert!(authenticate(&reg, "not-a-token").is_err());
+    }
+
+    #[test]
+    fn project_scoped_sessions_can_ask_about_services() {
+        let scope = Scope {
+            projects: vec!["shop".into()],
+            environments: vec!["development".into()],
+            ..Default::default()
+        };
+        let mut r = req();
+        r.operation = "access.request".into();
+        r.project = None;
+        r.service = Some("docs-api".into());
+        r.environment = Some("development".into());
+        assert!(scope_allows(&scope, &r), "a service request is not bound to a project");
+        r.environment = Some("production".into());
+        assert!(!scope_allows(&scope, &r), "the environment dimension still applies");
+        r.environment = Some("development".into());
+        r.service = None;
+        r.secret = Some("aegis://other/development/x".into());
+        assert!(!scope_allows(&scope, &r), "a request about a secret keeps the project dimension");
+        let scoped = Scope {
+            services: vec!["other".into()],
+            ..scope
+        };
+        let mut r2 = req();
+        r2.operation = "access.request".into();
+        r2.service = Some("docs-api".into());
+        r2.environment = Some("development".into());
+        assert!(!scope_allows(&scoped, &r2), "the service list still applies");
     }
 
     #[test]
