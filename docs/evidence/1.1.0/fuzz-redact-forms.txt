@@ -15,4 +15,12 @@ which a scrubber cannot cover, and it is now recorded as residual risk in THREAT
 harness separates the reflection from the random prefix.
 Run 3: Done 618961 runs in 151 second(s); 0 crashes.
 
-CI fuzz-smoke runs the target for 60 s on every push.
+Run 4 (CI fuzz-smoke, run 47595813523): stopped on a third harness false positive. The input
+"put>, expected a ma" (quotes stripped) also occurs in the correct output
+"invalid type: string <input>, expected a map", so the substring check fired with no echo.
+The check now requires the exact expected output, which is stronger. The input is kept in
+fuzz/regressions/redact_forms/ and replayed by CI before fuzzing.
+Run 5: Done 412342 runs in 121 second(s); 0 crashes.
+
+CI fuzz-smoke replays fuzz/regressions/<target>/ and then fuzzes each target for 60 s on
+every push.

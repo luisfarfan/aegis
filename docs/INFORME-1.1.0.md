@@ -84,13 +84,17 @@ El registro completo está en
   - inyección en GitHub Actions.
 - **Una sospecha sobre los slots retirados del backend keychain** no pudo reproducirse. El
   backend keychain no tiene tests automáticos (§14).
-- **Dos fallos del fuzzing nuevo eran del arnés, no de AEGIS.** Ambos están documentados en
+- **Tres fallos del fuzzing nuevo eran del arnés, no de AEGIS.** Los tres están documentados en
   `docs/evidence/1.1.0/fuzz-redact-forms.txt`:
   - Un escape `\u0000` serializado, seguido de "000&", forma el secreto de prueba como texto,
     pero ninguna cadena decodificada lo contiene.
   - Una cadena de escapes construida a propósito (`\\u0004…`) entrega 7 de 8 bytes. Esto es el
     caso de un upstream que colabora con el agente, y ningún depurador puede cubrirlo. Quedó
     registrado como riesgo residual (THREAT_MODEL T25).
+  - En el CI, la entrada "put>, expected a ma" coincidía con el texto correcto de la salida
+    ("<input>, expected a map"), sin eco real. La comprobación exige ahora la salida exacta,
+    que es más estricta. La entrada queda en `fuzz/regressions/` y el CI la reproduce antes
+    de cada sesión de fuzzing.
 
 ## 4. Correcciones implementadas
 
@@ -232,7 +236,7 @@ El estado de la ejecución final está en la sección 15.
 | Backup | archivo forjado con triggers SQLite plantados | triggers eliminados; las sesiones siguen revocadas (V3) |
 | Dispositivos | suplantación (id de otro dispositivo, firma propia), paquete para otro destinatario, reproducción, manipulación, remitente desconocido | rechazado sin escribir nada |
 | REIN | un agente que intenta producción, crearse sesiones o aprobar | rechazado (35/35) |
-| Fuzzing | `redact_forms`: invariante del gateway sobre 8 codificaciones, `scrub_json`, `parse_error` | 618.961 ejecuciones, 0 fallos |
+| Fuzzing | `redact_forms`: invariante del gateway sobre 8 codificaciones, `scrub_json`, `parse_error` | 618.961 + 412.342 ejecuciones locales y 60 s por push en CI; 0 fallos de AEGIS |
 
 ## 11. Evidencia visual de Studio
 

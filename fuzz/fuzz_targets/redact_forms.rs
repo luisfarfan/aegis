@@ -69,7 +69,9 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     let quoted = String::from_utf8_lossy(rest).replace(['"', '\'', '`'], "");
     let msg = format!("invalid type: string \"{quoted}\", expected a map");
     let out = aegis_core::redact::parse_error(&msg);
-    assert!(out.chars().count() <= 240);
-    assert!(quoted.len() < 8 || !out.contains(&quoted), "parse_error echoed its input");
+    // With the quotes stripped from the input, the whole quoted span is replaced, so the
+    // output is exactly the template. (A substring check gave a false positive when the input
+    // matched the template's own text, e.g. "put>, expected a ma".)
+    assert_eq!(out, "invalid type: string <input>, expected a map", "parse_error echoed its input");
     let _ = aegis_core::redact::parse_error(&String::from_utf8_lossy(data));
 });
