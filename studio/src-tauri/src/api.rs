@@ -22,10 +22,10 @@ const VIA: Via = Via::Studio;
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Req {
     // --- read
-    Doctor,
-    Overview,
-    Roots,
-    Projects,
+    Doctor {},
+    Overview {},
+    Roots {},
+    Projects {},
     Project {
         project: String,
         environment: Option<String>,
@@ -46,20 +46,20 @@ pub enum Req {
     Impact {
         reference: String,
     },
-    Providers,
-    Leases,
-    Sessions,
-    Requests,
-    Profiles,
-    Shares,
-    Findings,
-    Security,
+    Providers {},
+    Leases {},
+    Sessions {},
+    Requests {},
+    Profiles {},
+    Shares {},
+    Findings {},
+    Security {},
     Audit {
         action: Option<String>,
     },
-    AuditVerify,
-    Policy,
-    ScanProgress,
+    AuditVerify {},
+    Policy {},
+    ScanProgress {},
     Validate {
         project: String,
         environment: Option<String>,
@@ -88,7 +88,7 @@ pub enum Req {
     RootRemove {
         path: String,
     },
-    Scan,
+    Scan {},
     FindingTriage {
         id: i64,
         status: String,
@@ -134,7 +134,7 @@ pub enum Req {
     ProviderSync {
         name: Option<String>,
     },
-    LeasesRevoke,
+    LeasesRevoke {},
     // --- agents
     RequestApprove {
         id: String,
@@ -206,7 +206,7 @@ fn read_small(p: &Path) -> Result<String, String> {
 }
 
 pub fn dispatch(home: &AegisHome, req: Req) -> R {
-    if let Req::Doctor = req {
+    if let Req::Doctor {} = req {
         return to(Ok(ops::doctor(home)));
     }
     if !home.is_initialized() {
@@ -220,7 +220,7 @@ pub fn dispatch(home: &AegisHome, req: Req) -> R {
                 };
                 to(admin::init(home, b, false, VIA))
             }
-            Req::Overview => Ok(json!({"initialized": false})),
+            Req::Overview {} => Ok(json!({"initialized": false})),
             _ => Err("AEGIS is not initialized yet".into()),
         };
     }
@@ -233,14 +233,14 @@ pub fn dispatch(home: &AegisHome, req: Req) -> R {
     let mut reg = Registry::open(home).map_err(|e| e.message)?;
     let r = &reg;
     match req {
-        Req::Doctor | Req::Init { .. } => unreachable!(),
-        Req::Overview => {
+        Req::Doctor {} | Req::Init { .. } => unreachable!(),
+        Req::Overview {} => {
             let mut v = to(ops::overview(r))?;
             v["initialized"] = json!(true);
             Ok(v)
         }
-        Req::Roots => to(aegis_core::discovery::list_roots(r)),
-        Req::Projects => to(ops::projects(r)),
+        Req::Roots {} => to(aegis_core::discovery::list_roots(r)),
+        Req::Projects {} => to(ops::projects(r)),
         Req::Project { project, environment } => {
             let id = project_id(r, &project)?;
             to(ops::project_detail(r, id, env_opt(&environment)))
@@ -275,25 +275,25 @@ pub fn dispatch(home: &AegisHome, req: Req) -> R {
             r,
             &aegis_core::manifest::normalize_ref(&reference).map_err(|e| e.message)?,
         )),
-        Req::Providers => to(aegis_core::providers::list(r)),
-        Req::Leases => to(aegis_core::providers::leases::list(r, false)),
-        Req::Sessions => to(aegis_core::session::list(r, true)),
-        Req::Requests => to(aegis_core::session::list_requests(r, None, None)),
-        Req::Profiles => to(aegis_core::profiles::list(r)),
-        Req::Shares => to(aegis_core::grants::list(r)),
-        Req::Findings => to(ops::findings(r, None, 2000)),
-        Req::Security => to(ops::security_report(r)),
+        Req::Providers {} => to(aegis_core::providers::list(r)),
+        Req::Leases {} => to(aegis_core::providers::leases::list(r, false)),
+        Req::Sessions {} => to(aegis_core::session::list(r, true)),
+        Req::Requests {} => to(aegis_core::session::list_requests(r, None, None)),
+        Req::Profiles {} => to(aegis_core::profiles::list(r)),
+        Req::Shares {} => to(aegis_core::grants::list(r)),
+        Req::Findings {} => to(ops::findings(r, None, 2000)),
+        Req::Security {} => to(ops::security_report(r)),
         Req::Audit { action } => to(audit::query(
             r,
             &audit::AuditQuery { action: action.filter(|a| !a.is_empty()), limit: Some(300), ..Default::default() },
         )),
-        Req::AuditVerify => to(audit::verify_chain(r)),
-        Req::Policy => {
+        Req::AuditVerify {} => to(audit::verify_chain(r)),
+        Req::Policy {} => {
             let info = aegis_core::policy::active_info(r).map_err(|e| e.message)?;
             let p = aegis_core::policy::active(r).map_err(|e| e.message)?;
             Ok(json!({"applied": info, "policy": p}))
         }
-        Req::ScanProgress => Ok(json!({
+        Req::ScanProgress {} => Ok(json!({
             "running": SCANNING.load(Ordering::SeqCst),
             "progress": scan_progress().view(),
         })),
@@ -320,7 +320,7 @@ pub fn dispatch(home: &AegisHome, req: Req) -> R {
         }
         Req::RootAdd { path } => to(admin::add_root(r, &abs(&path)?, &[], false, VIA)),
         Req::RootRemove { path } => to(admin::remove_root(r, Path::new(&path), VIA).map(|_| json!({"removed": path}))),
-        Req::Scan => {
+        Req::Scan {} => {
             if SCANNING.swap(true, Ordering::SeqCst) {
                 return Err("a scan is already running".into());
             }
@@ -360,7 +360,7 @@ pub fn dispatch(home: &AegisHome, req: Req) -> R {
         Req::ProviderRemove { name } => to(admin::remove_provider(r, &name, VIA).map(|_| json!({"removed": name}))),
         Req::ProviderCheck { name } => to(admin::check_provider(r, &name).map(|n| json!({"provider": name, "ok": true, "items": n}))),
         Req::ProviderSync { name } => to(admin::sync_providers(r, name.as_deref(), VIA)),
-        Req::LeasesRevoke => to(admin::revoke_leases(r, VIA).map(|(ok, failed)| json!({"revoked": ok, "failed": failed}))),
+        Req::LeasesRevoke {} => to(admin::revoke_leases(r, VIA).map(|(ok, failed)| json!({"revoked": ok, "failed": failed}))),
         Req::RequestApprove { id, ttl_secs } => to(admin::approve_request(r, &id, ttl_secs, VIA)),
         Req::RequestDeny { id } => to(admin::deny_request(r, &id, VIA)),
         Req::SessionRevoke { id } => to(admin::revoke_session(r, &id, VIA)),

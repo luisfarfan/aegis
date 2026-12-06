@@ -103,6 +103,16 @@ fn ipc_surface_acl_and_operational_flows() {
         call(&main, json!({"cmd": "search", "query": "x", "shell": "id"})).is_err(),
         "unknown field"
     );
+    for extra in [
+        json!({"cmd": "overview", "argv": ["sh"]}),
+        json!({"cmd": "scan", "root": "/"}),
+        json!({"cmd": "leases_revoke", "all": true}),
+    ] {
+        assert!(
+            call(&main, extra.clone()).is_err(),
+            "unknown field on {extra}"
+        );
+    }
     assert!(
         call(
             &main,
