@@ -2,6 +2,7 @@
 //! server, the gateway and AEGIS Studio.
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod admin;
 pub mod audit;
 pub mod backup;
 pub mod discovery;

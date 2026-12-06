@@ -41,6 +41,9 @@ pub enum Command {
         /// Scan only this root
         #[arg(long)]
         root: Option<PathBuf>,
+        /// Report progress on stderr (a status line; JSON lines with --json)
+        #[arg(long)]
+        progress: bool,
     },
     /// Inventory overview
     Status,
@@ -82,6 +85,12 @@ pub enum Command {
         severity: Option<String>,
         #[arg(long, default_value_t = 200)]
         limit: usize,
+        /// Record a review decision for this finding id (with --status)
+        #[arg(long, value_name = "ID")]
+        triage: Option<i64>,
+        /// open | accepted | false_positive
+        #[arg(long, requires = "triage")]
+        status: Option<String>,
     },
     /// Full security report (findings, duplicates, conflicts, broken refs, …)
     Security,
@@ -156,8 +165,12 @@ pub enum Command {
     Key(KeyCmd),
     /// Create an encrypted backup (the identity is never included)
     Backup {
-        #[arg(long)]
-        out: PathBuf,
+        /// Write a new encrypted backup here
+        #[arg(long, conflicts_with = "verify")]
+        out: Option<PathBuf>,
+        /// Check an existing backup with this vault's identities; restores nothing
+        #[arg(long, value_name = "FILE")]
+        verify: Option<PathBuf>,
         /// Additional age recipients (e.g. an offline recovery key)
         #[arg(long)]
         recipient: Vec<String>,

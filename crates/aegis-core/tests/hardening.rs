@@ -44,7 +44,7 @@ fn lab() -> Lab {
 fn scan(l: &Lab) -> (Registry, discovery::ScanReport) {
     let mut reg = Registry::open(&l.home).unwrap();
     discovery::add_root(&reg, &l.root, &[], false).unwrap();
-    let out = aegis_core::ops::scan(&l.home, &mut reg, false, None).unwrap();
+    let out = aegis_core::ops::scan(&l.home, &mut reg, false, None, None).unwrap();
     (reg, out.report)
 }
 
@@ -101,7 +101,8 @@ fn symlink_loop_terminates() {
     std::thread::spawn(move || {
         let mut reg = Registry::open(&home).unwrap();
         discovery::add_root(&reg, &root, &[], false).unwrap();
-        let r = aegis_core::ops::scan(&home, &mut reg, false, None).map(|o| o.report.files_seen);
+        let r =
+            aegis_core::ops::scan(&home, &mut reg, false, None, None).map(|o| o.report.files_seen);
         let _ = tx.send(r.is_ok());
     });
     let ok = rx

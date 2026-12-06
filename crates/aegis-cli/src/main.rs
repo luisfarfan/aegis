@@ -116,14 +116,38 @@ fn report(json: bool, e: &Error) -> i32 {
 /// processes are not a security boundary (THREAT_MODEL A1); this guard stops agents from
 /// approving their own requests by accident or by instruction.
 fn human_guard(what: &str) -> Result<()> {
-    // The message does not list the variables found: it is not a checklist of what to unset.
-    if !aegis_core::runtime::agent_markers_present().is_empty() {
-        return Err(Error::denied(format!(
-            "`{what}` must be run by a human: an agent environment was detected"
-        ))
-        .with_hint("run it yourself in a terminal; agents ask for access with `aegis access request` / the MCP tools"));
-    }
-    Ok(())
+    aegis_core::admin::require_human(what)
+}
+
+const VIA: aegis_core::admin::Via = aegis_core::admin::Via::Cli;
+
+/// Print scan progress on stderr until the scan finishes: one status line on a terminal,
+/// JSON lines with `--json`. Counts only, never paths or values.
+fn progress_reporter(
+    p: std::sync::Arc<aegis_core::discovery::ScanProgress>,
+    json_lines: bool,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let tty = std::io::stderr().is_terminal();
+        loop {
+            let v = p.view();
+            if json_lines {
+                eprintln!("{}", json!({ "progress": v }));
+            } else if tty {
+                eprint!(
+                    "\r{:<9} root {}/{}  files {}/{}   ",
+                    v.phase, v.roots_done, v.roots_total, v.files_done, v.files_total
+                );
+            }
+            if v.phase == "done" {
+                if tty && !json_lines {
+                    eprintln!();
+                }
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    })
 }
 
 fn confirm(prompt: &str, yes: bool) -> Result<()> {
@@ -245,18 +269,21 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             force_file,
         } => cmd_init(ctx, backend, force_file),
         Command::Roots(c) => cmd_roots(ctx, c),
-        Command::Scan { gitleaks, root } => {
+        Command::Scan {
+            gitleaks,
+            root,
+            progress,
+        } => {
             let mut reg = ctx.reg()?;
-            let out = aegis_core::ops::scan(&ctx.home, &mut reg, gitleaks, root)?;
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "inventory.scan",
-                None,
-                "ok",
-                json!({"files": out.report.files_seen, "new": out.report.new, "updated": out.report.updated}),
-            );
-            ctx.emit(&out, human::scan)?;
+            let counters = std::sync::Arc::new(aegis_core::discovery::ScanProgress::default());
+            let reporter = progress.then(|| progress_reporter(counters.clone(), ctx.json));
+            let out =
+                aegis_core::admin::scan(&ctx.home, &mut reg, gitleaks, root, Some(&counters), VIA);
+            counters.finish();
+            if let Some(h) = reporter {
+                let _ = h.join();
+            }
+            ctx.emit(&out?, human::scan)?;
             Ok(0)
         }
         Command::Status => {
@@ -321,8 +348,21 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             Ok(0)
         }
         Command::Graph(c) => cmd_graph(ctx, c),
-        Command::Findings { severity, limit } => {
+        Command::Findings {
+            severity,
+            limit,
+            triage,
+            status,
+        } => {
             let reg = ctx.reg()?;
+            if let Some(id) = triage {
+                let status = status.ok_or_else(|| {
+                    Error::invalid("--triage needs --status open|accepted|false_positive")
+                })?;
+                let f = aegis_core::admin::triage_finding(&reg, id, &status, VIA)?;
+                ctx.emit(&f, |f| println!("finding {} is now {}", f.id, f.status))?;
+                return Ok(0);
+            }
             let f = aegis_core::ops::findings(&reg, severity.as_deref(), limit)?;
             ctx.emit(&f, human::findings)?;
             Ok(0)
@@ -345,43 +385,18 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
         } => {
             let reg = ctx.reg()?;
             let dir = dir.unwrap_or(std::env::current_dir()?);
-            let r = aegis_core::manifest::normalize_ref(&reference)?;
-            if !aegis_core::secrets::exists(&reg, &r)? {
-                return Err(Error::not_found(format!("unknown secret reference {r}"))
-                    .with_hint("import it first (`aegis import dotenv` or `aegis secret put`)"));
-            }
             let access = Access::parse(&access)
                 .ok_or_else(|| Error::invalid("access must be runtime, value or brokered"))?;
-            let pid = aegis_core::ops::project_for_path(&reg, &dir)?;
-            let name = match pid {
-                Some(id) => aegis_core::ops::projects(&reg)?
-                    .into_iter()
-                    .find(|p| p.id == id)
-                    .map(|p| p.name)
-                    .unwrap_or_default(),
-                None => dir
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "project".into()),
-            };
-            let out = aegis_core::ops::bind(
+            let out = aegis_core::admin::bind(
+                &reg,
                 &dir,
-                &name,
                 &key,
-                &r,
+                &reference,
                 access,
                 env.as_deref(),
                 service.as_deref(),
+                VIA,
             )?;
-            let _ = aegis_core::ops::sync_manifests(&reg);
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "manifest.bind",
-                Some(&r),
-                "ok",
-                json!({"key": key}),
-            );
             ctx.emit(&out, human::pretty)?;
             Ok(0)
         }
@@ -438,19 +453,37 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             Ok(if fail { 1 } else { 0 })
         }
         Command::Key(c) => cmd_key(ctx, c),
-        Command::Backup { out, recipient } => {
-            human_guard("aegis backup")?;
+        Command::Backup {
+            out: None,
+            verify: Some(file),
+            ..
+        } => {
             let reg = ctx.reg()?;
             let v = ctx.vault()?;
-            let m = aegis_core::backup::create(&ctx.home, &reg, &v, &out, &recipient)?;
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "backup.create",
-                Some(&out.display().to_string()),
-                "ok",
-                json!({"secrets": m.secrets, "versions": m.secret_versions, "recipients": m.recipients.len()}),
-            );
+            let c = aegis_core::admin::verify_backup(&reg, &v, &file, VIA)?;
+            let ok = c.readable_vault_files == c.vault_files;
+            ctx.emit(&c, |c| {
+                println!(
+                    "{}: {} backup of {} ({} secrets, {} versions); {}/{} vault files decrypt with this vault",
+                    file.display(),
+                    c.manifest.format,
+                    c.manifest.created_at,
+                    c.manifest.secrets,
+                    c.manifest.secret_versions,
+                    c.readable_vault_files,
+                    c.vault_files
+                )
+            })?;
+            Ok(if ok { 0 } else { Code::Crypto.exit_code() })
+        }
+        Command::Backup {
+            out: Some(out),
+            verify: None,
+            recipient,
+        } => {
+            let reg = ctx.reg()?;
+            let v = ctx.vault()?;
+            let m = aegis_core::admin::backup(&ctx.home, &reg, &v, &out, &recipient, VIA)?;
             ctx.emit(&m, |m| {
                 println!(
                     "backup written to {} ({} secrets, {} versions, {} recipients)",
@@ -463,6 +496,9 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             })?;
             Ok(0)
         }
+        Command::Backup { .. } => Err(Error::invalid(
+            "give exactly one of --out <file> (create) or --verify <file> (check)",
+        )),
         Command::Restore {
             from,
             identity_export,
@@ -581,22 +617,14 @@ fn cmd_init(ctx: &Ctx, backend: Option<String>, force_file: bool) -> Result<i32>
         )));
     }
     let backend = match backend.as_deref() {
-        Some(b) => KeyBackend::parse(b)
-            .ok_or_else(|| Error::invalid("backend must be file or keychain"))?,
-        None if !force_file && aegis_core::vault::keychain_available() => KeyBackend::Keychain,
-        None => KeyBackend::File,
+        Some(b) => Some(
+            KeyBackend::parse(b)
+                .ok_or_else(|| Error::invalid("backend must be file or keychain"))?,
+        ),
+        None => None,
     };
-    Vault::init(&ctx.home, backend)?;
-    let reg = Registry::open(&ctx.home)?;
-    let _ = audit::record(
-        &reg,
-        &Actor::human(),
-        "init",
-        None,
-        "ok",
-        json!({"backend": backend.as_str()}),
-    );
-    let out = json!({"home": ctx.home.root(), "backend": backend.as_str(), "isolation": format!("{:?}", Vault::unlock(&ctx.home)?.isolation()).to_lowercase()});
+    let out = aegis_core::admin::init(&ctx.home, backend, force_file, VIA)?;
+    let backend = KeyBackend::parse(out.backend).unwrap_or(KeyBackend::File);
     ctx.emit(&out, |_| {
         println!("initialized AEGIS at {}", ctx.home.root().display());
         println!("identity backend: {}", backend.as_str());
@@ -616,15 +644,7 @@ fn cmd_roots(ctx: &Ctx, c: RootsCmd) -> Result<i32> {
             exclude,
             force,
         } => {
-            let r = aegis_core::discovery::add_root(&reg, &path, &exclude, force)?;
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "roots.add",
-                Some(&r.path),
-                "ok",
-                json!({"excludes": r.excludes}),
-            );
+            let r = aegis_core::admin::add_root(&reg, &path, &exclude, force, VIA)?;
             ctx.emit(&r, |r| println!("added root {}", r.path))?;
         }
         RootsCmd::List => {
@@ -640,18 +660,7 @@ fn cmd_roots(ctx: &Ctx, c: RootsCmd) -> Result<i32> {
             })?;
         }
         RootsCmd::Remove { path } => {
-            let removed = aegis_core::discovery::remove_root(&reg, &path)?;
-            if !removed {
-                return Err(Error::not_found("root not registered"));
-            }
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "roots.remove",
-                Some(&path.display().to_string()),
-                "ok",
-                json!({}),
-            );
+            aegis_core::admin::remove_root(&reg, &path, VIA)?;
             ctx.emit(&json!({"removed": path}), |_| {
                 println!(
                     "removed root {} (indexed data is purged on next scan)",
@@ -745,50 +754,21 @@ fn cmd_secret(ctx: &Ctx, c: SecretCmd) -> Result<i32> {
             provider,
             id,
         } => {
-            human_guard("aegis secret link")?;
-            let view = aegis_core::providers::link(&reg, &reference, &provider, &id)?;
-            reg.rebuild_search_index()?;
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "secret.link",
-                Some(&view.reference),
-                "ok",
-                json!({"provider": provider, "lease": id.starts_with(aegis_core::providers::LEASE_PREFIX)}),
-            );
+            let view = aegis_core::admin::link(&reg, &reference, &provider, &id, VIA)?;
             ctx.emit(
                 &json!({"ref": view.reference, "provider": provider, "external_id": id}),
                 |_| println!("linked {} -> {provider}:{id}", view.reference),
             )?;
         }
         SecretCmd::Share { namespace, project } => {
-            human_guard("aegis secret share")?;
-            aegis_core::grants::share(&reg, &namespace, &project, &Actor::human().name)?;
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "secret.share",
-                Some(&namespace),
-                "ok",
-                json!({"project": project}),
-            );
+            aegis_core::admin::share(&reg, &namespace, &project, VIA)?;
             ctx.emit(&json!({"namespace": namespace, "project": project}), |_| {
                 println!("project {project} may now use refs of namespace {namespace}")
             })?;
         }
         SecretCmd::Unshare { namespace, project } => {
             human_guard("aegis secret unshare")?;
-            if !aegis_core::grants::unshare(&reg, &namespace, &project)? {
-                return Err(Error::not_found("no such share"));
-            }
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "secret.unshare",
-                Some(&namespace),
-                "ok",
-                json!({"project": project}),
-            );
+            aegis_core::admin::unshare(&reg, &namespace, &project, VIA)?;
             ctx.emit(
                 &json!({"namespace": namespace, "project": project, "removed": true}),
                 |_| println!("withdrew namespace {namespace} from project {project}"),
@@ -862,30 +842,16 @@ fn cmd_import(ctx: &Ctx, c: ImportCmd) -> Result<i32> {
             }
             let reg = ctx.reg()?;
             let v = ctx.vault()?;
-            let mut mapping: Vec<(String, String)> = kv_pairs(&map, "--map")?.into_iter().collect();
-            if let Some(ns) = namespace {
-                let env = env.ok_or_else(|| Error::invalid("--namespace requires --env"))?;
-                let content = Zeroizing::new(
-                    std::fs::read_to_string(&file)
-                        .map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &file))?,
-                );
-                let parsed = aegis_core::discovery::dotenv::parse(&content);
-                for item in parsed.entries.iter() {
-                    if !keys.is_empty() && !keys.contains(&item.key) {
-                        continue;
-                    }
-                    if mapping.iter().any(|(k, _)| k == &item.key) {
-                        continue;
-                    }
-                    let path = item.key.to_ascii_lowercase().replace('_', "-");
-                    mapping.push((item.key.clone(), format!("aegis://{ns}/{env}/{path}")));
-                }
+            if namespace.is_some() && env.is_none() {
+                return Err(Error::invalid("--namespace requires --env"));
             }
-            if mapping.is_empty() {
-                return Err(Error::invalid(
-                    "nothing to import: give --map KEY=aegis://ns/env/path or --namespace/--env",
-                ));
-            }
+            let mapping = aegis_core::admin::import_mapping(
+                &file,
+                kv_pairs(&map, "--map")?.into_iter().collect(),
+                namespace.as_deref(),
+                env.as_deref(),
+                &keys,
+            )?;
             if !dry_run {
                 confirm(
                     &format!(
@@ -896,18 +862,7 @@ fn cmd_import(ctx: &Ctx, c: ImportCmd) -> Result<i32> {
                     yes,
                 )?;
             }
-            let items = aegis_core::secrets::import_dotenv(&reg, &v, &file, &mapping, dry_run)?;
-            if !dry_run {
-                reg.rebuild_search_index()?;
-                let _ = audit::record(
-                    &reg,
-                    &Actor::human(),
-                    "secret.import",
-                    Some(&file.display().to_string()),
-                    "ok",
-                    json!({"count": items.len()}),
-                );
-            }
+            let items = aegis_core::admin::import_dotenv(&reg, &v, &file, &mapping, dry_run, VIA)?;
             ctx.emit(&json!({"dry_run": dry_run, "items": items}), |_| {
                 for i in &items {
                     println!("{}{} -> {} (v{}, {} occurrences linked)", if dry_run { "[dry-run] " } else { "" }, i.key, i.reference, i.version, i.linked_occurrences);
@@ -1487,15 +1442,7 @@ fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
                     ));
                 }
             };
-            aegis_core::providers::add(&reg, &name, &cfg)?;
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "provider.add",
-                Some(&name),
-                "ok",
-                json!({"kind": cfg.kind()}),
-            );
+            aegis_core::admin::add_provider(&reg, &name, &cfg, VIA)?;
             ctx.emit(&json!({"added": name, "kind": cfg.kind(), "capabilities": aegis_core::providers::capabilities(cfg.kind())}), |_| println!("added provider {name} ({})", cfg.kind()))?;
         }
         ProvidersCmd::List => {
@@ -1503,44 +1450,14 @@ fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
             ctx.emit(&l, human::providers)?;
         }
         ProvidersCmd::Sync { name } => {
-            let names: Vec<String> = match name {
-                Some(n) => vec![n],
-                None => aegis_core::providers::list(&reg)?
-                    .into_iter()
-                    .filter(|p| p.kind != "aegis-vault")
-                    .map(|p| p.name)
-                    .collect(),
-            };
-            let mut out = vec![];
-            for n in names {
-                match aegis_core::providers::sync(&reg, &n) {
-                    Ok(c) => out.push(json!({"provider": n, "items": c, "ok": true})),
-                    Err(e) => out.push(json!({"provider": n, "ok": false, "error": e.message})),
-                }
-            }
-            reg.rebuild_search_index()?;
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "provider.sync",
-                None,
-                "ok",
-                json!({"providers": out.len()}),
-            );
+            let out = aegis_core::admin::sync_providers(&reg, name.as_deref(), VIA)?;
             ctx.emit(&out, human::pretty)?;
         }
         ProvidersCmd::Check { name } => {
-            let cfg = aegis_core::providers::get(&reg, &name)?;
-            let r = aegis_core::providers::block_on(aegis_core::providers::check(&cfg))?;
-            match r {
-                Ok(n) => ctx.emit(&json!({"provider": name, "ok": true, "items": n}), |_| {
-                    println!("{name}: ok ({n} items visible)")
-                })?,
-                Err(e) => {
-                    let _ = aegis_core::providers::mark_error(&reg, &name, &e);
-                    return Err(e);
-                }
-            }
+            let n = aegis_core::admin::check_provider(&reg, &name)?;
+            ctx.emit(&json!({"provider": name, "ok": true, "items": n}), |_| {
+                println!("{name}: ok ({n} items visible)")
+            })?;
         }
         ProvidersCmd::Caps { kind } => {
             let kinds = match kind {
@@ -1568,8 +1485,7 @@ fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
         ProvidersCmd::Leases { all, revoke } => {
             use aegis_core::providers::leases;
             if revoke {
-                human_guard("aegis providers leases --revoke")?;
-                let (ok, failed) = leases::revoke_outstanding(&reg, &Actor::human())?;
+                let (ok, failed) = aegis_core::admin::revoke_leases(&reg, VIA)?;
                 ctx.emit(&json!({"revoked": ok, "failed": failed}), |_| {
                     println!("revoked {ok} lease(s); {failed} could not be revoked")
                 })?;
@@ -1582,18 +1498,7 @@ fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
             }
         }
         ProvidersCmd::Remove { name } => {
-            human_guard("aegis providers remove")?;
-            if !aegis_core::providers::remove(&reg, &name)? {
-                return Err(Error::not_found("provider not found"));
-            }
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "provider.remove",
-                Some(&name),
-                "ok",
-                json!({}),
-            );
+            aegis_core::admin::remove_provider(&reg, &name, VIA)?;
             ctx.emit(&json!({"removed": name}), |_| {
                 println!("removed provider {name} (remote data untouched)")
             })?;
@@ -1755,15 +1660,7 @@ fn cmd_session(ctx: &Ctx, c: SessionCmd) -> Result<i32> {
             ctx.emit(&l, human::sessions)?;
         }
         SessionCmd::Revoke { id } => {
-            let s = aegis_core::session::revoke(&reg, &id)?;
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "session.revoke",
-                Some(&id),
-                "ok",
-                json!({}),
-            );
+            let s = aegis_core::admin::revoke_session(&reg, &id, VIA)?;
             ctx.emit(&s, |s| {
                 println!(
                     "revoked session {} ({}). Upstream credentials are not rotated by this.",
@@ -1809,15 +1706,7 @@ fn cmd_profile(ctx: &Ctx, c: ProfileCmd) -> Result<i32> {
                 ),
                 yes,
             )?;
-            let p = aegis_core::profiles::store(&reg, &p)?;
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "profile.approve",
-                Some(&p.project),
-                "ok",
-                json!({"profile": p.profile, "environment": p.environment, "snapshot": p.sha256, "refs": p.mapping.iter().filter_map(|m| m.reference.clone()).collect::<Vec<_>>()}),
-            );
+            let p = aegis_core::admin::approve_profile(&reg, &p, VIA)?;
             ctx.emit(&p, |p| {
                 println!(
                     "approved {} ({} / {} / {}), snapshot {}",
@@ -1856,17 +1745,7 @@ fn cmd_profile(ctx: &Ctx, c: ProfileCmd) -> Result<i32> {
         }
         ProfileCmd::Revoke { id } => {
             // revoking only reduces access: no human guard needed
-            if !aegis_core::profiles::revoke(&reg, &id)? {
-                return Err(Error::not_found(format!("no active profile {id}")));
-            }
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "profile.revoke",
-                Some(&id),
-                "ok",
-                json!({}),
-            );
+            aegis_core::admin::revoke_profile(&reg, &id, VIA)?;
             ctx.emit(&json!({"revoked": id}), |_| println!("revoked {id}"))?;
         }
     }
@@ -1885,44 +1764,21 @@ fn cmd_access(ctx: &Ctx, c: AccessCmd) -> Result<i32> {
             human_guard("aegis access approve")?;
             let ttl = parse_ttl(&ttl)?;
             let r = aegis_core::session::get_request(&reg, &id)?;
-            let what = match (&r.service_operation, &r.method) {
-                (Some(o), Some(m)) => format!("{} {}.{} ({m})", r.operation, r.target, o),
-                _ => format!("{} on {} {}", r.operation, r.target_kind, r.target),
-            };
             confirm(
                 &format!(
-                    "approve {what} for {} in {} for {}s ({})",
-                    r.principal,
-                    r.environment.as_deref().unwrap_or("any environment"),
-                    ttl,
-                    r.reason.as_deref().unwrap_or("no reason")
+                    "approve {} for {ttl}s",
+                    aegis_core::admin::describe_request(&r)
                 ),
                 yes,
             )?;
-            let r = aegis_core::session::decide_for(&reg, &id, true, &Actor::human().name, ttl)?;
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "access.approve",
-                Some(&id),
-                "ok",
-                json!({"target": r.target, "operation": r.operation}),
-            );
+            let r = aegis_core::admin::approve_request(&reg, &id, ttl, VIA)?;
             ctx.emit(&r, |r| {
                 println!("approved {} ({} {})", r.id, r.operation, r.target)
             })?;
         }
         AccessCmd::Deny { id, yes: _ } => {
-            // denying only reduces access, so Studio may do it too (no human guard)
-            let r = aegis_core::session::decide(&reg, &id, false, &Actor::human().name)?;
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "access.deny",
-                Some(&id),
-                "ok",
-                json!({}),
-            );
+            // denying only reduces access (no human guard)
+            let r = aegis_core::admin::deny_request(&reg, &id, VIA)?;
             ctx.emit(&r, |r| println!("denied {}", r.id))?;
         }
     }
@@ -1946,15 +1802,7 @@ fn cmd_policy(ctx: &Ctx, c: PolicyCmd) -> Result<i32> {
         PolicyCmd::Apply { file } => {
             human_guard("aegis policy apply")?;
             let content = read_file(&file)?;
-            let a = aegis_core::policy::apply(&reg, &content, &Actor::human().name)?;
-            let _ = audit::record(
-                &reg,
-                &Actor::human(),
-                "policy.apply",
-                Some(&a.sha256),
-                "ok",
-                json!({"rules": a.rules}),
-            );
+            let a = aegis_core::admin::apply_policy(&reg, &content, VIA)?;
             ctx.emit(&a, |a| {
                 println!("applied policy {} ({} rules)", &a.sha256[..12], a.rules)
             })?;

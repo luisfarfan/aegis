@@ -1,0 +1,529 @@
+//! Human operations shared by the CLI and AEGIS Studio.
+//!
+//! Each function performs one change through the module that owns it and records one
+//! audit event naming the front end (`via`). Operations that widen access (approvals,
+//! imports, links, shares, policies, provider configuration, backups) refuse to run when
+//! an agent environment is detected (`require_human`). Front ends add presentation and
+//! confirmation only, so the CLI and Studio cannot drift apart.
+
+use crate::audit::{self, Actor};
+use crate::backup::{self, BackupCheck, BackupManifest};
+use crate::discovery::{self, Root, ScanProgress};
+use crate::error::{Error, Result};
+use crate::ops::{self, BindResult, ScanOutcome};
+use crate::paths::AegisHome;
+use crate::profiles::{self, ApprovedProfile};
+use crate::providers::{self, ProviderConfig};
+use crate::registry::Registry;
+use crate::registry::model::Access;
+use crate::secrets::{self, ImportItem};
+use crate::session::{self, AccessRequest, Session};
+use crate::vault::{KeyBackend, Vault};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// The front end that performed a human operation (recorded in the audit log).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    Cli,
+    Studio,
+}
+
+impl Via {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Via::Cli => "cli",
+            Via::Studio => "studio",
+        }
+    }
+}
+
+fn record(reg: &Registry, via: Via, action: &str, target: Option<&str>, mut details: Value) {
+    if let Some(m) = details.as_object_mut() {
+        m.insert("via".into(), via.as_str().into());
+    }
+    let _ = audit::record(reg, &Actor::human(), action, target, "ok", details);
+}
+
+/// Refuse an operation that widens access when an agent environment is detected. This is
+/// a speed bump for agents running as the same OS user (THREAT_MODEL A1), not a boundary.
+pub fn require_human(what: &str) -> Result<()> {
+    // The message does not list the variables found: it is not a checklist of what to unset.
+    if !crate::runtime::agent_markers_present().is_empty() {
+        return Err(Error::denied(format!(
+            "`{what}` must be done by a human: an agent environment was detected"
+        ))
+        .with_hint(
+            "run it yourself; agents ask for access with `aegis access request` / the MCP tools",
+        ));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- setup and discovery
+
+#[derive(Debug, Serialize)]
+pub struct InitOutcome {
+    pub home: String,
+    pub backend: &'static str,
+    pub isolation: String,
+}
+
+/// Create the vault, identity and registry. `backend` None: the keychain when available.
+pub fn init(
+    home: &AegisHome,
+    backend: Option<KeyBackend>,
+    force_file: bool,
+    via: Via,
+) -> Result<InitOutcome> {
+    if home.is_initialized() {
+        return Err(Error::conflict(format!(
+            "AEGIS is already initialized at {}",
+            home.root().display()
+        )));
+    }
+    let backend = match backend {
+        Some(b) => b,
+        None if !force_file && crate::vault::keychain_available() => KeyBackend::Keychain,
+        None => KeyBackend::File,
+    };
+    Vault::init(home, backend)?;
+    let reg = Registry::open(home)?;
+    record(
+        &reg,
+        via,
+        "init",
+        None,
+        json!({"backend": backend.as_str()}),
+    );
+    Ok(InitOutcome {
+        home: home.root().display().to_string(),
+        backend: backend.as_str(),
+        isolation: format!("{:?}", Vault::unlock(home)?.isolation()).to_lowercase(),
+    })
+}
+
+pub fn add_root(
+    reg: &Registry,
+    path: &Path,
+    excludes: &[String],
+    force: bool,
+    via: Via,
+) -> Result<Root> {
+    let r = discovery::add_root(reg, path, excludes, force)?;
+    record(
+        reg,
+        via,
+        "roots.add",
+        Some(&r.path),
+        json!({"excludes": r.excludes}),
+    );
+    Ok(r)
+}
+
+pub fn remove_root(reg: &Registry, path: &Path, via: Via) -> Result<()> {
+    if !discovery::remove_root(reg, path)? {
+        return Err(Error::not_found("root not registered"));
+    }
+    record(
+        reg,
+        via,
+        "roots.remove",
+        Some(&path.display().to_string()),
+        json!({}),
+    );
+    Ok(())
+}
+
+pub fn scan(
+    home: &AegisHome,
+    reg: &mut Registry,
+    gitleaks: bool,
+    only_root: Option<PathBuf>,
+    progress: Option<&ScanProgress>,
+    via: Via,
+) -> Result<ScanOutcome> {
+    let out = ops::scan(home, reg, gitleaks, only_root, progress)?;
+    record(
+        reg,
+        via,
+        "inventory.scan",
+        None,
+        json!({"files": out.report.files_seen, "new": out.report.new, "updated": out.report.updated}),
+    );
+    Ok(out)
+}
+
+/// Mark a finding as reviewed. A decision holds until the file changes: a rescan of a
+/// modified file reopens its findings.
+pub fn triage_finding(reg: &Registry, id: i64, status: &str, via: Via) -> Result<ops::Finding> {
+    require_human("aegis findings triage")?;
+    let f = ops::triage_finding(reg, id, status)?;
+    record(
+        reg,
+        via,
+        "finding.triage",
+        Some(&id.to_string()),
+        json!({"status": f.status, "kind": f.kind}),
+    );
+    Ok(f)
+}
+
+// ---------------------------------------------------------------- secrets and refs
+
+/// Mapping of dotenv keys to refs: explicit `map` entries first, then (with a namespace
+/// and environment) every other key as `aegis://<ns>/<env>/<key-lowercase-with-dashes>`.
+/// `keys` limits the namespace mapping to those keys. Values are never part of the plan.
+pub fn import_mapping(
+    file: &Path,
+    map: Vec<(String, String)>,
+    namespace: Option<&str>,
+    env: Option<&str>,
+    keys: &[String],
+) -> Result<Vec<(String, String)>> {
+    let mut mapping = map;
+    if let Some(ns) = namespace {
+        let env = env.ok_or_else(|| Error::invalid("a namespace mapping needs an environment"))?;
+        let mut f = crate::paths::open_nofollow(file)
+            .map_err(|e| crate::error::io_ctx(e, "cannot open", file))?;
+        let mut content = zeroize::Zeroizing::new(String::new());
+        std::io::Read::read_to_string(&mut f, &mut content)
+            .map_err(|e| crate::error::io_ctx(e, "cannot read", file))?;
+        let parsed = discovery::dotenv::parse(&content);
+        for item in parsed.entries.iter() {
+            if !keys.is_empty() && !keys.contains(&item.key) {
+                continue;
+            }
+            if mapping.iter().any(|(k, _)| k == &item.key) {
+                continue;
+            }
+            let path = item.key.to_ascii_lowercase().replace('_', "-");
+            mapping.push((item.key.clone(), format!("aegis://{ns}/{env}/{path}")));
+        }
+    }
+    if mapping.is_empty() {
+        return Err(Error::invalid(
+            "nothing to import: map KEY=aegis://ns/env/path or give a namespace and environment",
+        ));
+    }
+    Ok(mapping)
+}
+
+/// Import dotenv values into the vault (the file is never modified). A dry run checks the
+/// plan and reports what would be imported without writing anything.
+pub fn import_dotenv(
+    reg: &Registry,
+    vault: &Vault,
+    file: &Path,
+    mapping: &[(String, String)],
+    dry_run: bool,
+    via: Via,
+) -> Result<Vec<ImportItem>> {
+    if !dry_run {
+        require_human("aegis import")?;
+    }
+    let items = secrets::import_dotenv(reg, vault, file, mapping, dry_run)?;
+    if !dry_run {
+        reg.rebuild_search_index()?;
+        record(
+            reg,
+            via,
+            "secret.import",
+            Some(&file.display().to_string()),
+            json!({"count": items.len()}),
+        );
+    }
+    Ok(items)
+}
+
+/// Write a ref entry into a project's `aegis.yaml`. The ref must exist.
+#[allow(clippy::too_many_arguments)]
+pub fn bind(
+    reg: &Registry,
+    dir: &Path,
+    key: &str,
+    reference: &str,
+    access: Access,
+    env: Option<&str>,
+    service: Option<&str>,
+    via: Via,
+) -> Result<BindResult> {
+    let r = crate::manifest::normalize_ref(reference)?;
+    if !secrets::exists(reg, &r)? {
+        return Err(Error::not_found(format!("unknown secret reference {r}"))
+            .with_hint("import it first (`aegis import dotenv` or `aegis secret put`)"));
+    }
+    let pid = ops::project_for_path(reg, dir)?;
+    let name = match pid {
+        Some(id) => ops::projects(reg)?
+            .into_iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name)
+            .unwrap_or_default(),
+        None => dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "project".into()),
+    };
+    let out = ops::bind(dir, &name, key, &r, access, env, service)?;
+    let _ = ops::sync_manifests(reg);
+    record(reg, via, "manifest.bind", Some(&r), json!({"key": key}));
+    Ok(out)
+}
+
+pub fn link(
+    reg: &Registry,
+    reference: &str,
+    provider: &str,
+    external_id: &str,
+    via: Via,
+) -> Result<crate::registry::model::SecretView> {
+    require_human("aegis secret link")?;
+    let view = providers::link(reg, reference, provider, external_id)?;
+    reg.rebuild_search_index()?;
+    record(
+        reg,
+        via,
+        "secret.link",
+        Some(&view.reference),
+        json!({"provider": provider, "lease": external_id.starts_with(providers::LEASE_PREFIX)}),
+    );
+    Ok(view)
+}
+
+pub fn share(reg: &Registry, namespace: &str, project: &str, via: Via) -> Result<()> {
+    require_human("aegis secret share")?;
+    crate::grants::share(reg, namespace, project, &Actor::human().name)?;
+    record(
+        reg,
+        via,
+        "secret.share",
+        Some(namespace),
+        json!({"project": project}),
+    );
+    Ok(())
+}
+
+/// Withdrawing a share only reduces access.
+pub fn unshare(reg: &Registry, namespace: &str, project: &str, via: Via) -> Result<()> {
+    if !crate::grants::unshare(reg, namespace, project)? {
+        return Err(Error::not_found("no such share"));
+    }
+    record(
+        reg,
+        via,
+        "secret.unshare",
+        Some(namespace),
+        json!({"project": project}),
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------- providers
+
+pub fn add_provider(reg: &Registry, name: &str, cfg: &ProviderConfig, via: Via) -> Result<()> {
+    require_human("aegis providers add")?;
+    providers::add(reg, name, cfg)?;
+    record(
+        reg,
+        via,
+        "provider.add",
+        Some(name),
+        json!({"kind": cfg.kind()}),
+    );
+    Ok(())
+}
+
+pub fn remove_provider(reg: &Registry, name: &str, via: Via) -> Result<()> {
+    require_human("aegis providers remove")?;
+    if !providers::remove(reg, name)? {
+        return Err(Error::not_found("provider not found"));
+    }
+    record(reg, via, "provider.remove", Some(name), json!({}));
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct SyncResult {
+    pub provider: String,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// List remote metadata (never values) for one provider or all of them.
+pub fn sync_providers(reg: &Registry, name: Option<&str>, via: Via) -> Result<Vec<SyncResult>> {
+    let names: Vec<String> = match name {
+        Some(n) => vec![n.to_string()],
+        None => providers::list(reg)?
+            .into_iter()
+            .filter(|p| p.kind != "aegis-vault")
+            .map(|p| p.name)
+            .collect(),
+    };
+    let mut out = vec![];
+    for n in names {
+        match providers::sync(reg, &n) {
+            Ok(c) => out.push(SyncResult {
+                provider: n,
+                ok: true,
+                items: Some(c),
+                error: None,
+            }),
+            Err(e) => out.push(SyncResult {
+                provider: n,
+                ok: false,
+                items: None,
+                error: Some(e.message),
+            }),
+        }
+    }
+    reg.rebuild_search_index()?;
+    record(
+        reg,
+        via,
+        "provider.sync",
+        None,
+        json!({"providers": out.len()}),
+    );
+    Ok(out)
+}
+
+/// Connectivity and credentials check. A failure is recorded on the provider.
+pub fn check_provider(reg: &Registry, name: &str) -> Result<usize> {
+    let cfg = providers::get(reg, name)?;
+    match providers::block_on(providers::check(&cfg))? {
+        Ok(n) => Ok(n),
+        Err(e) => {
+            let _ = providers::mark_error(reg, name, &e);
+            Err(e)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- agents
+
+/// One line describing exactly what an approval grants.
+pub fn describe_request(r: &AccessRequest) -> String {
+    let what = match (&r.service_operation, &r.method) {
+        (Some(o), Some(m)) => format!("{} {}.{} ({m})", r.operation, r.target, o),
+        _ => format!("{} on {} {}", r.operation, r.target_kind, r.target),
+    };
+    format!(
+        "{what} for {} in {} ({})",
+        r.principal,
+        r.environment.as_deref().unwrap_or("any environment"),
+        r.reason.as_deref().unwrap_or("no reason")
+    )
+}
+
+pub fn approve_request(reg: &Registry, id: &str, ttl_secs: i64, via: Via) -> Result<AccessRequest> {
+    require_human("aegis access approve")?;
+    let r = session::decide_for(reg, id, true, &Actor::human().name, ttl_secs)?;
+    record(
+        reg,
+        via,
+        "access.approve",
+        Some(id),
+        json!({"target": r.target, "operation": r.operation, "service_operation": r.service_operation, "ttl_secs": ttl_secs}),
+    );
+    Ok(r)
+}
+
+/// Denying only reduces access.
+pub fn deny_request(reg: &Registry, id: &str, via: Via) -> Result<AccessRequest> {
+    let r = session::decide(reg, id, false, &Actor::human().name)?;
+    record(reg, via, "access.deny", Some(id), json!({}));
+    Ok(r)
+}
+
+/// Revoking only reduces access.
+pub fn revoke_session(reg: &Registry, id: &str, via: Via) -> Result<Session> {
+    let s = session::revoke(reg, id)?;
+    record(reg, via, "session.revoke", Some(id), json!({}));
+    Ok(s)
+}
+
+/// Store a profile snapshot built by `profiles::snapshot` (shown to the human first).
+pub fn approve_profile(reg: &Registry, p: &ApprovedProfile, via: Via) -> Result<ApprovedProfile> {
+    require_human("aegis profile approve")?;
+    let p = profiles::store(reg, p)?;
+    record(
+        reg,
+        via,
+        "profile.approve",
+        Some(&p.project),
+        json!({"profile": p.profile, "environment": p.environment, "snapshot": p.sha256, "refs": p.mapping.iter().filter_map(|m| m.reference.clone()).collect::<Vec<_>>()}),
+    );
+    Ok(p)
+}
+
+/// Revoking only reduces access.
+pub fn revoke_profile(reg: &Registry, id: &str, via: Via) -> Result<()> {
+    if !profiles::revoke(reg, id)? {
+        return Err(Error::not_found(format!("no active profile {id}")));
+    }
+    record(reg, via, "profile.revoke", Some(id), json!({}));
+    Ok(())
+}
+
+pub fn apply_policy(
+    reg: &Registry,
+    content: &str,
+    via: Via,
+) -> Result<crate::policy::AppliedPolicy> {
+    require_human("aegis policy apply")?;
+    let a = crate::policy::apply(reg, content, &Actor::human().name)?;
+    record(
+        reg,
+        via,
+        "policy.apply",
+        Some(&a.sha256),
+        json!({"rules": a.rules}),
+    );
+    Ok(a)
+}
+
+pub fn revoke_leases(reg: &Registry, via: Via) -> Result<(usize, usize)> {
+    require_human("aegis providers leases --revoke")?;
+    let _ = via;
+    providers::leases::revoke_outstanding(reg, &Actor::human())
+}
+
+// ---------------------------------------------------------------- backup
+
+pub fn backup(
+    home: &AegisHome,
+    reg: &Registry,
+    v: &Vault,
+    out: &Path,
+    extra_recipients: &[String],
+    via: Via,
+) -> Result<BackupManifest> {
+    require_human("aegis backup")?;
+    let m = backup::create(home, reg, v, out, extra_recipients)?;
+    record(
+        reg,
+        via,
+        "backup.create",
+        Some(&out.display().to_string()),
+        json!({"secrets": m.secrets, "versions": m.secret_versions, "recipients": m.recipients.len()}),
+    );
+    Ok(m)
+}
+
+/// Read-only: nothing is restored or written.
+pub fn verify_backup(reg: &Registry, v: &Vault, path: &Path, via: Via) -> Result<BackupCheck> {
+    let c = backup::verify(v, path)?;
+    record(
+        reg,
+        via,
+        "backup.verify",
+        Some(&path.display().to_string()),
+        json!({"format": c.manifest.format, "vault_files": c.vault_files, "readable": c.readable_vault_files}),
+    );
+    Ok(c)
+}

@@ -95,7 +95,7 @@ fn setup() -> T {
     }
     let mut reg = Registry::open(&home).unwrap();
     aegis_core::discovery::add_root(&reg, &root, &[], false).unwrap();
-    aegis_core::ops::scan(&home, &mut reg, false, None).unwrap();
+    aegis_core::ops::scan(&home, &mut reg, false, None, None).unwrap();
     reg.rebuild_search_index().unwrap();
     T { d, home }
 }

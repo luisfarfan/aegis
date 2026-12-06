@@ -325,6 +325,47 @@ fn read_archive(plain: &[u8]) -> Result<(BackupManifest, BTreeMap<String, Vec<u8
 }
 
 #[derive(Debug, Serialize)]
+pub struct BackupCheck {
+    pub manifest: BackupManifest,
+    /// Vault files that decrypt with an identity of this vault
+    pub readable_vault_files: usize,
+    pub vault_files: usize,
+}
+
+/// Check a backup without restoring anything: it must decrypt with an identity of this
+/// vault, every entry must match the manifest's hashes, and every vault file must decrypt.
+/// Nothing is written and no value leaves this function.
+pub fn verify(v: &Vault, backup: &Path) -> Result<BackupCheck> {
+    let mut f = crate::paths::open_nofollow(backup)
+        .map_err(|e| crate::error::io_ctx(e, "cannot open backup", backup))?;
+    let mut enc = vec![];
+    f.read_to_end(&mut enc)?;
+    let plain = v.decrypt_blob(&enc).map_err(|_| {
+        Error::new(
+            Code::Crypto,
+            "this vault's identities cannot decrypt the backup (another vault, or the file is corrupt or truncated)",
+        )
+    })?;
+    let (manifest, entries) = read_archive(&plain)?;
+    drop(plain);
+    let mut vault_files = 0;
+    let mut readable = 0;
+    for (p, data) in &entries {
+        if p.starts_with("vault/") && p.ends_with(".age") {
+            vault_files += 1;
+            if v.decrypt_blob(data).is_ok() {
+                readable += 1;
+            }
+        }
+    }
+    Ok(BackupCheck {
+        manifest,
+        readable_vault_files: readable,
+        vault_files,
+    })
+}
+
+#[derive(Debug, Serialize)]
 pub struct RestoreReport {
     pub manifest: BackupManifest,
     pub restored_files: usize,

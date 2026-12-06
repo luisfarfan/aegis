@@ -577,7 +577,7 @@ fn two_project_lab() -> (T, String) {
     }
     let mut reg = Registry::open(&t.home).unwrap();
     aegis_core::discovery::add_root(&reg, &root, &[], false).unwrap();
-    aegis_core::ops::scan(&t.home, &mut reg, false, None).unwrap();
+    aegis_core::ops::scan(&t.home, &mut reg, false, None, None).unwrap();
     // both projects use the acme namespace; a human shared it with them (ADR 0016)
     for p in ["proj-a", "proj-b"] {
         aegis_core::grants::share(&reg, "acme", p, "admin").unwrap();

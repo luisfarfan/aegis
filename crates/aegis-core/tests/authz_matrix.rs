@@ -92,7 +92,7 @@ fn lab_with(manifest: &str) -> Lab {
     fs::write(&mpath, manifest).unwrap();
     let mut reg = Registry::open(&home).unwrap();
     discovery::add_root(&reg, &root, &[], false).unwrap();
-    aegis_core::ops::scan(&home, &mut reg, false, None).unwrap();
+    aegis_core::ops::scan(&home, &mut reg, false, None, None).unwrap();
     let v = Vault::unlock(&home).unwrap();
     for (r, val) in [
         (DB, "postgres://synthetic-dev"),

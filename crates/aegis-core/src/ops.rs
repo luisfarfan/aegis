@@ -30,6 +30,7 @@ pub fn scan(
     reg: &mut Registry,
     gitleaks: bool,
     only_root: Option<PathBuf>,
+    progress: Option<&discovery::ScanProgress>,
 ) -> Result<ScanOutcome> {
     let digester = vault::scan_digester(home)?;
     let fp = Vault::unlock(home)
@@ -43,11 +44,24 @@ pub fn scan(
             fingerprinter: fp.as_ref(),
             gitleaks,
             only_root,
+            progress,
         },
-    )?;
+    );
+    let report = match report {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some(p) = progress {
+                p.finish();
+            }
+            return Err(e);
+        }
+    };
     let synced = sync_manifests(reg)?;
     graph::rebuild_edges(reg)?;
     reg.rebuild_search_index()?;
+    if let Some(p) = progress {
+        p.finish();
+    }
     Ok(ScanOutcome {
         report,
         fingerprints: fp.is_some(),
@@ -630,6 +644,30 @@ pub fn findings(reg: &Registry, severity: Option<&str>, limit: usize) -> Result<
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(v)
+}
+
+/// Review states of a finding.
+pub const FINDING_STATUSES: [&str; 3] = ["open", "accepted", "false_positive"];
+
+/// Set a finding's review state (`open`, `accepted` risk, `false_positive`). Findings are
+/// recomputed when their file changes, which reopens them.
+pub fn triage_finding(reg: &Registry, id: i64, status: &str) -> Result<Finding> {
+    if !FINDING_STATUSES.contains(&status) {
+        return Err(Error::invalid(
+            "status must be open, accepted or false_positive",
+        ));
+    }
+    let n = reg.conn.execute(
+        "UPDATE findings SET status=?1 WHERE id=?2 AND kind != 'parse_error'",
+        params![status, id],
+    )?;
+    if n == 0 {
+        return Err(Error::not_found(format!("no finding {id}")));
+    }
+    findings(reg, None, 10_000)?
+        .into_iter()
+        .find(|f| f.id == id)
+        .ok_or_else(|| Error::not_found(format!("no finding {id}")))
 }
 
 #[derive(Debug, Serialize)]

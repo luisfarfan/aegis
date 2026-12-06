@@ -122,6 +122,63 @@ pub struct ScanOptions<'a> {
     pub fingerprinter: Option<&'a Fingerprinter>,
     pub gitleaks: bool,
     pub only_root: Option<PathBuf>,
+    /// Live counters for a progress display (CLI `--progress`, Studio).
+    pub progress: Option<&'a ScanProgress>,
+}
+
+/// Counters of a running scan, written by the scan and read from another thread. They
+/// carry counts and a phase name only, never a path or a value.
+#[derive(Debug, Default)]
+pub struct ScanProgress {
+    phase: std::sync::atomic::AtomicU8,
+    roots_total: std::sync::atomic::AtomicUsize,
+    roots_done: std::sync::atomic::AtomicUsize,
+    files_total: std::sync::atomic::AtomicUsize,
+    files_done: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ScanProgressView {
+    /// idle | walking | indexing | linking | done
+    pub phase: &'static str,
+    pub roots_total: usize,
+    pub roots_done: usize,
+    /// Files of the root being indexed (known once its walk has finished)
+    pub files_total: usize,
+    pub files_done: usize,
+}
+
+impl ScanProgress {
+    const PHASES: [&'static str; 5] = ["idle", "walking", "indexing", "linking", "done"];
+
+    fn set_phase(&self, i: u8) {
+        self.phase.store(i, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn reset(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.phase.store(0, Relaxed);
+        self.roots_total.store(0, Relaxed);
+        self.roots_done.store(0, Relaxed);
+        self.files_total.store(0, Relaxed);
+        self.files_done.store(0, Relaxed);
+    }
+
+    pub fn view(&self) -> ScanProgressView {
+        use std::sync::atomic::Ordering::Relaxed;
+        ScanProgressView {
+            phase: Self::PHASES[(self.phase.load(Relaxed) as usize).min(4)],
+            roots_total: self.roots_total.load(Relaxed),
+            roots_done: self.roots_done.load(Relaxed),
+            files_total: self.files_total.load(Relaxed),
+            files_done: self.files_done.load(Relaxed),
+        }
+    }
+
+    /// Mark the scan finished (also after an error, so a display does not spin forever).
+    pub fn finish(&self) {
+        self.set_phase(4);
+    }
 }
 
 // ---------------------------------------------------------------- roots
@@ -498,6 +555,19 @@ pub fn scan(reg: &mut Registry, opts: &ScanOptions) -> Result<ScanReport> {
         );
     }
     let machine = reg.local_machine()?;
+    let prog = opts.progress;
+    if let Some(p) = prog {
+        use std::sync::atomic::Ordering::Relaxed;
+        let n = roots
+            .iter()
+            .filter(|r| {
+                opts.only_root
+                    .as_ref()
+                    .is_none_or(|o| Path::new(&r.path) == o.as_path())
+            })
+            .count();
+        p.roots_total.store(n, Relaxed);
+    }
     for root in roots {
         if let Some(only) = &opts.only_root
             && Path::new(&root.path) != only.as_path()
@@ -505,6 +575,12 @@ pub fn scan(reg: &mut Registry, opts: &ScanOptions) -> Result<ScanReport> {
             continue;
         }
         report.roots += 1;
+        if let Some(p) = prog {
+            use std::sync::atomic::Ordering::Relaxed;
+            p.set_phase(1);
+            p.files_total.store(0, Relaxed);
+            p.files_done.store(0, Relaxed);
+        }
         let root_path = PathBuf::from(&root.path);
         if !root_path.is_dir() {
             tracing::warn!(root = %root.path, "root no longer exists; marking its files deleted");
@@ -520,7 +596,16 @@ pub fn scan(reg: &mut Registry, opts: &ScanOptions) -> Result<ScanReport> {
             }
         };
         report.skipped_symlinks += walked.skipped_symlinks;
+        if let Some(p) = prog {
+            p.files_total
+                .store(walked.files.len(), std::sync::atomic::Ordering::Relaxed);
+            p.set_phase(2);
+        }
         scan_root(reg, &root, &root_path, walked, opts, machine, &mut report)?;
+        if let Some(p) = prog {
+            p.roots_done
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if opts.gitleaks && root_path.is_dir() {
             match gitleaks::run(&root_path) {
                 Ok(hits) => {
@@ -535,6 +620,9 @@ pub fn scan(reg: &mut Registry, opts: &ScanOptions) -> Result<ScanReport> {
             "UPDATE roots SET last_scan=?1 WHERE id=?2",
             params![crate::paths::now_rfc3339(), root.id],
         )?;
+    }
+    if let Some(p) = prog {
+        p.set_phase(3);
     }
     crate::graph::rebuild_edges(reg)?;
     reg.rebuild_search_index()?;
@@ -710,6 +798,10 @@ fn scan_root(
     let mut seen_files: HashSet<String> = HashSet::new();
     for (path, kind) in &walked.files {
         report.files_seen += 1;
+        if let Some(p) = opts.progress {
+            p.files_done
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let path_s = path.to_string_lossy().into_owned();
         seen_files.insert(path_s.clone());
         let existing: Option<(i64, i64, i64, i64, Option<String>, bool)> = tx
