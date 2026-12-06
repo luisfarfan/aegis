@@ -1,0 +1,44 @@
+Real MCP clients against aegis mcp 1.1.0, synthetic home, 2026-12-05 (lab/mcp_clients.sh)
+
+Clients: Claude Code 2.1.337 (claude -p --mcp-config --strict-mcp-config, only mcp__aegis__secrets_search allowed)
+         Codex CLI 0.172.0 (codex exec -s read-only, mcp_servers.aegis via -c overrides)
+Each client has its own session (agent client-<name>, 15 min, development); policy allows metadata reads only.
+Checks per client: exit 0; lists the aegis tools; receives the reference; no get_secret/exec tool;
+the canary value never reaches the client; audit records mcp.secrets_search by the client's principal.
+Result: == 13 passed, 0 failed (6 per client, plus a final sweep: no value anywhere in the evidence).
+
+===== Claude Code answer
+The aegis server offers 9 tools:
+
+1. `secrets_access_status`
+2. `secrets_dependencies`
+3. `secrets_describe`
+4. `secrets_request_access`
+5. `secrets_search`
+6. `secrets_validate_env`
+7. `services_describe`
+8. `services_invoke`
+9. `services_list`
+
+The `secrets_search` call for `STRIPE_SECRET_KEY` found one `aegis://` reference:
+
+- `aegis://demo/development/stripe/secret-key`
+
+That result is a secret named `SECRET_KEY` in project `demo`, environment `development`, provider `aegis-vault`. Its detail field is `credential aegis-canary []`. The server returned names and metadata only, never secret values. It also said results are filtered by the session's access policy, so other matching references may exist that this session can't see.
+
+===== Codex answer
+**AEGIS tool names (9)**
+
+- `secrets_access_status`
+- `secrets_dependencies`
+- `secrets_describe`
+- `secrets_request_access`
+- `secrets_search`
+- `secrets_validate_env`
+- `services_describe`
+- `services_invoke`
+- `services_list`
+
+**Reference returned for `STRIPE_SECRET_KEY` (1)**
+
+- `aegis://demo/development/stripe/secret-key`
