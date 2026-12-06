@@ -25,6 +25,30 @@ Docker 29.8 (Linux runs: `rust:1.94-bookworm` aarch64 image).
 | Benchmarks | see [benchmarks.md](benchmarks.md) | [evidence/bench-2026-12-05.json](evidence/bench-2026-12-05.json) |
 | Builds | macOS arm64 CLI, Linux aarch64 CLI (runs in a clean `debian:bookworm-slim`), `AEGIS Studio.app` | `dist/SHA256SUMS` |
 
+## Providers (1.1.0)
+
+Three levels, recorded separately. A "yes" at one level says nothing about the next.
+
+| Provider | Contract tests (loopback mocks) | Local equivalent (`lab/providers/run.sh`, CI job `providers`) | Real service |
+|---|---|---|---|
+| `sops` | metadata without decrypting | **real `sops` v3.13.3 + `age` v1.4.0** (pinned SHA-256): encrypt, link, `aegis run` injects the value | n/a (local tool) |
+| `openbao` KV v2 | list, read, namespace header | **OpenBao 2.7.3 dev server**: check, sync, link, `aegis run` | pendiente externa |
+| `openbao` dynamic credentials | lease, revoke | **OpenBao database engine + PostgreSQL 17**: one lease per run; role removed on exit, on SIGTERM; after SIGKILL listed as outstanding and removed by `providers leases --revoke`; dry run obtains none | pendiente externa |
+| `aws-ssm` | describe, get | **moto 5.1.18**: SecureString check, sync, link, `aegis run` | pendiente externa (no account was contacted; none may be created) |
+| `aws-secrets-manager` | list, get | **moto 5.1.18**: check, sync, link, `aegis run` | pendiente externa |
+| `github` (Actions) | list; secrets write-only | link refused with alternatives | pendiente externa |
+| `cloudflare` (Workers) | list; secrets write-only | link refused with alternatives | pendiente externa |
+
+Evidence: [evidence/1.1.0/providers-local.txt](evidence/1.1.0/providers-local.txt) — 44
+checks, 0 failures. Values are compared by SHA-256 only. Four canaries and the leased
+PostgreSQL password were searched for in the evidence, the registry, the audit log and the
+vault files afterwards: none was found. The child process did not inherit `BAO_TOKEN` or
+the AWS credentials of `aegis`.
+
+"Pendiente externa" means the contract, tests and documentation are complete, but no real
+account was used: the 1.1.0 work was limited to synthetic environments and did not request
+credentials or create paid resources.
+
 ## The 20-step flow
 
 `lab/e2e.sh` regenerates the lab (seed 20261205), starts loopback mocks (LLM API, OpenBao,
@@ -85,11 +109,10 @@ step.
    bumps. Separate-user gateway mode exists in the library but **is not exposed by the v1 CLI**.
 3. **The Keychain backend is not exercised by automated tests** (CI and the lab use
    `--backend file`). Its code path calls the `keyring` crate.
-4. **Cloud providers were only tested against loopback mocks.** No real AWS, GitHub,
-   Cloudflare or OpenBao account was contacted, and remote writes, rotation and deletion are
-   not implemented. OpenBao dynamic credentials and lease revocation exist at library level
-   only.
-5. **SOPS values are not read** (metadata only).
+4. **Cloud providers were tested against loopback mocks and local equivalents only**
+   (OpenBao dev server, moto; see "Providers (1.1.0)"). No real AWS, GitHub, Cloudflare or
+   OpenBao account was contacted. Remote writes, rotation and deletion are not implemented.
+5. **SOPS:** values are decrypted by the `sops` binary, top-level keys only.
 6. **MCP client configuration snippets** (Claude Code, Codex) follow the clients' documented
    formats, but were not run against those clients. Protocol behavior was verified with the
    lab's own client in modern and legacy modes and with unit tests.

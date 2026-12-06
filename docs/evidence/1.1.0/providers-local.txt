@@ -1,0 +1,97 @@
+== tools
+PASS  sops v3.13.3 and age v1.4.0 match their pinned SHA-256
+sops 3.13.3 (latest); age v1.4.0
+== build
+aegis 1.0.0; Linux 7.2.9-orbstack-00391-g2b298d05fbd4
+== services (OpenBao dev, PostgreSQL, moto)
+openbao 2.7.3; 127.0.0.1:5432 - accepting connections; moto up
+PASS  OpenBao: KV v2 item and database engine (role readonly) configured
+PASS  moto: SSM SecureString and Secrets Manager secret created
+== SOPS file encrypted with age by the real sops binary
+PASS  SOPS file holds no plaintext (ENC[...] values + age recipient)
+== providers (credentials only in the environment of aegis)
+PASS  providers add bao (openbao) -> added provider bao (openbao)
+PASS  providers add ssm (aws-ssm via moto) -> added provider ssm (aws-ssm)
+PASS  providers add sm (aws-secrets-manager via moto) -> added provider sm (aws-secrets-manager)
+PASS  providers add infra (sops) -> added provider infra (sops)
+PASS  providers add gh (github) -> added provider gh (github)
+PASS  providers add cf (cloudflare) -> added provider cf (cloudflare)
+PASS  providers check bao -> bao: ok (1 items visible)
+PASS  providers check ssm -> ssm: ok (1 items visible)
+PASS  providers check sm -> sm: ok (1 items visible)
+PASS  providers check infra -> infra: ok (2 items visible)
+- items: 1
+  ok: true
+  provider: bao
+- items: 1
+  ok: true
+  provider: ssm
+- items: 1
+  ok: true
+  provider: sm
+- items: 2
+  ok: true
+  provider: infra
+PASS  sync lists metadata only (no value in its output)
+== links (a human maps refs to provider items; nothing is copied)
+PASS  link SOPS key -> linked aegis://app/development/db-password -> infra:db_password
+PASS  link OpenBao KV item -> linked aegis://app/development/stripe -> bao:app/development/stripe#secret_key
+PASS  link SSM parameter -> linked aegis://app/development/ssm-key -> ssm:/app/development/api-key
+PASS  link Secrets Manager secret -> linked aegis://app/development/sm-token -> sm:app/development/token
+PASS  link OpenBao lease (username) -> linked aegis://app/development/db-user -> bao:lease:database/creds/readonly#username
+PASS  link OpenBao lease (password) -> linked aegis://app/development/db-pass -> bao:lease:database/creds/readonly#password
+PASS  write-only: GitHub Actions secret -> error: GitHub Actions secrets are write-only: GitHub's API never returns their values. Alternatives: keep the source value in the AEGIS vault (`aegis secret put`) or in a provider that can serve it (OpenBao, AWS, SOPS), 
+PASS  write-only: Cloudflare Worker secret -> error: Cloudflare Worker secrets are write-only: Cloudflare's API never returns their values. Alternatives: keep the source value in the AEGIS vault (`aegis secret put`) or in a provider that can serve it (OpenBao, AWS, 
+PASS  environment mismatch (production ref -> development item) -> error: the provider item belongs to development but the ref is for production; link it to an aegis://…/development/… ref
+PASS  environment mismatch (production ref -> development SOPS file) -> error: the provider item belongs to development but the ref is for production; link it to an aegis://…/development/… ref
+PASS  lease from a non-OpenBao provider -> error: dynamic credentials (lease:) are only available from OpenBao providers
+PASS  link to a ref that already has a vault value -> error: aegis://app/development/held already has a value in the AEGIS vault; use another ref
+== aegis run resolves each link through its provider (compared by SHA-256)
+DB_PASSWORD a774af27126400d7
+STRIPE_KEY e38ccc573fbc52f4
+SSM_KEY 1cf20f3365c2a984
+SM_TOKEN 15f0d7b0ae5cb01f
+BAO_TOKEN in child: <unset>; AWS_SECRET_ACCESS_KEY in child: <unset>
+PASS  sops value injected as DB_PASSWORD (sha256 matches)
+PASS  openbao-kv value injected as STRIPE_KEY (sha256 matches)
+PASS  aws-ssm value injected as SSM_KEY (sha256 matches)
+PASS  aws-secrets-manager value injected as SM_TOKEN (sha256 matches)
+PASS  provider credentials of aegis are not inherited by the child
+== dynamic credentials: one lease per run, revoked when the child exits
+connected as dynamic role: true
+PASS  child connected to PostgreSQL with the leased credentials
+PASS  after exit the role is gone (lease revoked by aegis)
+- lease_id: database/creds/readonly/QhJyXistxiTvpqtf883AilEp
+  provider: bao
+  path: database/creds/readonly
+  run_id: 08a2c320-5750-4ce8-a338-62425f3a3070
+  obtained_at: 2026-12-06T00:29:28Z
+  expires_at: 2026-12-06T01:29:28Z
+  revoked_at: 2026-12-06T00:29:28Z
+  last_error: null
+PASS  no outstanding lease after a normal exit
+== SIGTERM to aegis reaches the child; leases are still revoked
+PASS  role exists while the child runs
+aegis exit code after SIGTERM: 143
+PASS  SIGTERM: child stopped and lease revoked
+== SIGKILL of aegis: lease stays recorded; revoke-outstanding cleans it up
+PASS  after SIGKILL the role still exists (expected: nothing can run on SIGKILL)
+- lease_id: database/creds/readonly/ffC0fCXuzxTbP8hsLyDKlcCW
+  provider: bao
+  path: database/creds/readonly
+  run_id: 49b9088c-d82b-47ec-b40c-31dd7c18c27b
+  obtained_at: 2026-12-06T00:29:29Z
+  expires_at: 2026-12-06T01:29:29Z
+  revoked_at: null
+  last_error: null
+PASS  the orphaned lease is listed as outstanding
+PASS  providers leases --revoke -> revoked 1 lease(s); 0 could not be revoked
+PASS  revoke-outstanding removed the role
+== dry run never obtains a lease
+PASS  dry run: no lease (3 leases recorded before and after)
+== no value in evidence, registry, audit log or vault files
+PASS  0 of 5 values (4 canaries + 1 leased password) found in evidence, registry, audit or vault
+PASS  audit chain verifies -> audit chain valid (29 events)
+audit actions: init=1, provider.add=6, provider.lease=3, provider.lease_revoke=3, provider.sync=4, runtime.inject=5, secret.link=6, secret.write=1
+
+summary: 44 passed, 0 failed

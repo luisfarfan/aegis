@@ -115,9 +115,12 @@ pub fn sops_read(path: &str, key: &str) -> Result<SecretValue> {
     if !crate::discovery::dotenv::is_valid_key(key) {
         return Err(Error::invalid("invalid key"));
     }
+    // An absolute path can never be read by `sops` as an option.
+    let abs = std::fs::canonicalize(path)
+        .map_err(|_| Error::not_found(format!("{path} is not readable")))?;
     let out = Command::new("sops")
         .args(["--decrypt", "--extract", &format!("[\"{key}\"]")])
-        .arg(path)
+        .arg(&abs)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
