@@ -1,5 +1,7 @@
 # AEGIS 1.0.0: informe final de entrega
 
+> Informe histórico de la versión 1.0.0. El estado actual está en [INFORME-1.1.0.md](INFORME-1.1.0.md).
+
 Fecha: 2026-12-05. Las cifras de este informe salen de ejecuciones reales. Sus archivos de
 evidencia están en `docs/evidence/` y se pueden reproducir con los comandos de
 [certification.md](certification.md). **Este informe no es una auditoría independiente.**

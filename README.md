@@ -106,9 +106,10 @@ claude mcp add aegis -- aegis mcp                       # the agent sees metadat
 
 - [Install](docs/install.md) · [CLI reference](docs/cli.md) · [MCP server](docs/mcp.md) · [Provider adapters](docs/adapters.md)
 - Specs: [aegis.yaml](docs/manifest-spec.md) · [policy](docs/policy-spec.md) · [service manifests](docs/service-spec.md) · [JSON schemas](schemas/)
-- Guides: [dotenv migration](docs/migration-dotenv.md) · [agent integration](docs/agent-integration.md) · [backup & recovery](docs/backup-recovery.md) · [REIN contract](docs/rein-contract.md)
+- Guides: [dotenv migration](docs/migration-dotenv.md) · [agent integration](docs/agent-integration.md) · [agent isolation](docs/isolation.md) · [backup & recovery](docs/backup-recovery.md) · [devices](docs/devices.md) · [REIN contract](docs/rein-contract.md)
 - Design: [ARCHITECTURE.md](ARCHITECTURE.md) · [THREAT_MODEL.md](THREAT_MODEL.md) · [ADRs](docs/adr/) · [SECURITY.md](SECURITY.md)
-- Quality: [certification](docs/certification.md) · [benchmarks](docs/benchmarks.md) · [naming](docs/naming.md)
+- Quality: [certification](docs/certification.md) · [1.1.0 findings](docs/audit/1.1.0-findings.md) · [benchmarks](docs/benchmarks.md) · [repository protection](docs/repository-protection.md) · [naming](docs/naming.md)
+- Reports (Spanish): [1.1.0](docs/INFORME-1.1.0.md) · [1.0.0](docs/INFORME-FINAL.md)
 
 ## Building from source
 
