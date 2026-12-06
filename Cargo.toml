@@ -42,6 +42,7 @@ tar = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process", "signal", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 base64 = "0.22"
+ed25519-dalek = "3"
 url = "2"
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4"

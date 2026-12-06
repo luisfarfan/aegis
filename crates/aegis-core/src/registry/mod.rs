@@ -36,7 +36,21 @@ CREATE TABLE namespace_shares(
   PRIMARY KEY(namespace, project));
 "#;
 
-pub const SCHEMA_VERSION: i64 = 2;
+/// Version 3 (1.1.0, ADR 0018): explicit transfer between a developer's devices. `devices`
+/// rows are keyed by the peer's own device id; `last_seq` is the last package applied from
+/// it, `sent_seq` the last package made for it. `device_transfers` records which ref and
+/// version crossed in each direction (metadata only), for conflict detection and so that
+/// revoking a device can list what it already knows.
+const SCHEMA_V3: &str = r#"
+ALTER TABLE devices ADD COLUMN sent_seq INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE device_transfers(
+  id INTEGER PRIMARY KEY, device_id TEXT NOT NULL, direction TEXT NOT NULL CHECK(direction IN ('in','out')),
+  ref TEXT NOT NULL, origin_version INTEGER NOT NULL, local_version INTEGER NOT NULL,
+  seq INTEGER NOT NULL, at TEXT NOT NULL);
+CREATE INDEX device_transfers_ref ON device_transfers(device_id, direction, ref);
+"#;
+
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -246,6 +260,12 @@ impl Registry {
             tx.execute("UPDATE meta SET value='2' WHERE key='schema_version'", [])?;
             tx.commit()?;
         }
+        if version < 3 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(SCHEMA_V3)?;
+            tx.execute("UPDATE meta SET value='3' WHERE key='schema_version'", [])?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -305,7 +325,7 @@ mod tests {
     #[test]
     fn migrates_in_memory() {
         let r = Registry::in_memory().unwrap();
-        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("2"));
+        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("3"));
         assert!(r.local_machine().unwrap() > 0);
     }
     #[test]
@@ -314,7 +334,7 @@ mod tests {
         let p = t.path().join("r.db");
         drop(Registry::open_path(&p, false).unwrap());
         let r = Registry::open_path(&p, false).unwrap();
-        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("2"));
+        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("3"));
     }
     #[test]
     fn migrates_a_v1_database() {
@@ -330,10 +350,12 @@ mod tests {
             .unwrap();
         }
         let r = Registry::open_path(&p, false).unwrap();
-        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("2"));
+        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("3"));
         r.conn
             .execute("SELECT expires_at, target_sha256 FROM access_requests", [])
             .ok();
         r.conn.prepare("SELECT id FROM run_profiles").unwrap();
+        r.conn.prepare("SELECT sent_seq FROM devices").unwrap();
+        r.conn.prepare("SELECT seq FROM device_transfers").unwrap();
     }
 }

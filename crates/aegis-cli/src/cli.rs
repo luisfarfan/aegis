@@ -196,6 +196,9 @@ pub enum Command {
         #[arg(long, default_value = "file")]
         backend: String,
     },
+    /// Explicit encrypted transfer of chosen secrets to your other devices (ADR 0018)
+    #[command(subcommand)]
+    Device(DeviceCmd),
     /// Agent / CI sessions
     #[command(subcommand)]
     Session(SessionCmd),
@@ -411,6 +414,59 @@ pub enum KeyCmd {
     },
     /// Print the public recipient
     Recipient,
+}
+
+#[derive(Subcommand)]
+pub enum DeviceCmd {
+    /// Show this device's card (creating its identity on first use)
+    Card {
+        /// Name this device (first use only)
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Register another device from its card (compare the fingerprint on both screens)
+    Add {
+        name: String,
+        /// The card line, or a file holding it, or - for stdin
+        #[arg(long)]
+        card: String,
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Devices this vault knows, their grants and package counters
+    List,
+    /// Allow refs matching a pattern to flow to and from a device
+    Grant {
+        name: String,
+        /// aegis://namespace/environment/* or an exact ref
+        pattern: String,
+    },
+    /// Remove a grant
+    Ungrant { name: String, pattern: String },
+    /// Stop all future transfers with a device and list what it already knows
+    Revoke {
+        name: String,
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Write an encrypted, signed package of the refs granted to a device
+    Export {
+        name: String,
+        #[arg(long)]
+        out: PathBuf,
+        /// Narrow the package to refs matching this pattern
+        #[arg(long)]
+        only: Option<String>,
+    },
+    /// Verify and apply a package made for this device
+    Import {
+        file: PathBuf,
+        /// On conflict: keep the local value, or store the incoming one as a new version
+        #[arg(long)]
+        prefer: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]

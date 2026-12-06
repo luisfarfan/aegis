@@ -61,6 +61,9 @@ jobs:
       - name: e2e certification flow (synthetic lab, loopback only)
         if: matrix.os == 'ubuntu-24.04'
         run: lab/e2e.sh --skip-studio
+      - name: multi-device certification (two independent local vaults)
+        if: matrix.os == 'ubuntu-24.04'
+        run: lab/devices.sh --skip-build
 
   isolation:
     name: isolation (linux, separate OS users)

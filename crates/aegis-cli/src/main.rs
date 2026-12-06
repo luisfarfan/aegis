@@ -576,6 +576,7 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             })?;
             Ok(0)
         }
+        Command::Device(c) => cmd_device(ctx, c),
         Command::Session(c) => cmd_session(ctx, c),
         Command::Access(c) => cmd_access(ctx, c),
         Command::Profile(c) => cmd_profile(ctx, c),
@@ -1617,6 +1618,122 @@ fn cmd_key(ctx: &Ctx, c: KeyCmd) -> Result<i32> {
 
 fn parse_ttl(s: &str) -> Result<i64> {
     aegis_core::policy::parse_duration(s)
+}
+
+fn cmd_device(ctx: &Ctx, c: DeviceCmd) -> Result<i32> {
+    use aegis_core::devices;
+    let reg = ctx.reg()?;
+    match c {
+        DeviceCmd::Card { name } => {
+            let v = Vault::unlock(&ctx.home)?;
+            let c = devices::card(&reg, &v, name.as_deref(), VIA)?;
+            ctx.emit(&c, |c| {
+                println!("device      {} ({})", c.name, c.id);
+                println!("fingerprint {}", c.fingerprint);
+                println!();
+                println!("Card for `aegis device add` on your other device (public keys only):");
+                println!("{}", c.card);
+            })?;
+        }
+        DeviceCmd::Add { name, card, yes } => {
+            human_guard("aegis device add")?;
+            let text = if card == "-" {
+                let mut s = String::new();
+                std::io::stdin().take(64 * 1024).read_to_string(&mut s)?;
+                s
+            } else if card.starts_with("aegis-device-card/") {
+                card
+            } else {
+                std::fs::read_to_string(&card)
+                    .map_err(|e| aegis_core::error::io_ctx(e, "cannot read", Path::new(&card)))?
+            };
+            let fp = devices::fingerprint_of_card(&text)?;
+            confirm(
+                &format!("Does the other device show fingerprint {fp}?"),
+                yes,
+            )?;
+            let d = devices::add(&reg, &name, text.trim(), VIA)?;
+            ctx.emit(&d, |d| {
+                println!("added device {} (fingerprint {})", d.name, d.fingerprint);
+                println!(
+                    "nothing flows yet: `aegis device grant {} aegis://namespace/environment/*`",
+                    d.name
+                );
+            })?;
+        }
+        DeviceCmd::List => ctx.emit(&devices::list(&reg)?, human::pretty)?,
+        DeviceCmd::Grant { name, pattern } => {
+            ctx.emit(&devices::grant(&reg, &name, &pattern, VIA)?, human::pretty)?
+        }
+        DeviceCmd::Ungrant { name, pattern } => ctx.emit(
+            &devices::ungrant(&reg, &name, &pattern, VIA)?,
+            human::pretty,
+        )?,
+        DeviceCmd::Revoke { name, yes } => {
+            confirm(
+                &format!("Revoke device '{name}'? Nothing will flow to or from it again"),
+                yes,
+            )?;
+            let r = devices::revoke(&reg, &name, VIA)?;
+            ctx.emit(&r, |r| {
+                println!("revoked {}", r.device);
+                if !r.known_refs.is_empty() {
+                    println!("It already received these values and cannot be made to forget them.");
+                    println!("Rotate them upstream if the device is lost or no longer trusted:");
+                    for x in &r.known_refs {
+                        println!("  {x}");
+                    }
+                }
+            })?;
+        }
+        DeviceCmd::Export { name, out, only } => {
+            let v = Vault::unlock(&ctx.home)?;
+            let e = devices::export(&reg, &v, &name, only.as_deref(), &out, VIA)?;
+            ctx.emit(&e, |e| {
+                println!(
+                    "wrote package #{} for {} with {} values: {}",
+                    e.seq,
+                    e.device,
+                    e.refs.len(),
+                    e.path
+                );
+                println!("it is encrypted to {} and signed by this device", e.device);
+            })?;
+        }
+        DeviceCmd::Import {
+            file,
+            prefer,
+            dry_run,
+        } => {
+            let v = Vault::unlock(&ctx.home)?;
+            let p = devices::Prefer::parse(prefer.as_deref())?;
+            let r = devices::import(&reg, &v, &file, p, dry_run, VIA)?;
+            ctx.emit(&r, |r| {
+                println!(
+                    "package #{} from {}{}",
+                    r.seq,
+                    r.from,
+                    if r.dry_run {
+                        " (dry run: nothing written)"
+                    } else {
+                        ""
+                    }
+                );
+                for e in &r.entries {
+                    println!(
+                        "  {:<10} {}{}",
+                        e.action,
+                        e.reference,
+                        e.reason
+                            .as_deref()
+                            .map(|x| format!("  ({x})"))
+                            .unwrap_or_default()
+                    );
+                }
+            })?;
+        }
+    }
+    Ok(0)
 }
 
 fn cmd_session(ctx: &Ctx, c: SessionCmd) -> Result<i32> {

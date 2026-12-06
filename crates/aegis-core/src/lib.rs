@@ -5,6 +5,7 @@
 pub mod admin;
 pub mod audit;
 pub mod backup;
+pub mod devices;
 pub mod discovery;
 pub mod error;
 pub mod failpoint;
