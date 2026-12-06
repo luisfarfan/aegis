@@ -1195,3 +1195,36 @@ fn g14b_an_environment_scoped_session_still_reaches_its_services() {
     });
     assert!(r.ok, "{r:?}");
 }
+
+#[test]
+fn reused_registry_connections_see_every_later_change() {
+    // The gateway reuses registry connections (opening one costs ~0.6 ms). Nothing above
+    // SQLite may be cached: a policy change and a revocation made by another process apply
+    // to the very next call.
+    let e = setup();
+    let mut r = e.req("get_item");
+    r.path_params = BTreeMap::from([("id".into(), "abc-1".into())]);
+    for _ in 0..5 {
+        assert!(e.call(&r).ok);
+    }
+    let reg = Registry::open(&e.home).unwrap();
+    aegis_core::policy::apply(
+        &reg,
+        &POLICY.replace("effect: allow", "effect: deny"),
+        "admin",
+    )
+    .unwrap();
+    assert_eq!(
+        code(&e.call(&r)),
+        "denied",
+        "a tightened policy applies at once"
+    );
+    aegis_core::policy::apply(&reg, POLICY, "admin").unwrap();
+    assert!(e.call(&r).ok);
+    let s = session::authenticate(&reg, &e.token).unwrap();
+    session::revoke(&reg, &s.id).unwrap();
+    assert_eq!(code(&e.call(&r)), "denied", "a revocation applies at once");
+    drop(reg);
+    let reg = Registry::open(&e.home).unwrap();
+    assert!(aegis_core::audit::verify_chain(&reg).unwrap().valid);
+}

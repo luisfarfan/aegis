@@ -62,6 +62,35 @@ struct State {
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
     clients: Mutex<HashMap<(bool, bool), reqwest::Client>>,
     tool_handler: Option<ToolHandler>,
+    /// Idle registry connections, tagged with the database file they were opened on.
+    registries: Mutex<Vec<(Registry, (u64, u64))>>,
+}
+
+/// At most this many idle registry connections are kept.
+const IDLE_REGISTRIES: usize = 16;
+
+/// A registry connection borrowed from the gateway; it goes back to the pool when dropped.
+struct PooledRegistry<'a> {
+    st: &'a State,
+    reg: Option<(Registry, (u64, u64))>,
+}
+
+impl std::ops::Deref for PooledRegistry<'_> {
+    type Target = Registry;
+    fn deref(&self) -> &Registry {
+        &self.reg.as_ref().expect("present until dropped").0
+    }
+}
+
+impl Drop for PooledRegistry<'_> {
+    fn drop(&mut self) {
+        if let Some(r) = self.reg.take() {
+            let mut idle = self.st.registries.lock().unwrap();
+            if idle.len() < IDLE_REGISTRIES {
+                idle.push(r);
+            }
+        }
+    }
 }
 
 pub struct Gateway {
@@ -87,6 +116,7 @@ impl Gateway {
                 buckets: Mutex::new(HashMap::new()),
                 clients: Mutex::new(HashMap::new()),
                 tool_handler: None,
+                registries: Mutex::new(Vec::new()),
             }),
         })
     }
@@ -183,6 +213,36 @@ impl State {
             *g = Arc::new(Vault::unlock(&self.cfg.home)?);
         }
         Ok(g.clone())
+    }
+
+    /// A registry connection. Opening one parses the whole schema (about 0.6 ms) and a
+    /// brokered call needs three, so connections are reused. Nothing is cached above SQLite:
+    /// every query still reads the current sessions, approvals and policy. A connection is
+    /// reused only while the database file is the same one (device and inode), so a home
+    /// that was replaced is never served from a stale connection.
+    fn registry(&self) -> aegis_core::Result<PooledRegistry<'_>> {
+        use std::os::unix::fs::MetadataExt;
+        let path = self.cfg.home.db_path();
+        let id = std::fs::metadata(&path).map(|m| (m.dev(), m.ino())).ok();
+        if let Some(id) = id {
+            let mut idle = self.registries.lock().unwrap();
+            idle.retain(|(_, f)| *f == id);
+            if let Some(r) = idle.pop() {
+                return Ok(PooledRegistry {
+                    st: self,
+                    reg: Some(r),
+                });
+            }
+        }
+        let reg = Registry::open(&self.cfg.home)?;
+        // A file that cannot be identified gets a tag no later checkout matches.
+        let id = std::fs::metadata(&path)
+            .map(|m| (m.dev(), m.ino()))
+            .unwrap_or((u64::MAX, u64::MAX));
+        Ok(PooledRegistry {
+            st: self,
+            reg: Some((reg, id)),
+        })
     }
 }
 
@@ -297,14 +357,8 @@ fn denied(rid: &str, e: &Error) -> InvokeResponse {
     InvokeResponse::err(rid, code, e.message.clone())
 }
 
-fn audit_event(
-    home: &AegisHome,
-    actor: &Actor,
-    target: &str,
-    outcome: &str,
-    details: serde_json::Value,
-) {
-    if let Ok(reg) = Registry::open(home) {
+fn audit_event(st: &State, actor: &Actor, target: &str, outcome: &str, details: serde_json::Value) {
+    if let Ok(reg) = st.registry() {
         let _ = audit::record(
             &reg,
             actor,
@@ -323,7 +377,6 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
     }
     let target = format!("{}.{}", req.service, req.operation);
     // ---- authentication, policy, credential (blocking registry work)
-    let home = st.cfg.home.clone();
     let token = req.session_token.clone();
     let service = req.service.clone();
     let isolation = peer_isolation(st, peer_uid);
@@ -331,7 +384,7 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
     let st2 = st.clone();
     let (req2, rid2) = (req.clone(), rid.to_string());
     let prep = tokio::task::spawn_blocking(move || -> Result<(Prepared, Built, Option<(aegis_core::providers::ProviderConfig, String)>), PrepErr> {
-        let reg = Registry::open(&home).map_err(|e| PrepErr::Auth(Actor::unknown(), e))?;
+        let reg = st2.registry().map_err(|e| PrepErr::Auth(Actor::unknown(), e))?;
         let session = aegis_core::session::authenticate(&reg, &token).map_err(|e| PrepErr::Auth(Actor::unknown(), e))?;
         let actor = Actor { kind: session.kind, name: session.principal.clone(), session_id: Some(session.id.clone()) };
         let a = |e: Error| PrepErr::Auth(actor.clone(), e);
@@ -387,7 +440,7 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
         Err(_) => return InvokeResponse::err(rid, "internal", "internal error"),
         Ok(Err(PrepErr::Invalid(actor, r))) => {
             audit_event(
-                &st.cfg.home,
+                st,
                 &actor,
                 &target,
                 "denied",
@@ -397,7 +450,7 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
         }
         Ok(Err(PrepErr::Unavailable(actor, why))) => {
             audit_event(
-                &st.cfg.home,
+                st,
                 &actor,
                 &target,
                 "denied",
@@ -411,7 +464,7 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
         }
         Ok(Err(PrepErr::Auth(actor, e))) => {
             audit_event(
-                &st.cfg.home,
+                st,
                 &actor,
                 &target,
                 "denied",
@@ -431,7 +484,7 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
             Ok(v) => prep.secret = v,
             Err(e) => {
                 audit_event(
-                    &st.cfg.home,
+                    st,
                     &actor,
                     &target,
                     "error",
@@ -454,7 +507,7 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
         if e.0 < 1.0 {
             drop(b);
             audit_event(
-                &st.cfg.home,
+                st,
                 &actor,
                 &target,
                 "denied",
@@ -473,13 +526,10 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
     // expired or a policy tightened while the call was in flight gets nothing back.
     let outcome = match outcome {
         Ok(ok) => {
-            let (home, token, request) = (
-                st.cfg.home.clone(),
-                req.session_token.clone(),
-                prep.request.clone(),
-            );
+            let (st2, token, request) =
+                (st.clone(), req.session_token.clone(), prep.request.clone());
             let still = tokio::task::spawn_blocking(move || {
-                let reg = Registry::open(&home)?;
+                let reg = st2.registry()?;
                 let s = aegis_core::session::authenticate(&reg, &token)?;
                 aegis_core::session::authorize(&reg, &s, request)
             })
@@ -504,7 +554,7 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
         Err(r) => r,
     };
     audit_event(
-        &st.cfg.home,
+        st,
         &actor,
         &target,
         if resp.ok { "ok" } else { "error" },
@@ -553,8 +603,9 @@ async fn process_plane(
     match req {
         PlaneRequest::Hello { session_token } => {
             let own = st.own_uid;
+            let st2 = st.clone();
             let res = tokio::task::spawn_blocking(move || {
-                let reg = Registry::open(&home).ok();
+                let reg = st2.registry().ok();
                 let require = reg
                     .as_ref()
                     .and_then(|r| aegis_core::policy::active(r).ok())
@@ -651,8 +702,9 @@ async fn process_plane(
                     "this gateway does not serve MCP tools",
                 );
             };
+            let st2 = st.clone();
             let res = tokio::task::spawn_blocking(move || {
-                let reg = Registry::open(&home).map_err(|e| e.message)?;
+                let reg = st2.registry().map_err(|e| e.message)?;
                 require_isolation(&reg, iso).map_err(|e| format!("denied: {}", e.message))?;
                 drop(reg);
                 h(&session_token, &tool, arguments)
@@ -682,7 +734,7 @@ async fn process_plane(
             let st2 = st.clone();
             let handle = tokio::runtime::Handle::current();
             let res = tokio::task::spawn_blocking(move || -> aegis_core::Result<serde_json::Value> {
-                let reg = Registry::open(&home)?;
+                let reg = st2.registry()?;
                 let s = aegis_core::session::authenticate(&reg, &session_token)?;
                 let actor = Actor {
                     kind: s.kind,

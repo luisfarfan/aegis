@@ -92,6 +92,12 @@ docs/audit/1.1.0-findings.md.
   - native Studio WebDriver certification on Linux;
   - gateway concurrency, audit growth and Studio startup in `lab/bench.py`.
 
+### Performance
+- The gateway reuses registry connections instead of opening the registry up to three times
+  per call. Every call still reads the current sessions, approvals and policy. At 16
+  concurrent clients on loopback it handles 4,078 calls/s, against 1,019 for 1.0.0. The
+  sequential overhead per call drops from 1.36 ms to 1.15 ms. See docs/benchmarks.md.
+
 ### Fixed
 - A project-scoped session could not request access to a service. Found by the REIN
   certification.

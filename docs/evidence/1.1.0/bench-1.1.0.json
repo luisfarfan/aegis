@@ -5,21 +5,21 @@
     "dotenv_files": 4057
   },
   "cli start (aegis version)": {
-    "median_ms": 5.39,
-    "p95_ms": 6.63,
+    "median_ms": 5.25,
+    "p95_ms": 6.22,
     "runs": 50,
     "max_rss_mib": 8.2,
     "note": ""
   },
   "cli start (aegis --help)": {
-    "median_ms": 5.66,
-    "p95_ms": 6.54,
+    "median_ms": 5.28,
+    "p95_ms": 6.19,
     "runs": 50,
     "max_rss_mib": 8.2,
     "note": ""
   },
   "scan initial": {
-    "median_ms": 972.6,
+    "median_ms": 896.1,
     "runs": 1,
     "files_seen": 6092,
     "new": 5069,
@@ -27,118 +27,118 @@
     "note": "includes parsing, fingerprinting, graph and FTS5 index build"
   },
   "scan incremental (no changes)": {
-    "median_ms": 377.12,
-    "p95_ms": 378.82,
+    "median_ms": 335.8,
+    "p95_ms": 342.91,
     "runs": 5,
     "max_rss_mib": 23.8,
     "note": "mtime/size/inode short-circuit, graph + index rebuild"
   },
   "scan incremental (1 file changed)": {
-    "median_ms": 364.28,
+    "median_ms": 365.8,
     "runs": 5
   },
-  "scan rescan max_rss_mib": 23.9,
-  "_registry_db_mib": 13.09,
+  "scan rescan max_rss_mib": 23.6,
+  "_registry_db_mib": 13.1,
   "search STRIPE_SECRET_KEY": {
-    "median_ms": 6.74,
-    "p95_ms": 7.29,
+    "median_ms": 7.02,
+    "p95_ms": 7.45,
     "runs": 20,
-    "max_rss_mib": 10.8,
+    "max_rss_mib": 10.6,
     "note": ""
   },
   "search fuzzy 'proxima stripe'": {
-    "median_ms": 6.28,
-    "p95_ms": 6.65,
+    "median_ms": 6.47,
+    "p95_ms": 7.16,
     "runs": 20,
-    "max_rss_mib": 10.7,
+    "max_rss_mib": 10.6,
     "note": ""
   },
   "describe variable": {
-    "median_ms": 8.08,
-    "p95_ms": 8.87,
+    "median_ms": 7.87,
+    "p95_ms": 8.82,
     "runs": 20,
     "max_rss_mib": 13.0,
     "note": ""
   },
   "validate (resolve aegis.yaml)": {
-    "median_ms": 10.03,
-    "p95_ms": 10.54,
+    "median_ms": 9.25,
+    "p95_ms": 10.7,
     "runs": 20,
-    "max_rss_mib": 15.1,
+    "max_rss_mib": 15.0,
     "note": "3 vault refs, 1 import, 1 brokered entry, 3 plain values"
   },
   "run --dry-run (resolve + plan injection)": {
-    "median_ms": 11.52,
-    "p95_ms": 11.9,
+    "median_ms": 11.4,
+    "p95_ms": 13.57,
     "runs": 20,
-    "max_rss_mib": 15.8,
+    "max_rss_mib": 15.6,
     "note": ""
   },
   "graph impact (secret ref)": {
-    "median_ms": 8.33,
-    "p95_ms": 13.82,
+    "median_ms": 8.56,
+    "p95_ms": 9.81,
     "runs": 20,
-    "max_rss_mib": 12.5,
+    "max_rss_mib": 12.6,
     "note": ""
   },
   "graph duplicates": {
-    "median_ms": 33.39,
-    "p95_ms": 34.58,
+    "median_ms": 28.6,
+    "p95_ms": 29.29,
     "runs": 20,
-    "max_rss_mib": 17.4,
+    "max_rss_mib": 17.7,
     "note": ""
   },
   "status / overview": {
-    "median_ms": 31.79,
-    "p95_ms": 36.87,
+    "median_ms": 26.6,
+    "p95_ms": 27.39,
     "runs": 20,
     "max_rss_mib": 12.8,
     "note": ""
   },
   "mcp first response (spawn + server/discover)": {
-    "median_ms": 7.33,
+    "median_ms": 7.2,
     "runs": 1
   },
   "mcp secrets_search (persistent session)": {
-    "median_ms": 6.389,
-    "p95_ms": 7.837,
+    "median_ms": 5.697,
+    "p95_ms": 6.424,
     "runs": 200,
-    "max_rss_mib": 16.0
+    "max_rss_mib": 15.5
   },
   "parallel search x1": {
-    "median_wall_ms": 7.7,
+    "median_wall_ms": 6.7,
     "runs": 5
   },
   "parallel search x8": {
-    "median_wall_ms": 22.0,
+    "median_wall_ms": 19.2,
     "runs": 5
   },
   "parallel search x32": {
-    "median_wall_ms": 73.4,
+    "median_wall_ms": 57.1,
     "runs": 5
   },
   "gateway brokered call (unix socket \u2192 loopback upstream)": {
-    "median_ms": 2.679,
-    "p95_ms": 3.249,
+    "median_ms": 1.581,
+    "p95_ms": 2.055,
     "runs": 300,
-    "rss_after_mib": 18.7
+    "rss_after_mib": 18.1
   },
   "direct call to the same upstream (baseline)": {
-    "median_ms": 0.599,
-    "p95_ms": 0.785,
+    "median_ms": 0.436,
+    "p95_ms": 0.629,
     "runs": 300
   },
   "gateway overhead (median)": {
-    "median_ms": 2.08
+    "median_ms": 1.145
   },
   "gateway concurrent clients=1": {
     "calls": 100,
     "ok": 100,
     "errors": 0,
     "first_errors": [],
-    "throughput_per_s": 342.8,
-    "median_ms": 2.829,
-    "p95_ms": 3.442,
+    "throughput_per_s": 690.6,
+    "median_ms": 1.418,
+    "p95_ms": 1.654,
     "audit_events_added": 100,
     "db_bytes_added": 959960
   },
@@ -147,9 +147,9 @@
     "ok": 400,
     "errors": 0,
     "first_errors": [],
-    "throughput_per_s": 611.4,
-    "median_ms": 6.272,
-    "p95_ms": 8.992,
+    "throughput_per_s": 2014.1,
+    "median_ms": 1.818,
+    "p95_ms": 2.868,
     "audit_events_added": 400,
     "db_bytes_added": 0
   },
@@ -158,28 +158,28 @@
     "ok": 1598,
     "errors": 2,
     "first_errors": [
-      "AssertionError({'ok': False, 'request_id': 'gw_867ec87db368ab1b', 'redactions': 0, 'error': {'code': 'upstream_unreachab",
-      "AssertionError({'ok': False, 'request_id': 'gw_867ec87dee003239', 'redactions': 0, 'error': {'code': 'upstream_unreachab"
+      "AssertionError({'ok': False, 'request_id': 'gw_86e98f4f5ea0c785', 'redactions': 0, 'error': {'code': 'upstream_unreachab",
+      "AssertionError({'ok': False, 'request_id': 'gw_86e98f4af1d006a9', 'redactions': 0, 'error': {'code': 'upstream_error', '"
     ],
-    "throughput_per_s": 543.4,
-    "median_ms": 28.785,
-    "p95_ms": 36.119,
+    "throughput_per_s": 4078.1,
+    "median_ms": 3.633,
+    "p95_ms": 5.134,
     "audit_events_added": 1600,
-    "db_bytes_added": 15808440
+    "db_bytes_added": 70040
   },
   "gateway rss after concurrency": {
-    "mib": 27.0
+    "mib": 24.2
   },
   "audit growth": {
     "calls": 2098,
     "events": 2100,
     "events_per_call": 1.0,
-    "wal_and_db_bytes_per_call": 7992.6,
+    "wal_and_db_bytes_per_call": 490.9,
     "note": "registry.db + WAL growth during the run: mostly WAL churn, checkpointed later; see 'audit storage' for the durable size"
   },
   "audit verify": {
-    "median_ms": 10.9,
-    "p95_ms": 11.06,
+    "median_ms": 10.2,
+    "p95_ms": 10.25,
     "runs": 5,
     "max_rss_mib": 11.3,
     "note": "2666 events",
@@ -191,7 +191,7 @@
     "bytes": 1044480,
     "bytes_per_event": 391.8,
     "mib_per_100k_events": 37.4,
-    "registry_db_mib_at_end": 13.09
+    "registry_db_mib_at_end": 13.1
   },
   "studio frontend bundle (dist)": {
     "kib": 328.6
@@ -200,14 +200,14 @@
     "mib": 11.41
   },
   "studio startup (spawn to WebKit content process)": {
-    "median_ms": 259.7,
+    "median_ms": 246.7,
     "runs": 3,
     "note": "proxy for window creation; first paint is not instrumented"
   },
   "studio app process after 3 s": {
     "alive": true,
-    "rss_mib": 111.7,
-    "with_webkit_mib": 189.5,
+    "rss_mib": 111.0,
+    "with_webkit_mib": 189.9,
     "note": "main process, and main plus the WebKit processes it started"
   },
   "_machine": {
