@@ -43,10 +43,13 @@ AEGIS starts one step earlier:
 
 ## Status
 
-Version **1.0.0**, built and certified on a synthetic lab (see [docs/certification.md](docs/certification.md)).
-It has **not** had an independent security audit. Do not use it as the only protection for
-critical production secrets until it has; read [THREAT_MODEL.md](THREAT_MODEL.md), especially the
-same-user limits (an agent running as your user with a shell can read anything your user can).
+Version **1.1.0**, hardened after an independent agent review and certified on a synthetic lab
+(see [docs/certification.md](docs/certification.md) and
+[docs/audit/1.1.0-findings.md](docs/audit/1.1.0-findings.md)). It has **not** had a professional
+external security audit. Do not use it as the only protection for critical production secrets
+until it has. Read [THREAT_MODEL.md](THREAT_MODEL.md), especially the same-user limits: an agent
+running as your user with a shell can read anything your user can, unless you use
+[separate-user mode](docs/isolation.md).
 
 ## Quick start
 

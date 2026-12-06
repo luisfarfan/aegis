@@ -14,8 +14,8 @@ Release archives are produced by `scripts/package.sh` into `dist/`, with a `SHA2
 
 ```bash
 shasum -a 256 -c SHA256SUMS --ignore-missing
-tar xzf aegis-1.0.0-aarch64-apple-darwin.tar.gz
-sudo install -m 0755 aegis-1.0.0-aarch64-apple-darwin/aegis /usr/local/bin/aegis
+tar xzf aegis-1.1.0-aarch64-apple-darwin.tar.gz
+sudo install -m 0755 aegis-1.1.0-aarch64-apple-darwin/aegis /usr/local/bin/aegis
 aegis version
 ```
 

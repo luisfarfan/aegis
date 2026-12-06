@@ -38,8 +38,10 @@ are welcome.
 
 ## Status of assurance
 
-AEGIS 1.0.0 has automated tests, fuzzing, dependency auditing and a synthetic end-to-end
-certification (docs/certification.md). It **has not been independently audited**. Until it
+AEGIS 1.1.0 has automated tests, fuzzing, dependency auditing, a synthetic end-to-end
+certification (docs/certification.md), and a review by independent AI agents that were kept
+separate from the implementer (docs/audit/1.1.0-findings.md). That review is **not** a
+professional external audit, and AEGIS **has not been professionally audited**. Until it
 has, do not rely on it as the only control protecting critical production secrets.
 
 ## Hardening checklist for users
