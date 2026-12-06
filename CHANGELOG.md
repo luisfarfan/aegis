@@ -13,6 +13,99 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-05
+
+Security hardening, reliability and product completion. It was reviewed by independent agents
+and certified on the synthetic lab. **It has not been audited by an outside professional**;
+see docs/certification.md. Every finding, with its regression test, is in
+docs/audit/1.1.0-findings.md.
+
+### Security
+- **Key rotation is crash-safe and resumable** (ADR 0011). It is journaled with identity slots
+  in the configured backend, and retired identities are no longer written in plaintext. A
+  running gateway follows a rotation, and a stale vault handle cannot write for a retired
+  identity.
+- **Backup format `aegis-backup/2`** (ADR 0013):
+  - recovery recipients restore everything on their own;
+  - every entry is hashed in the manifest, and hostile archives are refused;
+  - restore is staged, then renamed into place;
+  - restore never brings back sessions, approvals, run profiles or devices;
+  - backups are refused during an unfinished rotation.
+- **Authorization:**
+  - agents run only human-approved, pinned run profiles (ADR 0012);
+  - a missing attribute never widens a restricted scope;
+  - `default: allow` covers metadata reads only;
+  - services cannot use another environment's credential;
+  - every reference is checked individually.
+- **Separate-user isolation** (ADR 0014):
+  - an agent plane on the gateway socket, with `aegis mcp --connect`, `aegis run --connect`,
+    `gateway serve --allow-user` and policy `require_isolation`;
+  - the keychain backend is no longer reported as agent isolation.
+- **Gateway** (ADR 0015):
+  - approvals are per operation, expire, and are bound to the service manifest;
+  - policy `service_operations` and `methods` tell reads from writes;
+  - the request is validated before the credential is read;
+  - the whole request is re-authorized after the call;
+  - `Basic`, JSON-escaped, HTML-entity, compressed and partial reflections are scrubbed or the
+    response is withheld;
+  - special IPv6 ranges count as private.
+- **MCP:**
+  - no tool reveals out-of-scope projects, references or services, whether by listing,
+    counting, error type or path;
+  - manifests are opened without following symlinks;
+  - parse errors never quote their input;
+  - the output guard scans payloads of any length.
+- **Audit:** concurrent writers no longer fork the hash chain (`BEGIN IMMEDIATE`). On 1.0,
+  `lab/bench.py` reproduces a chain that does not verify after 16 concurrent gateway
+  clients.
+- **CLI:**
+  - agents cannot add, replace or link providers, or bind other namespaces without a human
+    share (ADR 0016);
+  - more agent markers are detected, and the refusal message is generic.
+
+### Added
+- **Device transfer** (`aegis device`, ADR 0018). Explicit, encrypted, signed packages of
+  granted references between a developer's own machines, with:
+  - replay protection and conflict planning (`--prefer local|incoming`, `--dry-run`);
+  - revocation that lists what the device already knows.
+
+  There is no automatic sync and no shared private keys.
+- **AEGIS Studio operations** (ADR 0017):
+  - a single typed IPC command over the shared `aegis_core::admin` layer, with `via: studio`
+    in the audit;
+  - onboarding, a command bar and global search;
+  - discovery triage, encrypted import, project binding and validation, namespace shares;
+  - run-profile review, providers, agent sessions and access requests;
+  - policy, backup and health.
+- **Providers:**
+  - links from provider values to references;
+  - OpenBao dynamic credentials with leases (revoked on exit, `providers leases --revoke`
+    after a crash);
+  - certification against real SOPS/age, an OpenBao dev server with PostgreSQL, and moto.
+- **REIN contract** (docs/rein-contract.md). The ten-step orchestrator flow, certified by a
+  synthetic orchestrator running three concurrent worktrees (`lab/rein/run.sh`).
+- **Certification:**
+  - `lab/isolation/run.sh` with real Linux users;
+  - `lab/devices.sh`;
+  - `lab/providers/run.sh`;
+  - the fuzz target `redact_forms`;
+  - native Studio WebDriver certification on Linux;
+  - gateway concurrency, audit growth and Studio startup in `lab/bench.py`.
+
+### Fixed
+- A project-scoped session could not request access to a service. Found by the REIN
+  certification.
+- The CLI panicked on a closed stdout (`aegis … | head`).
+- A secret overlapping the redaction marker could survive scrubbing.
+
+### Changed
+- Registry schema 3, migrated automatically from 1 and 2: devices and transfer records.
+  Migration never touches values.
+- CI pins actions to SHAs and runs:
+  - gitleaks over the full history;
+  - fuzz smoke tests;
+  - the Linux isolation, provider, device, REIN and Studio jobs.
+
 ## [1.0.0] - 2026-12-05
 
 First release. Built and certified on a synthetic lab; **not independently audited** (see

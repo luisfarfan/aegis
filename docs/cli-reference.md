@@ -32,8 +32,10 @@ Commands:
   key          Vault identity management
   backup       Create an encrypted backup (the identity is never included)
   restore      Restore a backup into an empty AEGIS home
+  device       Explicit encrypted transfer of chosen secrets to your other devices (ADR 0018)
   session      Agent / CI sessions
   access       Access requests from agents
+  profile      Run profiles approved for agents (ADR 0012)
   policy       Access policy
   service      Brokered service manifests
   gateway      Agent gateway (credential broker)
@@ -149,6 +151,7 @@ Options:
       --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                      ~/.local/share/aegis) [env: AEGIS_HOME=]
       --root <ROOT>  Scan only this root
+      --progress     Report progress on stderr (a status line; JSON lines with --json)
   -h, --help         Print help
   -V, --version      Print version
 ```
@@ -356,6 +359,8 @@ Options:
       --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                              ~/.local/share/aegis) [env: AEGIS_HOME=]
       --limit <LIMIT>        [default: 200]
+      --triage <ID>          Record a review decision for this finding id (with --status)
+      --status <STATUS>      open | accepted | false_positive
   -h, --help                 Print help
   -V, --version              Print version
 ```
@@ -383,10 +388,16 @@ Vault secrets
 Usage: aegis secret [OPTIONS] <COMMAND>
 
 Commands:
-  put   Store a value (read from a TTY without echo, or from stdin)
-  list  
-  meta  Update metadata (never the value)
-  help  Print this message or the help of the given subcommand(s)
+  put      Store a value (read from a TTY without echo, or from stdin)
+  list     
+  link     Link a ref to a value held by a provider (never copies the value). `--id` is the
+           provider's item id (SOPS key, OpenBao `path#key`, SSM parameter name, …) or, for OpenBao
+           dynamic credentials, `lease:<engine path>#<field>`
+  share    Let a project's manifests use refs of another namespace (ADR 0016)
+  unshare  Withdraw a share
+  shares   List namespace shares
+  meta     Update metadata (never the value)
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
       --json         Machine-readable JSON output
@@ -430,6 +441,93 @@ Options:
       --limit <LIMIT>          [default: 500]
   -h, --help                   Print help
   -V, --version                Print version
+```
+
+### `aegis secret link`
+
+```text
+Link a ref to a value held by a provider (never copies the value). `--id` is the provider's item id
+(SOPS key, OpenBao `path#key`, SSM parameter name, …) or, for OpenBao dynamic credentials,
+`lease:<engine path>#<field>`
+
+Usage: aegis secret link [OPTIONS] --provider <PROVIDER> --id <ID> <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --json                 Machine-readable JSON output
+      --provider <PROVIDER>  
+      --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                             ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --id <ID>              
+  -h, --help                 Print help
+  -V, --version              Print version
+```
+
+### `aegis secret provider's`
+
+```text
+
+```
+
+### `aegis secret dynamic`
+
+```text
+
+```
+
+### `aegis secret share`
+
+```text
+Let a project's manifests use refs of another namespace (ADR 0016)
+
+Usage: aegis secret share [OPTIONS] --with <PROJECT> <NAMESPACE>
+
+Arguments:
+  <NAMESPACE>  
+
+Options:
+      --json            Machine-readable JSON output
+      --with <PROJECT>  
+      --home <HOME>     AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                        ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help            Print help
+  -V, --version         Print version
+```
+
+### `aegis secret unshare`
+
+```text
+Withdraw a share
+
+Usage: aegis secret unshare [OPTIONS] --with <PROJECT> <NAMESPACE>
+
+Arguments:
+  <NAMESPACE>  
+
+Options:
+      --json            Machine-readable JSON output
+      --with <PROJECT>  
+      --home <HOME>     AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                        ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help            Print help
+  -V, --version         Print version
+```
+
+### `aegis secret shares`
+
+```text
+List namespace shares
+
+Usage: aegis secret shares [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
 ```
 
 ### `aegis secret meta`
@@ -524,6 +622,7 @@ Options:
                            ~/.local/share/aegis) [env: AEGIS_HOME=]
       --service <SERVICE>  For brokered access: the gateway service
       --dir <DIR>          Project directory (default: current directory)
+      --project <PROJECT>  An indexed project (name or id) instead of a directory: its main worktree
   -h, --help               Print help
   -V, --version            Print version
 ```
@@ -541,6 +640,7 @@ Options:
       --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                              ~/.local/share/aegis) [env: AEGIS_HOME=]
       --manifest <MANIFEST>  
+      --project <PROJECT>    An indexed project (name or id): its aegis.yaml
   -h, --help                 Print help
   -V, --version              Print version
 ```
@@ -578,8 +678,12 @@ Options:
       --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                              ~/.local/share/aegis) [env: AEGIS_HOME=]
       --profile <PROFILE>    
+      --project <PROJECT>    Project of an approved profile (agent sessions; default: the manifest's
+                             project)
       --manifest <MANIFEST>  
       --dry-run              Show what would be injected (names only) without running
+      --connect <CONNECT>    Agent on another OS user: ask the gateway at this socket (env
+                             AEGIS_GATEWAY_SOCKET) [env: AEGIS_GATEWAY_SOCKET=]
   -h, --help                 Print help
   -V, --version              Print version
 ```
@@ -596,6 +700,7 @@ Commands:
   list    
   sync    List remote metadata (no values)
   check   
+  leases  OpenBao leases issued to `aegis run` (ids only); --revoke revokes outstanding ones
   caps    Capability matrix
   remove  
   help    Print this message or the help of the given subcommand(s)
@@ -674,6 +779,23 @@ Options:
   -V, --version      Print version
 ```
 
+### `aegis providers leases`
+
+```text
+OpenBao leases issued to `aegis run` (ids only); --revoke revokes outstanding ones
+
+Usage: aegis providers leases [OPTIONS]
+
+Options:
+      --all          
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --revoke       
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
 ### `aegis providers caps`
 
 ```text
@@ -716,11 +838,12 @@ Check installation, permissions and isolation
 Usage: aegis doctor [OPTIONS]
 
 Options:
-      --json         Machine-readable JSON output
-      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
-                     ~/.local/share/aegis) [env: AEGIS_HOME=]
-  -h, --help         Print help
-  -V, --version      Print version
+      --connect <CONNECT>  Check an agent's view of a gateway instead (separate-user mode)
+      --json               Machine-readable JSON output
+      --home <HOME>        AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                           ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help               Print help
+  -V, --version            Print version
 ```
 
 ## `aegis key`
@@ -820,13 +943,15 @@ Options:
 ```text
 Create an encrypted backup (the identity is never included)
 
-Usage: aegis backup [OPTIONS] --out <OUT>
+Usage: aegis backup [OPTIONS]
 
 Options:
       --json                   Machine-readable JSON output
-      --out <OUT>              
+      --out <OUT>              Write a new encrypted backup here
       --home <HOME>            AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                                ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --verify <FILE>          Check an existing backup with this vault's identities; restores
+                               nothing
       --recipient <RECIPIENT>  Additional age recipients (e.g. an offline recovery key)
   -h, --help                   Print help
   -V, --version                Print version
@@ -859,6 +984,181 @@ Options:
           Print help
   -V, --version
           Print version
+```
+
+## `aegis device`
+
+```text
+Explicit encrypted transfer of chosen secrets to your other devices (ADR 0018)
+
+Usage: aegis device [OPTIONS] <COMMAND>
+
+Commands:
+  card     Show this device's card (creating its identity on first use)
+  add      Register another device from its card (compare the fingerprint on both screens)
+  list     Devices this vault knows, their grants and package counters
+  grant    Allow refs matching a pattern to flow to and from a device
+  ungrant  Remove a grant
+  revoke   Stop all future transfers with a device and list what it already knows
+  export   Write an encrypted, signed package of the refs granted to a device
+  import   Verify and apply a package made for this device
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis device card`
+
+```text
+Show this device's card (creating its identity on first use)
+
+Usage: aegis device card [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --name <NAME>  Name this device (first use only)
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis device add`
+
+```text
+Register another device from its card (compare the fingerprint on both screens)
+
+Usage: aegis device add [OPTIONS] --card <CARD> <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --card <CARD>  The card line, or a file holding it, or - for stdin
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -y, --yes          
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis device list`
+
+```text
+Devices this vault knows, their grants and package counters
+
+Usage: aegis device list [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis device grant`
+
+```text
+Allow refs matching a pattern to flow to and from a device
+
+Usage: aegis device grant [OPTIONS] <NAME> <PATTERN>
+
+Arguments:
+  <NAME>     
+  <PATTERN>  aegis://namespace/environment/* or an exact ref
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis device ungrant`
+
+```text
+Remove a grant
+
+Usage: aegis device ungrant [OPTIONS] <NAME> <PATTERN>
+
+Arguments:
+  <NAME>     
+  <PATTERN>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis device revoke`
+
+```text
+Stop all future transfers with a device and list what it already knows
+
+Usage: aegis device revoke [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --json         Machine-readable JSON output
+  -y, --yes          
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis device export`
+
+```text
+Write an encrypted, signed package of the refs granted to a device
+
+Usage: aegis device export [OPTIONS] --out <OUT> <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --json         Machine-readable JSON output
+      --out <OUT>    
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --only <ONLY>  Narrow the package to refs matching this pattern
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis device import`
+
+```text
+Verify and apply a package made for this device
+
+Usage: aegis device import [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --json             Machine-readable JSON output
+      --prefer <PREFER>  On conflict: keep the local value, or store the incoming one as a new
+                         version
+      --dry-run          
+      --home <HOME>      AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                         ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help             Print help
+  -V, --version          Print version
 ```
 
 ## `aegis session`
@@ -979,9 +1279,10 @@ Arguments:
 
 Options:
       --json         Machine-readable JSON output
-  -y, --yes          
+      --ttl <TTL>    How long the approval lasts (default 1h, at most 7d) [default: 1h]
       --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                      ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -y, --yes          
   -h, --help         Print help
   -V, --version      Print version
 ```
@@ -997,6 +1298,85 @@ Arguments:
 Options:
       --json         Machine-readable JSON output
   -y, --yes          
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis profile`
+
+```text
+Run profiles approved for agents (ADR 0012)
+
+Usage: aegis profile [OPTIONS] <COMMAND>
+
+Commands:
+  approve  Snapshot a manifest profile so agent sessions may run it (human only)
+  list     Approved profiles
+  revoke   Withdraw an approval
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis profile approve`
+
+```text
+Snapshot a manifest profile so agent sessions may run it (human only)
+
+Usage: aegis profile approve [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Profile name in aegis.yaml
+
+Options:
+      --env <ENV>               
+      --json                    Machine-readable JSON output
+      --home <HOME>             AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                                ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --manifest <MANIFEST>     
+      --project <PROJECT>       An indexed project (name or id): its aegis.yaml
+      --dry-run                 Show the snapshot that would be approved; store nothing
+      --expect-sha256 <SHA256>  Approve only if the snapshot still has this SHA-256 (what you
+                                reviewed)
+  -y, --yes                     
+  -h, --help                    Print help
+  -V, --version                 Print version
+```
+
+### `aegis profile list`
+
+```text
+Approved profiles
+
+Usage: aegis profile list [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis profile revoke`
+
+```text
+Withdraw an approval
+
+Usage: aegis profile revoke [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json         Machine-readable JSON output
       --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                      ~/.local/share/aegis) [env: AEGIS_HOME=]
   -h, --help         Print help
@@ -1183,13 +1563,16 @@ Run the gateway in the foreground
 Usage: aegis gateway serve [OPTIONS]
 
 Options:
-      --allow-weak-isolation  
-      --json                  Machine-readable JSON output
-      --home <HOME>           AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
-                              ~/.local/share/aegis) [env: AEGIS_HOME=]
-      --socket <SOCKET>       
-  -h, --help                  Print help
-  -V, --version               Print version
+      --allow-weak-isolation     
+      --json                     Machine-readable JSON output
+      --home <HOME>              AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                                 ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --socket <SOCKET>          
+      --allow-user <ALLOW_USER>  Let these local users connect (separate-user mode). Needs --socket
+                                 outside AEGIS_HOME, in a directory only the gateway user can write
+      --allow-uid <ALLOW_UID>    
+  -h, --help                     Print help
+  -V, --version                  Print version
 ```
 
 ### `aegis gateway invoke`
@@ -1226,6 +1609,9 @@ Usage: aegis mcp [OPTIONS]
 Options:
       --json                     Machine-readable JSON output
       --token-file <TOKEN_FILE>  
+      --connect <CONNECT>        Forward every tool call to the gateway at this socket; never open
+                                 AEGIS_HOME (agent on another OS user, ADR 0014). Env:
+                                 AEGIS_GATEWAY_SOCKET [env: AEGIS_GATEWAY_SOCKET=]
       --home <HOME>              AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                                  ~/.local/share/aegis) [env: AEGIS_HOME=]
   -h, --help                     Print help
