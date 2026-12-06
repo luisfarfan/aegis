@@ -1,0 +1,7 @@
+# Findings reviewed and accepted, one exact fingerprint each (commit:file:rule:line).
+# Never add a rule or a path here: a new finding must fail CI.
+#
+# 08346db: a synthetic test fixture ("tok-synthetic-0123…", not a credential) in the base64
+# redaction regression test. The fixture now uses an AEGIS-CANARY value; this entry only
+# covers the historical commit, which is already published on the review branch.
+08346db050871992afafc170172319f8aa66b1c9:crates/aegis-core/tests/audit_regressions.rs:generic-api-key:31

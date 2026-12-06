@@ -17,7 +17,7 @@ use std::str::FromStr;
 // ---------- V1: misaligned base64 (Basic auth reflection) ----------
 #[test]
 fn v1_secrets_inside_larger_base64_documents_are_scrubbed() {
-    let secret = b"tok-synthetic-0123456789abcdef";
+    let secret = b"AEGIS-CANARY-redactfixture01";
     let b64 = base64::engine::general_purpose::STANDARD;
     let header = format!(
         "Basic {}",
@@ -28,7 +28,7 @@ fn v1_secrets_inside_larger_base64_documents_are_scrubbed() {
     assert!(n > 0, "{out}");
     assert!(!out.contains(&header[6..]), "{out}");
     // base64 of a JSON document holding the secret at another offset
-    let doc = b64.encode(br#"{"key":"tok-synthetic-0123456789abcdef"}"#);
+    let doc = b64.encode(br#"{"key":"AEGIS-CANARY-redactfixture01"}"#);
     let (out2, n2) = aegis_core::redact::scrub_string(&doc, &[secret]);
     assert!(n2 > 0, "{out2}");
 }
