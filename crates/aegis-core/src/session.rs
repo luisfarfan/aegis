@@ -705,13 +705,22 @@ mod tests {
         r.project = None;
         r.service = Some("docs-api".into());
         r.environment = Some("development".into());
-        assert!(scope_allows(&scope, &r), "a service request is not bound to a project");
+        assert!(
+            scope_allows(&scope, &r),
+            "a service request is not bound to a project"
+        );
         r.environment = Some("production".into());
-        assert!(!scope_allows(&scope, &r), "the environment dimension still applies");
+        assert!(
+            !scope_allows(&scope, &r),
+            "the environment dimension still applies"
+        );
         r.environment = Some("development".into());
         r.service = None;
         r.secret = Some("aegis://other/development/x".into());
-        assert!(!scope_allows(&scope, &r), "a request about a secret keeps the project dimension");
+        assert!(
+            !scope_allows(&scope, &r),
+            "a request about a secret keeps the project dimension"
+        );
         let scoped = Scope {
             services: vec!["other".into()],
             ..scope
@@ -720,7 +729,10 @@ mod tests {
         r2.operation = "access.request".into();
         r2.service = Some("docs-api".into());
         r2.environment = Some("development".into());
-        assert!(!scope_allows(&scoped, &r2), "the service list still applies");
+        assert!(
+            !scope_allows(&scoped, &r2),
+            "the service list still applies"
+        );
     }
 
     #[test]
