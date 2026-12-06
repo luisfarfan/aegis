@@ -222,7 +222,17 @@ comprobación:
 - campos extra aceptados en variantes IPC sin argumentos (WebDriver nativo);
 - formato.
 
-El estado de la ejecución final está en la sección 15.
+**Ejecución final:** [run 47596861151](https://github.com/luisfarfan/aegis/actions/runs/47596861151)
+sobre `d7c7cd3`, con **8/8 jobs en verde**:
+
+- `rust` en Linux, con los laboratorios de dispositivos (34/34) y REIN (35/35);
+- `rust` en macOS;
+- `isolation` (23/23);
+- `providers` (44/44);
+- `supply-chain`;
+- `studio` (macOS);
+- `studio (linux)`: e2e de 20 pasos, 20 Playwright y WebDriver nativo;
+- `fuzz-smoke`: 6.363.529 ejecuciones y la entrada de regresión reproducida.
 
 ## 10. Resultados de pruebas adversariales
 
@@ -323,13 +333,13 @@ cachea nada por encima de SQLite.
 
 - **Rama:** `hardening/1.1.0`, publicada en `origin`. Se integra en `main` mediante una
   revisión: no se hizo merge, ni release, ni tag.
-- **Volumen:** 28 commits atómicos sobre `f0060d5` (145 archivos, +17.590 / −1.491), más los
-  commits finales de documentación.
+- **Volumen:** 31 commits atómicos sobre `f0060d5` hasta `d7c7cd3` (172 archivos, +18.195 / −1.581), más el commit de este
+  informe.
 - **Historial completo:** `git log --oneline f0060d5..hardening/1.1.0`.
 - **Protección de rama:** las recomendaciones están en
   [`docs/repository-protection.md`](repository-protection.md). No se aplicaron, porque la
   misión no autorizaba cambiar la configuración administrativa.
-- **CI final:** ver la tabla al final de esta sección.
+- **CI final:** run 47596861151 sobre `d7c7cd3`, con 8/8 jobs en verde (sección 9). El commit de este informe solo cambia documentación.
 
 ## 16. Guía de adopción segura en PROXIMA
 

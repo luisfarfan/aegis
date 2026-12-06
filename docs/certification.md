@@ -17,7 +17,7 @@ Environment:
 | Check | Result | Evidence |
 |---|---|---|
 | Rust tests, macOS | **191 passed, 0 failed**: core 115, CLI 19, gateway 36, MCP 21 | `cargo test --workspace --features aegis-cli/aws` |
-| Rust tests, Linux | all passed (CI `rust (ubuntu-24.04, aws)`) | CI |
+| Rust tests, Linux | all passed (CI `rust (ubuntu-24.04, aws)`, run 47596861151) | CI |
 | Studio IPC tests (Tauri crate) | passed: typed requests, unknown fields and commands refused | `cargo test --manifest-path studio/src-tauri/Cargo.toml` |
 | Studio UI flows (Playwright) | **20 passed**: 19 operational flows on the lab and 1 onboarding on an empty home; canary check on every view | `lab/e2e.sh` step 20 |
 | Studio native app (Linux, WebDriver) | every route through the real Tauri IPC; a scan audited `via=studio`; `exec`, extra fields and `plugin:shell` refused | CI `studio (linux, UI flows + native WebDriver)`, artifact `studio-evidence` |
@@ -50,7 +50,7 @@ Environment:
 | Backups recoverable with independent identities | done | B1 |
 | MCP filters each object by policy | done | M1, M6–M9 |
 | Adversarial tests | done: four independent reviewer agents, every finding reproduced before it was fixed | findings register |
-| Final CI green | see "CI" below | |
+| Final CI green | done: run 47596861151, 8/8 jobs | "CI" below |
 | gitleaks scans effectively | done | C3 |
 | Studio works as a native app | done: Tauri build on macOS and Linux; native WebDriver run on Linux | ADR 0017 |
 | Studio operational flows implemented and certified | done | Playwright 20, native WebDriver |
@@ -169,8 +169,10 @@ Every job of `.github/workflows/ci.yml` runs on each push to the branch:
 - `studio (linux, UI flows + native WebDriver)`;
 - `fuzz-smoke`.
 
-No check was disabled or marked optional to get a green run. The final run is recorded in the
-1.1.0 final report.
+No check was disabled or marked optional to get a green run.
+
+Final run: [47596861151](https://github.com/luisfarfan/aegis/actions/runs/47596861151) on `d7c7cd3`, with 8/8 jobs
+successful.
 
 ## Reproducing
 
