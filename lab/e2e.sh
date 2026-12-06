@@ -19,7 +19,7 @@ export AEGIS_HOME=$OUT/home
 # fake, loopback-only provider credentials
 export BAO_TOKEN=lab-bao-token GITHUB_TOKEN=lab-github-token
 export AWS_ACCESS_KEY_ID=AKIDLABLABLABLAB AWS_SECRET_ACCESS_KEY=lab-secret-not-real AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
-MARKERS=(AEGIS_SESSION_TOKEN AEGIS_AGENT CLAUDECODE CLAUDE_CODE_ENTRYPOINT CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED GEMINI_CLI CURSOR_AGENT)
+MARKERS=(AEGIS_SESSION_TOKEN AEGIS_AGENT AI_AGENT CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID CLAUDE_PID CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED GEMINI_CLI CURSOR_AGENT)
 UNSET=(); for m in "${MARKERS[@]}"; do UNSET+=(-u "$m"); done
 human() { env "${UNSET[@]}" "$B" "$@"; }
 agent_mcp() { env "${UNSET[@]}" AEGIS_SESSION_TOKEN="$TOKEN" AEGIS_AGENT=lab-agent python3 lab/mcp_agent.py "$B" "$EV/mcp-transcript.jsonl" "$@"; }
@@ -124,6 +124,9 @@ echo "# production has no binding; there is no fallback to development:" | log
 expect_fail human run --manifest "$SVC/aegis.yaml" --env production -- true 2>&1 | log
 
 step run "Run a trusted application with injected configuration"
+echo "# the manifest of svc-007 uses the proxima namespace: refused until a human shares it (ADR 0016)" | log
+expect_fail human run --manifest "$SVC/aegis.yaml" --env development --dry-run 2>&1 < /dev/null | log
+human secret share proxima --with svc-007 | log
 human run --manifest "$SVC/aegis.yaml" --env development --dry-run | log
 human run --manifest "$SVC/aegis.yaml" --env development -- sh -c 'test -n "$STRIPE_SECRET_KEY" && echo "app started: STRIPE_SECRET_KEY present (${#STRIPE_SECRET_KEY} chars), parent env not inherited: ${BAO_TOKEN:-<unset>}"' | log
 echo "# the same command from an agent environment is refused:" | log

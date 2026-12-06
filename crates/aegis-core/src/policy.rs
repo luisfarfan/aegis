@@ -159,6 +159,8 @@ pub fn parse_duration(s: &str) -> Result<i64> {
     Ok(secs)
 }
 
+/// Invalid patterns never reach here: `Policy::validate` refuses them, so a deny rule can
+/// never be silently disabled by a malformed glob.
 pub fn glob_match(pattern: &str, value: &str) -> bool {
     globset::GlobBuilder::new(pattern)
         .literal_separator(false)
@@ -200,7 +202,7 @@ impl Policy {
                 .unwrap_or_default();
             Error::invalid(format!(
                 "invalid policy{line}: {}",
-                e.to_string().split(" at line").next().unwrap_or("")
+                crate::redact::parse_error(e.to_string().split(" at line").next().unwrap_or(""))
             ))
         })?;
         p.validate()?;
@@ -270,6 +272,9 @@ impl Policy {
                 .chain(&r.secrets)
                 .chain(&r.environments)
                 .chain(&r.providers)
+                .chain(&r.service_operations)
+                .chain(&r.methods)
+                .chain(r.principals.iter().filter_map(|p| p.name.as_ref()))
             {
                 globset::Glob::new(pat).map_err(|_| {
                     Error::invalid(format!("rule '{}': invalid pattern '{pat}'", r.id))
@@ -502,8 +507,12 @@ pub struct TestResult {
 }
 
 pub fn run_tests(policy: &Policy, suite: &str) -> Result<Vec<TestResult>> {
-    let s: TestSuite = serde_norway::from_str(suite)
-        .map_err(|e| Error::invalid(format!("invalid policy test file: {e}")))?;
+    let s: TestSuite = serde_norway::from_str(suite).map_err(|e| {
+        Error::invalid(format!(
+            "invalid policy test file: {}",
+            crate::redact::parse_error(&e.to_string())
+        ))
+    })?;
     Ok(s.cases
         .into_iter()
         .map(|c| {

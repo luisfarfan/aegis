@@ -153,6 +153,11 @@ pub const FORBIDDEN_HEADERS: &[&str] = &[
     "forwarded",
     "x-real-ip",
     "expect",
+    // The gateway scrubs what it can read: a compressed or partial response could carry the
+    // credential past the scrubber.
+    "accept-encoding",
+    "range",
+    "if-range",
 ];
 
 pub fn valid_header_name(h: &str) -> bool {
@@ -174,7 +179,7 @@ impl ServiceManifest {
         let m: ServiceManifest = serde_norway::from_str(s).map_err(|e| {
             Error::invalid(format!(
                 "invalid service manifest: {}",
-                e.to_string().split(" at line").next().unwrap_or("")
+                crate::redact::parse_error(e.to_string().split(" at line").next().unwrap_or(""))
             ))
         })?;
         m.validate()?;

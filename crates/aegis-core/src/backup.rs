@@ -57,11 +57,41 @@ pub struct BackupManifest {
     pub entries: Vec<EntryInfo>,
 }
 
+/// Drop every trigger and view (AEGIS defines none) and refuse a database that still has
+/// some. Runs before the registry is opened through `Registry::open`, whose migrations write.
+fn strip_planted_schema(db: &Path) -> Result<usize> {
+    let conn = rusqlite::Connection::open(db)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF;")?;
+    let objs: Vec<(String, String)> = conn
+        .prepare("SELECT type, name FROM sqlite_master WHERE type IN ('trigger','view')")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    for (kind, name) in &objs {
+        let q = name.replace('"', "\"\"");
+        conn.execute_batch(&format!(
+            "DROP {} IF EXISTS \"{q}\";",
+            if kind == "trigger" { "TRIGGER" } else { "VIEW" }
+        ))?;
+    }
+    let left: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger','view')",
+        [],
+        |r| r.get(0),
+    )?;
+    if left > 0 {
+        return Err(Error::invalid(
+            "the backup's registry contains objects AEGIS never creates; refusing to restore it",
+        ));
+    }
+    Ok(objs.len())
+}
+
 fn parse_recipients(v: &Vault, extra: &[String]) -> Result<Vec<age::pq::Recipient>> {
     let mut recipients = vec![v.recipient()];
     for r in extra {
         let r = age::pq::Recipient::from_str(r.trim()).map_err(|_| {
-            Error::invalid(format!("invalid age recipient '{r}' (expected age1pq1…)"))
+            // never echo the input: an identity pasted here by mistake must not be printed
+            Error::invalid("invalid age recipient (expected age1pq1…; this takes a public recipient, never an identity)")
         })?;
         if !recipients.iter().any(|x| x.to_string() == r.to_string()) {
             recipients.push(r);
@@ -304,6 +334,8 @@ pub struct RestoreReport {
     pub expired_requests: usize,
     pub revoked_profiles: usize,
     pub suspended_devices: usize,
+    /// triggers/views found in the archive's registry and dropped (AEGIS creates none)
+    pub dropped_schema_objects: usize,
     /// the policy restored with the registry (review it: it may be older than the current one)
     pub policy_sha256: Option<String>,
     pub home: String,
@@ -416,6 +448,10 @@ fn build_home(
             crate::failpoint::hit("restore:mid_extract")?;
         }
     }
+    // The archive's registry is attacker-chosen content (ADR 0013): AEGIS's schema has no
+    // triggers or views, so any present were planted (a trigger could undo the revocations
+    // below, or rewrite audit). Drop them before anything writes to the database.
+    let planted = strip_planted_schema(&home.db_path())?;
     let reg = Registry::open(home)?;
     // ---- never reactivate permissions
     let now = crate::paths::now_rfc3339();
@@ -445,7 +481,8 @@ fn build_home(
         "ok",
         serde_json::json!({"backup_created_at": manifest.created_at, "format": manifest.format,
             "revoked_sessions": revoked_sessions, "expired_requests": expired_requests,
-            "revoked_profiles": revoked_profiles, "suspended_devices": suspended_devices}),
+            "revoked_profiles": revoked_profiles, "suspended_devices": suspended_devices,
+            "dropped_schema_objects": planted}),
     );
     // ---- verify: the fingerprint key and every version of every vault secret
     let v = Vault::unlock(home)?;
@@ -491,6 +528,7 @@ fn build_home(
         expired_requests,
         revoked_profiles,
         suspended_devices,
+        dropped_schema_objects: planted,
         policy_sha256,
         home: String::new(),
     })

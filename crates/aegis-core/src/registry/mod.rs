@@ -9,7 +9,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::path::Path;
 
 /// 1.1.0: granular, expiring approvals bound to a service contract version; human-approved
-/// run profiles (the authority for agent `aegis run`); devices for encrypted transfer.
+/// run profiles (the authority for agent `aegis run`); devices for encrypted transfer;
+/// OpenBao leases issued to `aegis run` (ids only, never credentials); namespaces a human
+/// shared with other projects (cross-project refs, ADR 0016).
 const SCHEMA_V2: &str = r#"
 ALTER TABLE access_requests ADD COLUMN service_operation TEXT;
 ALTER TABLE access_requests ADD COLUMN method TEXT;
@@ -26,6 +28,12 @@ CREATE TABLE devices(
 CREATE TABLE device_grants(
   device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, pattern TEXT NOT NULL,
   PRIMARY KEY(device_id, pattern));
+CREATE TABLE leases(
+  lease_id TEXT PRIMARY KEY, provider TEXT NOT NULL, path TEXT NOT NULL, run_id TEXT NOT NULL,
+  obtained_at TEXT NOT NULL, expires_at TEXT, revoked_at TEXT, last_error TEXT);
+CREATE TABLE namespace_shares(
+  namespace TEXT NOT NULL, project TEXT NOT NULL, granted_at TEXT NOT NULL, granted_by TEXT NOT NULL,
+  PRIMARY KEY(namespace, project));
 "#;
 
 pub const SCHEMA_VERSION: i64 = 2;

@@ -37,7 +37,7 @@ policy, and audited as `mcp.<tool>`.
 
 | Tool | Arguments (* required) | Returns | Policy operation |
 |---|---|---|---|
-| `secrets_search` | `query`*, `kind`, `project`, `environment`, `provider`, `limit` | Variable names, refs, projects, providers and services matching the query, filtered per hit by policy. `hidden_by_policy` counts what was filtered | `inventory.read` |
+| `secrets_search` | `query`*, `kind`, `project`, `environment`, `provider`, `limit` | Variable names, refs, projects, providers and services matching the query, filtered per hit by policy. Nothing says what was filtered (a count would reveal hidden names letter by letter) | `inventory.read` |
 | `secrets_describe` | `ref`* | Provider, classification, versions, and the consumers, bindings and services **this session may see** (each project is checked). No value, no value group | `secret.describe` (directly, or through a project in scope that uses the ref) |
 | `secrets_dependencies` | `ref` or `project` (+ `environment`) | Impact of a secret, or what a project needs | `secret.describe` (with `ref`) / `inventory.read` (with `project`) |
 | `secrets_validate_env` | `project`*, `environment`* | Missing, broken and mismatched references from the project's `aegis.yaml`. Literal values are reported as set, never returned | `inventory.read` |
@@ -149,5 +149,5 @@ clients in certification. The certification lab uses its own minimal MCP client
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"secrets_search","arguments":{"query":"stripe"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}
-← {"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","isError":false,"structuredContent":{"results":[{"kind":"variable","name":"STRIPE_SECRET_KEY", …}],"hidden_by_policy":0,"note":"metadata only; values are never returned"},"content":[…]}}
+← {"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","isError":false,"structuredContent":{"results":[{"kind":"variable","name":"STRIPE_SECRET_KEY", …}],"note":"metadata only; values are never returned; results are filtered by the session's policy"},"content":[…]}}
 ```

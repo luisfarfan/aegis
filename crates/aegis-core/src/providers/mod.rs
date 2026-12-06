@@ -9,6 +9,8 @@
 pub mod aws;
 #[cfg(feature = "remote")]
 pub mod http;
+#[cfg(feature = "remote")]
+pub mod leases;
 pub mod local;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
@@ -303,9 +305,21 @@ pub fn add(reg: &Registry, name: &str, cfg: &ProviderConfig) -> Result<()> {
         return Err(Error::invalid("provider name must match [a-z0-9_-]{1,64}"));
     }
     cfg.validate()?;
+    // Never replace a provider in place: refs linked to it would silently start resolving
+    // against another endpoint (and its token variable).
+    let exists: bool = reg
+        .conn
+        .query_row("SELECT 1 FROM providers WHERE name=?1", [name], |_| {
+            Ok(true)
+        })
+        .optional()?
+        .unwrap_or(false);
+    if exists {
+        return Err(Error::conflict(format!("provider '{name}' already exists"))
+            .with_hint(format!("remove it first: aegis providers remove {name}")));
+    }
     reg.conn.execute(
-        "INSERT INTO providers(name, kind, config, status, added_at) VALUES(?1,?2,?3,'unknown',?4)
-         ON CONFLICT(name) DO UPDATE SET kind=excluded.kind, config=excluded.config",
+        "INSERT INTO providers(name, kind, config, status, added_at) VALUES(?1,?2,?3,'unknown',?4)",
         params![
             name,
             cfg.kind(),
@@ -457,11 +471,123 @@ pub async fn list_metadata(cfg: &ProviderConfig) -> Result<Vec<ItemMeta>> {
     }
 }
 
+/// External ids of OpenBao dynamic credentials: `lease:<engine path>#<field>`.
+pub const LEASE_PREFIX: &str = "lease:";
+
+const WRITE_ONLY_ALTERNATIVES: &str = "keep the source value in the AEGIS vault (`aegis secret put`) or in a provider that can serve it (OpenBao, AWS, SOPS), and treat this provider as a deployment target";
+
+/// Link a logical `aegis://` ref to a value held by a provider, so that `aegis run` and the
+/// gateway can resolve it. Human-only (the CLI refuses agent contexts). Refuses:
+/// write-only upstream items (GitHub Actions secrets, Cloudflare Worker secrets), refs
+/// whose environment differs from the provider item's, and refs that already hold a value
+/// in the AEGIS vault.
+pub fn link(
+    reg: &Registry,
+    reference: &str,
+    provider: &str,
+    external_id: &str,
+) -> Result<crate::registry::model::SecretView> {
+    let cfg = get(reg, provider)?;
+    let r = crate::manifest::parse_ref(reference)?;
+    if external_id.is_empty()
+        || external_id.len() > 512
+        || external_id.chars().any(|c| c.is_control())
+    {
+        return Err(Error::invalid("invalid external id"));
+    }
+    let kind = cfg.kind();
+    if let Some(rest) = external_id.strip_prefix(LEASE_PREFIX) {
+        if kind != "openbao" {
+            return Err(Error::unsupported(
+                "dynamic credentials (lease:) are only available from OpenBao providers",
+            ));
+        }
+        let ok = rest.split_once('#').is_some_and(|(p, f)| {
+            !p.is_empty()
+                && !p.contains("..")
+                && !f.is_empty()
+                && f.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        });
+        if !ok {
+            return Err(Error::invalid(
+                "lease references look like lease:<engine path>#<field>, e.g. lease:database/creds/app#password",
+            ));
+        }
+    } else {
+        let readable = match kind {
+            "github" => !external_id.contains("/secrets/"),
+            "cloudflare" => false,
+            k => capabilities(k).capabilities.read,
+        };
+        if !readable {
+            let why = match kind {
+                "github" => "GitHub Actions secrets are write-only: GitHub's API never returns their values".to_string(),
+                "cloudflare" => "Cloudflare Worker secrets are write-only: Cloudflare's API never returns their values".to_string(),
+                "sops" => "the `sops` binary is not installed, so SOPS values cannot be decrypted here".to_string(),
+                k => format!("{k} values cannot be read by this build"),
+            };
+            return Err(Error::unsupported(format!(
+                "{why}. Alternatives: {WRITE_ONLY_ALTERNATIVES}"
+            )));
+        }
+    }
+    // Environment of the provider item: from the last sync, else from its path.
+    let synced: Option<String> = reg
+        .conn
+        .query_row(
+            "SELECT environment FROM secrets WHERE provider=?1 AND external_id=?2 AND ref NOT LIKE 'aegis://%'",
+            params![provider, external_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let file_env = match &cfg {
+        ProviderConfig::Dotenv { path } | ProviderConfig::Sops { path } => {
+            std::path::Path::new(path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(infer_env)
+        }
+        _ => None,
+    };
+    let item_env = synced
+        .filter(|e| e != "default")
+        .or_else(|| infer_env(external_id.trim_start_matches(LEASE_PREFIX)))
+        .or(file_env);
+    if let Some(e) = item_env
+        && e != r.environment
+    {
+        return Err(Error::denied(format!(
+            "the provider item belongs to {e} but the ref is for {}; link it to an aegis://…/{e}/… ref",
+            r.environment
+        )));
+    }
+    let has_value: bool = reg
+        .conn
+        .query_row(
+            "SELECT 1 FROM secrets s JOIN secret_versions v ON v.secret_id = s.id WHERE s.ref=?1 AND s.provider=?2",
+            params![r.to_uri(), crate::secrets::VAULT_PROVIDER],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if has_value {
+        return Err(Error::conflict(format!(
+            "{} already has a value in the AEGIS vault; use another ref",
+            r.to_uri()
+        )));
+    }
+    crate::secrets::link_remote(reg, reference, provider, external_id, true)
+}
+
 /// Read a value. Authorization is the caller's responsibility.
 #[cfg(feature = "remote")]
 pub async fn read(cfg: &ProviderConfig, external_id: &str) -> Result<SecretValue> {
     match cfg {
         ProviderConfig::Dotenv { path } => local::dotenv_read(path, external_id),
+        _ if external_id.starts_with(LEASE_PREFIX) => Err(Error::unsupported(
+            "dynamic credentials (lease:) are issued only by `aegis run`, which revokes them when the command exits",
+        )),
         ProviderConfig::Sops { path } => local::sops_read(path, external_id),
         ProviderConfig::Github { .. } => http::github_read(cfg, external_id).await,
         ProviderConfig::Cloudflare { .. } => Err(Error::unsupported(

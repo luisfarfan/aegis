@@ -34,6 +34,7 @@ pub static DETECTORS: LazyLock<Vec<Detector>> = LazyLock::new(|| {
             r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}",
         ),
         d("private-key", r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
+        d("age-identity", r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]{20,}"),
         d(
             "jwt",
             r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",
@@ -49,6 +50,21 @@ pub static DETECTORS: LazyLock<Vec<Detector>> = LazyLock::new(|| {
         d("aegis-canary", r"\bAEGIS-CANARY-[A-Za-z0-9]{8,}"),
     ]
 });
+
+/// Every detector match in `text`, with no length cut-off (output guards: unlike source
+/// files, a payload's single long line is exactly where a leak would be).
+pub fn detect_all(text: &str) -> Vec<&'static str> {
+    let mut out = vec![];
+    for d in DETECTORS.iter() {
+        if d.re.is_match(text) && !out.contains(&d.id) {
+            if d.id == "url-with-password" && (text.contains("${") || text.contains("{{")) {
+                continue;
+            }
+            out.push(d.id);
+        }
+    }
+    out
+}
 
 /// First detector that matches `value`.
 pub fn detect(value: &str) -> Option<&'static str> {

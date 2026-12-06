@@ -200,7 +200,7 @@ pub fn authenticate(reg: &Registry, token: &str) -> Result<Session> {
 /// A session scope dimension. An empty pattern list means "not restricted". When the scope
 /// restricts a dimension that applies to the operation and the request does not carry it,
 /// the request is **denied**: an unknown attribute never widens a session.
-fn in_scope(patterns: &[String], v: Option<&str>, env: bool) -> bool {
+pub fn in_scope(patterns: &[String], v: Option<&str>, env: bool) -> bool {
     if patterns.is_empty() {
         return true;
     }

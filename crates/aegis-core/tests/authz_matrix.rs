@@ -110,6 +110,8 @@ fn lab_with(manifest: &str) -> Lab {
         .unwrap();
     }
     policy::apply(&reg, POLICY, "tester").unwrap();
+    // project payments-api uses the payments namespace (ADR 0016)
+    aegis_core::grants::share(&reg, "payments", "payments-api", "tester").unwrap();
     Lab {
         _d: d,
         home,
@@ -495,6 +497,22 @@ fn default_allow_only_covers_metadata_reads() {
             "{op} must not be allowed by default"
         );
     }
+}
+
+#[test]
+fn foreign_namespaces_need_a_human_share_and_withdrawing_it_stops_runs() {
+    let l = lab();
+    let reg = l.reg();
+    let s = agent(&reg, "claude-a", open_scope());
+    profiles::approve(&reg, &l.manifest, "test", None, "tester").unwrap();
+    run(&reg, &s, "test", "development").unwrap();
+    // withdrawing the share withdraws the approved snapshot's refs of that namespace
+    assert!(aegis_core::grants::unshare(&reg, "payments", "payments-api").unwrap());
+    let e = run(&reg, &s, "test", "development").unwrap_err();
+    assert!(e.contains("not shared"), "{e}");
+    // and a profile cannot be approved without it
+    let e = profiles::approve(&reg, &l.manifest, "test", None, "tester").unwrap_err();
+    assert!(e.message.contains("payments"), "{}", e.message);
 }
 
 #[test]

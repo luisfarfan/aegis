@@ -305,9 +305,15 @@ fn header_and_query_allowlists_enforced() {
 fn undeclared_operation_and_unknown_service_denied() {
     let e = setup();
     assert_eq!(code(&e.call(&e.req("delete_everything"))), "not_found");
+    // an unknown service is answered like one outside the session's reach (no enumeration)
     let mut r = e.req("get_item");
     r.service = "unknown".into();
-    assert_eq!(code(&e.call(&r)), "not_found");
+    let resp = e.call(&r);
+    assert_eq!(code(&resp), "denied");
+    assert_eq!(
+        resp.error.unwrap().message,
+        "service 'unknown' is not available to this session"
+    );
     let mut r = e.req("get_item");
     r.service = "../etc".into();
     assert_eq!(code(&e.call(&r)), "invalid_request");
@@ -944,4 +950,248 @@ impl PipeYaml for ServiceManifest {
     fn pipe_yaml(&self) -> String {
         serde_norway::to_string(self).unwrap()
     }
+}
+
+// ------------------------------------------------ 1.1.0 adversarial audit (rows G9–G14)
+
+fn b64(s: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(s)
+}
+
+/// The credential is not recoverable from any base64 run in `text` (decoded at every offset).
+fn no_base64_canary(text: &str) {
+    use base64::Engine;
+    for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))) {
+        for start in 0..4.min(tok.len()) {
+            let t = tok[start..].trim_end_matches('=');
+            let t = &t[..t.len() - t.len() % 4];
+            if let Ok(d) = base64::engine::general_purpose::STANDARD_NO_PAD.decode(t) {
+                assert!(
+                    !String::from_utf8_lossy(&d).contains("gw7Hq2LmZx9Pk"),
+                    "credential recoverable from base64 in {text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn g9_a_reflected_basic_auth_header_is_scrubbed() {
+    let e = setup();
+    for (name, user) in [("mock-basic", Some("api")), ("mock-basic-nouser", None)] {
+        let mut m = manifest(name, &e.mock.url(), true, "");
+        m.credential.scheme = aegis_core::services::Scheme::Basic;
+        m.credential.username = user.map(str::to_string);
+        apply_service(&e, &m.pipe_yaml());
+        let r = e.call(&InvokeRequest {
+            service: name.into(),
+            path_params: [("id".to_string(), "a1".to_string())].into(),
+            ..e.req("get_item")
+        });
+        assert!(r.ok, "{r:?}");
+        assert!(r.redactions > 0, "{r:?}");
+        let raw = serde_json::to_string(&r).unwrap();
+        assert!(!raw.contains(&b64(&format!("{}:{CANARY}", user.unwrap_or("")))));
+        no_base64_canary(&raw);
+    }
+}
+
+#[test]
+fn g10_escaped_reflections_outside_parsed_json_are_withheld() {
+    let e = setup();
+    let srv = testkit::start(|r| {
+        let (ct, body) = match r.path.as_str() {
+            "/plain" => (
+                "text/plain",
+                format!("{{\"echo\":\"\\u0041{}\"}}", &CANARY[1..]),
+            ),
+            "/ndjson" => (
+                "application/json",
+                format!("{{\"a\":1}}\n{{\"echo\":\"\\u0041{}\"}}\n", &CANARY[1..]),
+            ),
+            _ => ("text/html", format!("<p>&amp;#65;{}</p>", &CANARY[1..])),
+        };
+        Response {
+            status: 200,
+            headers: vec![("content-type".into(), ct.into())],
+            body: body.into_bytes(),
+        }
+    });
+    let extra = "  plain: { method: GET, path: /plain }\n  ndjson: { method: GET, path: /ndjson }\n  html: { method: GET, path: /html }\n";
+    apply_service(
+        &e,
+        &manifest("mock-esc", &srv.url(), true, extra).pipe_yaml(),
+    );
+    for op in ["plain", "ndjson", "html"] {
+        let r = e.call(&InvokeRequest {
+            service: "mock-esc".into(),
+            ..e.req(op)
+        });
+        assert_eq!(code(&r), "withheld", "{op}: {r:?}");
+        assert!(r.body.is_none() && r.json.is_none());
+    }
+}
+
+#[test]
+fn g11_compressed_or_partial_responses_cannot_carry_the_credential() {
+    let e = setup();
+    // agents cannot ask for compression or ranges
+    let reg = Registry::open(&e.home).unwrap();
+    for h in ["accept-encoding", "range"] {
+        let mut m = manifest("mock-gz", &e.mock.url(), true, "");
+        m.operations.get_mut("get_item").unwrap().headers = vec![h.into()];
+        assert!(
+            aegis_core::services::apply(&reg, &m).is_err(),
+            "{h} accepted"
+        );
+    }
+    // an upstream that compresses anyway is refused
+    let srv = testkit::start(|_| Response {
+        status: 200,
+        headers: vec![
+            ("content-type".into(), "application/json".into()),
+            ("content-encoding".into(), "gzip".into()),
+        ],
+        body: vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0],
+    });
+    apply_service(&e, &manifest("mock-gz2", &srv.url(), true, "").pipe_yaml());
+    let r = e.call(&InvokeRequest {
+        service: "mock-gz2".into(),
+        path_params: [("id".to_string(), "a1".to_string())].into(),
+        ..e.req("get_item")
+    });
+    assert_eq!(code(&r), "withheld", "{r:?}");
+}
+
+#[test]
+fn g12_a_lower_concurrency_limit_applies_without_a_restart() {
+    let e = setup();
+    let slow = testkit::start(|_| {
+        std::thread::sleep(Duration::from_millis(700));
+        Response::json(200, serde_json::json!({"ok": true}))
+    });
+    let mut m = manifest("mock-conc", &slow.url(), true, "");
+    m.limits.concurrency = 4;
+    m.limits.timeout_ms = 1100;
+    apply_service(&e, &m.pipe_yaml());
+    let req = InvokeRequest {
+        service: "mock-conc".into(),
+        path_params: [("id".to_string(), "a1".to_string())].into(),
+        ..e.req("get_item")
+    };
+    assert!(e.call(&req).ok);
+    m.limits.concurrency = 1;
+    apply_service(&e, &m.pipe_yaml());
+    let handles: Vec<_> = (0..3)
+        .map(|_| {
+            let (sock, r) = (e.socket.clone(), req.clone());
+            std::thread::spawn(move || client::invoke(&sock, &r, Duration::from_secs(20)).unwrap())
+        })
+        .collect();
+    let codes: Vec<String> = handles
+        .into_iter()
+        .map(|h| code(&h.join().unwrap()).to_string())
+        .collect();
+    assert!(codes.iter().any(|c| c == "timeout"), "{codes:?}");
+}
+
+#[test]
+fn g13_a_policy_tightened_mid_call_discards_the_response() {
+    let e = setup();
+    let slow = testkit::start(|_| {
+        std::thread::sleep(Duration::from_millis(800));
+        Response::json(200, serde_json::json!({"late": true}))
+    });
+    apply_service(
+        &e,
+        &manifest("mock-slow2", &slow.url(), true, "").pipe_yaml(),
+    );
+    let home = e.home.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        let reg = Registry::open(&home).unwrap();
+        aegis_core::policy::apply(
+            &reg,
+            &POLICY.replace("\"mock-*\"", "\"mock-other\""),
+            "admin",
+        )
+        .unwrap();
+    });
+    let r = e.call(&InvokeRequest {
+        service: "mock-slow2".into(),
+        path_params: [("id".to_string(), "a1".to_string())].into(),
+        ..e.req("get_item")
+    });
+    t.join().unwrap();
+    assert_eq!(code(&r), "denied", "{r:?}");
+    assert!(r.json.is_none() && r.body.is_none());
+    assert_eq!(slow.requests().len(), 1, "the call itself was in flight");
+}
+
+#[test]
+fn g14_services_outside_the_scope_cannot_be_mapped() {
+    let e = setup();
+    let reg = Registry::open(&e.home).unwrap();
+    let token = session::create(
+        &reg,
+        PrincipalKind::Agent,
+        "test-scoped",
+        3600,
+        Scope {
+            services: vec!["other".into()],
+            ..Default::default()
+        },
+        "admin",
+        None,
+    )
+    .unwrap()
+    .token
+    .to_string();
+    let msg = |service: &str, op: &str| {
+        let r = e.call(&InvokeRequest {
+            session_token: token.clone(),
+            service: service.into(),
+            operation: op.into(),
+            ..Default::default()
+        });
+        r.error.unwrap().message.replace(service, "<s>")
+    };
+    let a = msg("mock", "nope");
+    assert_eq!(
+        a,
+        msg("mock", "get_item"),
+        "missing parameters are reported"
+    );
+    assert_eq!(a, msg("does-not-exist", "get_item"));
+    assert!(e.mock.requests().is_empty());
+}
+
+#[test]
+fn g14b_an_environment_scoped_session_still_reaches_its_services() {
+    // the uniform "not available" pre-check looks at the service dimension only
+    let e = setup();
+    let reg = Registry::open(&e.home).unwrap();
+    let token = session::create(
+        &reg,
+        PrincipalKind::Agent,
+        "test-env",
+        3600,
+        Scope {
+            environments: vec!["development".into()],
+            services: vec!["mock".into()],
+            ..Default::default()
+        },
+        "admin",
+        None,
+    )
+    .unwrap()
+    .token
+    .to_string();
+    let r = e.call(&InvokeRequest {
+        session_token: token,
+        path_params: [("id".to_string(), "a1".to_string())].into(),
+        ..e.req("get_item")
+    });
+    assert!(r.ok, "{r:?}");
 }

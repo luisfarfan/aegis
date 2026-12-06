@@ -59,7 +59,7 @@ override block is also allowed.
 | Field | Meaning |
 |---|---|
 | `value` | A literal, non-secret value (string, number or boolean). AEGIS refuses anything that looks like a credential (`secret_in_manifest`). |
-| `ref` | An `aegis://<namespace>/<environment>/<path…>` reference. Segments are lowercase `[a-z0-9-_.]`, at most 256 characters in total. The environment segment is normalized (`dev` → `development`, `prod` → `production`, `stg` → `staging`). `any` means environment-independent. |
+| `ref` | An `aegis://<namespace>/<environment>/<path…>` reference. `aegis run` and profile approval inject refs of the project's **own namespace** (`namespace = project`), or of a namespace a human shared with it (`aegis secret share <namespace> --with <project>`, ADR 0016). A cloned repository's manifest cannot pull other secrets. Segments are lowercase `[a-z0-9-_.]`, at most 256 characters in total. The environment segment is normalized (`dev` → `development`, `prod` → `production`, `stg` → `staging`). `any` means environment-independent. |
 | `access` | How a `ref` may be used. `runtime` (default for refs): injected by `aegis run`. `brokered`: never injected; usable only through the gateway by the named `service`. `value`: plain value. |
 | `service` | For `brokered` entries: the service manifest that uses this credential. |
 | `default` | Used only when no other source applies. Cannot be combined with `ref` (`default_with_ref`). |

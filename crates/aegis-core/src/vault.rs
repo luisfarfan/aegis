@@ -430,6 +430,11 @@ impl Vault {
                 .with_hint("use `aegis key rotate` to change keys"));
         }
         let _l = lock_home(home)?;
+        // checked again under the lock: two concurrent inits must not both create identities
+        if marker.exists() {
+            return Err(Error::conflict("vault already initialized")
+                .with_hint("use `aegis key rotate` to change keys"));
+        }
         write_keychain_id(home)?;
         let id = age::pq::Identity::generate();
         store_slot_verified(home, backend, &Slot::Active, &id)?;

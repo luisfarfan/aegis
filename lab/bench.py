@@ -25,8 +25,9 @@ N_SERVICES = int(args[args.index("--services") + 1]) if "--services" in args els
 RUNS = int(args[args.index("--runs") + 1]) if "--runs" in args else 20
 OUT = os.path.abspath(args[args.index("--out") + 1]) if "--out" in args else os.path.join(REPO, "lab", "out-bench")
 HOME = os.path.join(OUT, "home")
-MARKERS = ["AEGIS_SESSION_TOKEN", "AEGIS_AGENT", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX",
-           "CODEX_SANDBOX_NETWORK_DISABLED", "GEMINI_CLI", "CURSOR_AGENT"]
+MARKERS = ["AEGIS_SESSION_TOKEN", "AEGIS_AGENT", "AI_AGENT", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
+           "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED",
+           "GEMINI_CLI", "CURSOR_AGENT"]
 ENV = {k: v for k, v in os.environ.items() if k not in MARKERS}
 ENV["AEGIS_HOME"] = HOME
 results = {}

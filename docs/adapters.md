@@ -20,7 +20,7 @@ This is what `aegis providers caps` reports. Every "yes" is backed by code and a
 |---|---|---|---|---|---|---|---|
 | `aegis-vault` (local) | yes | yes | yes | yes | no | no | no |
 | `dotenv` | yes | yes | yes | no | no | no | no |
-| `sops` | yes | yes | no¹ | no | no | no | no |
+| `sops` | yes | yes | yes¹ | no | no | no | no |
 | `aws-ssm` | yes | yes | yes² | no | no | no | no |
 | `aws-secrets-manager` | yes | yes | yes² | no | no³ | no | no |
 | `github` (Actions) | yes | yes | **no (write-only upstream)** | no | no | no | no |
@@ -28,18 +28,61 @@ This is what `aegis providers caps` reports. Every "yes" is backed by code and a
 | `openbao` (KV v2) | yes | yes | yes² | no | no | yes⁴ | yes⁴ |
 
 1. SOPS keys are listed **without decrypting** (the YAML/JSON structure plus `sops` metadata).
-   Reading values would need the `sops` binary and its keys. v1 does not wire that into
-   `aegis run` or the gateway.
+   A linked value is decrypted by the **`sops` binary** with the keys of the user running
+   `aegis` (`SOPS_AGE_KEY_FILE`, KMS, …): `sops --decrypt --extract '["KEY"]'`. The plaintext
+   travels through a pipe to `aegis` only. AEGIS implements no SOPS cryptography. Top-level
+   keys only.
 2. A value is read only on an authorized path: the gateway for a brokered service, or
    `aegis run` for a human. `sync` uses metadata APIs only (`DescribeParameters`,
    `ListSecrets`, KV `metadata/` listing).
 3. Rotation is AWS-managed. AEGIS v1 does not trigger it.
-4. Implemented and contract-tested at library level (`openbao_dynamic`, `openbao_revoke`; only
-   leases AEGIS obtained). **Not yet exposed** through the CLI, `aegis run` or the gateway in
-   v1.
+4. Through `aegis run` only (see "Dynamic credentials" below). AEGIS revokes only the leases
+   it obtained.
 
-**Remote connectors never write, rotate or delete anything in v1.** Certification ran them only
-against loopback mocks (`lab/mocks.py`), never against real cloud accounts.
+**Remote connectors never write, rotate or delete anything**, except that AEGIS revokes the
+OpenBao leases it obtained itself. For what was certified against what (mocks, local
+equivalents, real services), see docs/certification.md.
+
+## Using a provider's value: `aegis secret link`
+
+Listing (`providers sync`) records metadata only. A value is used only after a human links
+a logical ref to a provider item (ADR 0016):
+
+```bash
+aegis secret link aegis://payments/development/db-password --provider infra --id db_password
+aegis secret link aegis://payments/development/stripe --provider bao --id payments/stripe#secret_key
+aegis secret link aegis://payments/production/api --provider ssm --id /prod/payments/api-key
+```
+
+`aegis run` and the gateway then resolve the ref through the provider. `link` refuses:
+
+- **Write-only items.** GitHub Actions secrets and Cloudflare Worker secrets cannot be read
+  through their APIs. The authorized alternatives are to keep the source value in the AEGIS
+  vault (`aegis secret put`) or in a readable provider (OpenBao, AWS, SOPS), and to treat
+  GitHub or Cloudflare as a *deployment target*, not as a source.
+- **Items of another environment.** The environment comes from the last sync, the item path,
+  or a dotenv/SOPS file name.
+- **Refs that already hold a vault value.**
+
+## Dynamic credentials (OpenBao)
+
+```bash
+aegis secret link aegis://payments/development/db-user --provider bao --id 'lease:database/creds/payments#username'
+aegis secret link aegis://payments/development/db-pass --provider bao --id 'lease:database/creds/payments#password'
+aegis run -- ./migrate          # one lease for both fields, revoked when ./migrate exits
+aegis providers leases          # outstanding leases (ids, never credentials)
+aegis providers leases --revoke # revoke what a killed run left behind
+```
+
+A run that uses a lease does not replace itself with the command. It stays as a supervisor:
+
+- terminal signals reach the child through the process group;
+- SIGTERM and SIGHUP are forwarded to the child;
+- every lease is revoked when the child exits.
+
+A run killed with SIGKILL cannot revoke anything. Its leases stay listed until they expire
+or are revoked. A dry run never obtains a lease. Leases are not available through the
+gateway or to separate-user agent runs, because neither can tell when the consumer stops.
 
 ## Configuration
 

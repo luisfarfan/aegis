@@ -271,6 +271,31 @@ pub enum SecretCmd {
         #[arg(long, default_value_t = 500)]
         limit: usize,
     },
+    /// Link a ref to a value held by a provider (never copies the value). `--id` is the
+    /// provider's item id (SOPS key, OpenBao `path#key`, SSM parameter name, …) or, for
+    /// OpenBao dynamic credentials, `lease:<engine path>#<field>`
+    Link {
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long)]
+        provider: String,
+        #[arg(long)]
+        id: String,
+    },
+    /// Let a project's manifests use refs of another namespace (ADR 0016)
+    Share {
+        namespace: String,
+        #[arg(long = "with")]
+        project: String,
+    },
+    /// Withdraw a share
+    Unshare {
+        namespace: String,
+        #[arg(long = "with")]
+        project: String,
+    },
+    /// List namespace shares
+    Shares,
     /// Update metadata (never the value)
     Meta {
         #[arg(value_name = "REF")]
@@ -329,6 +354,13 @@ pub enum ProvidersCmd {
     },
     Check {
         name: String,
+    },
+    /// OpenBao leases issued to `aegis run` (ids only); --revoke revokes outstanding ones
+    Leases {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        revoke: bool,
     },
     /// Capability matrix
     Caps {

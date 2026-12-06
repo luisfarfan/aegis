@@ -65,9 +65,12 @@ in `aegis audit list --session <id>`.
 
 ## `aegis run` inside an agent session
 
-When agent markers are present (`AEGIS_SESSION_TOKEN`, `AEGIS_AGENT`, `CLAUDECODE`,
-`CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`, `GEMINI_CLI`,
-`CURSOR_AGENT`), `aegis run` refuses unless both of these hold:
+When agent markers are present (`AEGIS_SESSION_TOKEN`, `AEGIS_AGENT`, `AI_AGENT`,
+`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`,
+`CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`, `GEMINI_CLI`, `CURSOR_AGENT`), `aegis run`
+refuses unless both of these hold. Markers are a **speed bump, not a boundary**: a same-user
+process can unset them. An agent that must not reach the vault runs as another OS user
+(docs/isolation.md).
 
 - the session is allowed `runtime.inject` for that project and environment;
 - the run uses `--profile` with `allow_agents: true`, and argv equals the profile's pinned

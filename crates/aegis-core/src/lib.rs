@@ -8,6 +8,7 @@ pub mod discovery;
 pub mod error;
 pub mod failpoint;
 pub mod fingerprint;
+pub mod grants;
 pub mod graph;
 pub mod manifest;
 pub mod ops;

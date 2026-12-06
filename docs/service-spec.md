@@ -54,8 +54,9 @@ operations:
 **Forbidden request headers** (rejected at apply time and at call time): `Host`,
 `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `Connection`, `Keep-Alive`,
 `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade`, `Content-Length`, `Proxy-Connection`,
-`X-Forwarded-For`, `X-Forwarded-Host`, `Forwarded`, `X-Real-IP`, `Expect`. Header values
-containing CR, LF or NUL are rejected.
+`X-Forwarded-For`, `X-Forwarded-Host`, `Forwarded`, `X-Real-IP`, `Expect`, and
+`Accept-Encoding`, `Range`, `If-Range` (a compressed or partial response could carry the
+credential past the scrubber). Header values containing CR, LF or NUL are rejected.
 
 **Response headers returned to the agent:** `Content-Type`, `Content-Language`, `Retry-After`,
 `X-Request-Id`, `ETag`, `Last-Modified`, `Cache-Control`. Everything else (including
@@ -66,17 +67,19 @@ containing CR, LF or NUL are rejected.
 1. The agent calls MCP `services_invoke {service, operation, path_params, query, headers, body}`.
 2. The MCP server forwards the request to the gateway socket. The gateway checks the peer UID
    against its allowlist.
-3. The gateway checks the session: it must exist and be neither expired nor revoked.
-4. It **validates the request against the manifest** before reading anything else. The
-   operation must be declared, path parameters must match their patterns, only allowlisted
-   query parameters and headers are accepted, the body must have the declared kind, and the
-   size limits apply. It then builds the URL from `base_url` and the operation's template.
-   An invalid request never causes a credential or provider read.
-5. It checks the scope and the policy for `service.invoke`, with the service, the operation
-   name, its HTTP method, the environment and the credential reference. When approval is
-   required, the approval must name this operation and this manifest version, and must not
-   have expired. It then checks `require_isolation` and sensitivity against the caller's
-   isolation.
+3. The gateway checks the session: it must exist and be neither expired nor revoked. It
+   checks `require_isolation`.
+4. It checks the session's service scope, that the service exists, and the policy for
+   `service.invoke`, with the service, the operation name, its HTTP method, the environment
+   and the credential reference. A service outside the scope, an unknown service and a
+   policy denial all get the same answer (`service 'x' is not available to this session`),
+   so sessions cannot map services they may not use. When approval is required, the approval
+   must name this operation and this manifest version, and must not have expired.
+5. It **validates the request against the manifest**: the operation must be declared, path
+   parameters must match their patterns, only allowlisted query parameters and headers are
+   accepted, the body must have the declared kind, and the size limits apply. It then builds
+   the URL from `base_url` and the operation's template. An invalid request never causes a
+   credential or provider read. Sensitivity is checked against the caller's isolation.
 6. It reads the credential from the vault (or from an authorized provider) and attaches it.
    It applies the rate limit per session.
 7. It waits for a concurrency slot and sends, all within **one deadline** (`timeout_ms`), with
@@ -88,10 +91,16 @@ containing CR, LF or NUL are rejected.
    scrubbed forms are raw, base64, base64url, URL-encoded (including stricter encoders that
    encode every byte or every non-alphanumeric byte) and hex (both cases). A JSON response is
    scrubbed again after parsing, because JSON escapes (`\u0041…`) decode into the value.
-   Every match is replaced with `[REDACTED:aegis]`. An upstream that transforms the
-   credential in other ways (it holds the key, after all) is out of scope.
-10. If the session was revoked or expired while the call was in flight, the response is
-    discarded and the agent gets `denied`.
+   With `scheme: basic`, the `user:secret` pair the gateway encoded is scrubbed too, and
+   base64 is matched at every byte alignment (a secret inside a larger base64 document).
+   Every match is replaced with `[REDACTED:aegis]`. A response is **withheld** (`withheld`)
+   when it is compressed, or when the credential is still present once JSON `\u`/`\x`
+   escapes and HTML entities are decoded (a text, NDJSON or HTML body the scrubber cannot
+   rewrite in place). An upstream that transforms the credential in other ways (it holds the
+   key, after all) is out of scope.
+10. Authorization is checked again once the call is done: if the session was revoked or
+    expired, the approval expired or the policy changed while the call was in flight, the
+    response is discarded and the agent gets `denied`.
 11. It writes an audit entry (`service.invoke`, target `service.operation`, outcome, status,
     duration; never bodies) and zeroizes the credential buffer.
 

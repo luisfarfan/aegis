@@ -116,12 +116,12 @@ fn report(json: bool, e: &Error) -> i32 {
 /// processes are not a security boundary (THREAT_MODEL A1); this guard stops agents from
 /// approving their own requests by accident or by instruction.
 fn human_guard(what: &str) -> Result<()> {
-    let markers = aegis_core::runtime::agent_markers_present();
-    if !markers.is_empty() {
+    // The message does not list the variables found: it is not a checklist of what to unset.
+    if !aegis_core::runtime::agent_markers_present().is_empty() {
         return Err(Error::denied(format!(
-            "`{what}` must be run by a human: agent environment detected ({})",
-            markers.join(", ")
-        )));
+            "`{what}` must be run by a human: an agent environment was detected"
+        ))
+        .with_hint("run it yourself in a terminal; agents ask for access with `aegis access request` / the MCP tools"));
     }
     Ok(())
 }
@@ -740,6 +740,63 @@ fn cmd_secret(ctx: &Ctx, c: SecretCmd) -> Result<i32> {
             )?;
             ctx.emit(&l, human::secrets)?;
         }
+        SecretCmd::Link {
+            reference,
+            provider,
+            id,
+        } => {
+            human_guard("aegis secret link")?;
+            let view = aegis_core::providers::link(&reg, &reference, &provider, &id)?;
+            reg.rebuild_search_index()?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "secret.link",
+                Some(&view.reference),
+                "ok",
+                json!({"provider": provider, "lease": id.starts_with(aegis_core::providers::LEASE_PREFIX)}),
+            );
+            ctx.emit(
+                &json!({"ref": view.reference, "provider": provider, "external_id": id}),
+                |_| println!("linked {} -> {provider}:{id}", view.reference),
+            )?;
+        }
+        SecretCmd::Share { namespace, project } => {
+            human_guard("aegis secret share")?;
+            aegis_core::grants::share(&reg, &namespace, &project, &Actor::human().name)?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "secret.share",
+                Some(&namespace),
+                "ok",
+                json!({"project": project}),
+            );
+            ctx.emit(&json!({"namespace": namespace, "project": project}), |_| {
+                println!("project {project} may now use refs of namespace {namespace}")
+            })?;
+        }
+        SecretCmd::Unshare { namespace, project } => {
+            human_guard("aegis secret unshare")?;
+            if !aegis_core::grants::unshare(&reg, &namespace, &project)? {
+                return Err(Error::not_found("no such share"));
+            }
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "secret.unshare",
+                Some(&namespace),
+                "ok",
+                json!({"project": project}),
+            );
+            ctx.emit(
+                &json!({"namespace": namespace, "project": project, "removed": true}),
+                |_| println!("withdrew namespace {namespace} from project {project}"),
+            )?;
+        }
+        SecretCmd::Shares => {
+            ctx.emit(&aegis_core::grants::list(&reg)?, human::pretty)?;
+        }
         SecretCmd::Meta {
             reference,
             description,
@@ -747,6 +804,7 @@ fn cmd_secret(ctx: &Ctx, c: SecretCmd) -> Result<i32> {
             alias,
             classification,
         } => {
+            human_guard("aegis secret meta")?;
             let r = aegis_core::manifest::normalize_ref(&reference)?;
             let cls = match classification {
                 Some(c) => Some(
@@ -863,10 +921,14 @@ fn cmd_import(ctx: &Ctx, c: ImportCmd) -> Result<i32> {
     }
 }
 
+/// Value of a runtime ref: the vault, a provider read, or an OpenBao lease of this run.
+/// A dry run never obtains a lease (it would create a credential upstream).
 fn fetch_value(
     reg: &Registry,
     vault: &mut Option<Vault>,
     home: &AegisHome,
+    leases: &mut aegis_core::providers::leases::LeaseRun,
+    dry_run: bool,
     r: &str,
 ) -> Result<SecretValue> {
     match aegis_core::secrets::remote_target(reg, r)? {
@@ -878,6 +940,14 @@ fn fetch_value(
         }
         Some((provider, ext)) => {
             let cfg = aegis_core::providers::get(reg, &provider)?;
+            if aegis_core::providers::leases::is_lease(&ext) {
+                if dry_run {
+                    return Ok(SecretValue::from_str_value(
+                        "(dynamic credential, not issued in a dry run)",
+                    ));
+                }
+                return leases.fetch(reg, &provider, &cfg, &ext);
+            }
             aegis_core::providers::block_on(aegis_core::providers::read(&cfg, &ext))?
         }
     }
@@ -946,10 +1016,46 @@ fn cmd_run(
         ))
         .with_hint("run `aegis validate`"));
     }
+    // Refs outside the project's namespace need a human share (ADR 0016).
+    let runtime_refs: Vec<&str> = resolved
+        .entries
+        .iter()
+        .filter(|e| {
+            prof.as_ref()
+                .and_then(|p| p.keys.as_ref())
+                .is_none_or(|k| k.contains(&e.key))
+        })
+        .filter_map(|e| match &e.resolution {
+            aegis_core::manifest::Resolution::Ref {
+                reference,
+                access: aegis_core::registry::model::Access::Runtime,
+                ..
+            } => Some(reference.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let Err(e) = check_or_offer_shares(&reg, &resolved.project, &runtime_refs) {
+        let _ = audit::record(
+            &reg,
+            &Actor::human(),
+            "runtime.inject",
+            Some(&resolved.project),
+            "denied",
+            json!({"environment": resolved.environment, "reason": e.message}),
+        );
+        return Err(e);
+    }
     let mut vault = None;
-    let plan = aegis_core::runtime::plan(&resolved, prof.as_ref(), |r| {
-        fetch_value(&reg, &mut vault, &ctx.home, r)
-    })?;
+    let mut leases = aegis_core::providers::leases::LeaseRun::new(Actor::human());
+    let plan = match aegis_core::runtime::plan(&resolved, prof.as_ref(), |r| {
+        fetch_value(&reg, &mut vault, &ctx.home, &mut leases, dry_run, r)
+    }) {
+        Ok(p) => p,
+        Err(e) => {
+            leases.revoke_all(&reg);
+            return Err(e);
+        }
+    };
     let details = json!({"environment": plan.environment, "injected": plan.injected, "skipped_brokered": plan.skipped_brokered, "command": argv.first(), "dry_run": dry_run});
     let _ = audit::record(
         &reg,
@@ -959,13 +1065,57 @@ fn cmd_run(
         "ok",
         details,
     );
-    finish_run(ctx, reg, vault, plan, &argv, dry_run)
+    finish_run(ctx, reg, vault, leases, plan, &argv, dry_run)
+}
+
+/// ADR 0016: refs outside the project's namespace need a human share. At a terminal the
+/// human is asked once per namespace; elsewhere the run is refused with the command to run.
+fn check_or_offer_shares(reg: &Registry, project: &str, refs: &[&str]) -> Result<()> {
+    let Err(e) = aegis_core::grants::check_refs(reg, project, refs.iter().copied()) else {
+        return Ok(());
+    };
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Err(e);
+    }
+    let mut foreign: Vec<String> = vec![];
+    for r in refs {
+        let ns = aegis_core::manifest::parse_ref(r)?.namespace;
+        if ns != project
+            && !aegis_core::grants::is_shared(reg, &ns, project)?
+            && !foreign.contains(&ns)
+        {
+            foreign.push(ns);
+        }
+    }
+    eprintln!(
+        "aegis: project '{project}' wants secrets of namespace(s): {}",
+        foreign.join(", ")
+    );
+    eprint!("Allow this project to use them from now on? [y/N] ");
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !matches!(answer.trim(), "y" | "Y" | "yes") {
+        return Err(e);
+    }
+    for ns in &foreign {
+        aegis_core::grants::share(reg, ns, project, &Actor::human().name)?;
+        let _ = audit::record(
+            reg,
+            &Actor::human(),
+            "secret.share",
+            Some(ns),
+            "ok",
+            json!({"project": project, "via": "run prompt"}),
+        );
+    }
+    Ok(())
 }
 
 fn finish_run(
     ctx: &Ctx,
     reg: Registry,
     vault: Option<Vault>,
+    leases: aegis_core::providers::leases::LeaseRun,
     plan: aegis_core::runtime::RunPlan,
     argv: &[String],
     dry_run: bool,
@@ -987,8 +1137,20 @@ fn finish_run(
         })?;
         return Ok(0);
     }
-    drop(reg);
     drop(vault);
+    if !leases.is_empty() {
+        // Dynamic credentials: stay alive until the command exits, then revoke them.
+        let code = aegis_core::runtime::supervise(plan, argv);
+        let n = leases.count();
+        let failed = leases.revoke_all(&reg);
+        if failed > 0 {
+            eprintln!(
+                "aegis: {failed} of {n} lease(s) could not be revoked; run `aegis providers leases --revoke`"
+            );
+        }
+        return code;
+    }
+    drop(reg);
     match aegis_core::runtime::exec(plan, argv)? {}
 }
 
@@ -1065,8 +1227,16 @@ fn cmd_run_agent(
         }
     };
     let mut vault = None;
-    let plan =
-        aegis_core::runtime::plan_snapshot(&p, |r| fetch_value(&reg, &mut vault, &ctx.home, r))?;
+    let mut leases = aegis_core::providers::leases::LeaseRun::new(actor.clone());
+    let plan = match aegis_core::runtime::plan_snapshot(&p, |r| {
+        fetch_value(&reg, &mut vault, &ctx.home, &mut leases, dry_run, r)
+    }) {
+        Ok(p) => p,
+        Err(e) => {
+            leases.revoke_all(&reg);
+            return Err(e);
+        }
+    };
     let _ = audit::record(
         &reg,
         &actor,
@@ -1076,7 +1246,7 @@ fn cmd_run_agent(
         json!({"profile": p.profile, "environment": p.environment, "snapshot": p.sha256, "injected": plan.injected, "dry_run": dry_run}),
     );
     let argv = p.command.clone();
-    finish_run(ctx, reg, vault, plan, &argv, dry_run)
+    finish_run(ctx, reg, vault, leases, plan, &argv, dry_run)
 }
 
 /// Agent on another OS user (ADR 0014): the gateway authorizes the approved profile and
@@ -1275,6 +1445,7 @@ fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
             kind,
             path,
         } => {
+            human_guard("aegis providers add")?;
             let cfg: aegis_core::providers::ProviderConfig = match (config, kind) {
                 (Some(f), None) => {
                     let text = if f.as_os_str() == "-" {
@@ -1285,8 +1456,12 @@ fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
                         std::fs::read_to_string(&f)
                             .map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &f))?
                     };
-                    serde_norway::from_str(&text)
-                        .map_err(|e| Error::invalid(format!("invalid provider config: {e}")))?
+                    serde_norway::from_str(&text).map_err(|e| {
+                        Error::invalid(format!(
+                            "invalid provider config: {}",
+                            aegis_core::redact::parse_error(&e.to_string())
+                        ))
+                    })?
                 }
                 (None, Some(k)) => {
                     let p = path.ok_or_else(|| Error::invalid("--path is required with --kind"))?;
@@ -1390,7 +1565,24 @@ fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {
                 .collect();
             ctx.emit(&caps, human::pretty)?;
         }
+        ProvidersCmd::Leases { all, revoke } => {
+            use aegis_core::providers::leases;
+            if revoke {
+                human_guard("aegis providers leases --revoke")?;
+                let (ok, failed) = leases::revoke_outstanding(&reg, &Actor::human())?;
+                ctx.emit(&json!({"revoked": ok, "failed": failed}), |_| {
+                    println!("revoked {ok} lease(s); {failed} could not be revoked")
+                })?;
+                if failed > 0 {
+                    return Ok(Code::Provider.exit_code());
+                }
+            } else {
+                let l = leases::list(&reg, !all)?;
+                ctx.emit(&l, human::pretty)?;
+            }
+        }
         ProvidersCmd::Remove { name } => {
+            human_guard("aegis providers remove")?;
             if !aegis_core::providers::remove(&reg, &name)? {
                 return Err(Error::not_found("provider not found"));
             }
@@ -1807,8 +1999,12 @@ fn cmd_service(ctx: &Ctx, c: ServiceCmd) -> Result<i32> {
         ServiceCmd::Apply { file } => {
             human_guard("aegis service apply")?;
             let m: aegis_core::services::ServiceManifest =
-                serde_norway::from_str(&read_file(&file)?)
-                    .map_err(|e| Error::invalid(format!("invalid service manifest: {e}")))?;
+                serde_norway::from_str(&read_file(&file)?).map_err(|e| {
+                    Error::invalid(format!(
+                        "invalid service manifest: {}",
+                        aegis_core::redact::parse_error(&e.to_string())
+                    ))
+                })?;
             if !aegis_core::secrets::exists(
                 &reg,
                 &aegis_core::manifest::normalize_ref(&m.credential.reference)?,

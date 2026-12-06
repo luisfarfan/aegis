@@ -224,9 +224,28 @@ fn env_compatible(source_env: &str, target_env: &str) -> bool {
 
 // ---------------------------------------------------------------- loading
 
+/// Read a manifest. The file must be a regular file, not a symlink: manifests live in
+/// working trees that agents and cloned repositories control, and a manifest swapped for
+/// a link to another file (the vault identity, say) must not be read at all.
 pub fn load(path: &Path) -> Result<Manifest> {
-    let meta = std::fs::metadata(path)
-        .map_err(|e| crate::error::io_ctx(e, "cannot read manifest", path))?;
+    use std::io::Read;
+    let f = crate::paths::open_nofollow(path).map_err(|e| {
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            Error::denied(format!(
+                "{} is a symbolic link; manifests must be regular files",
+                path.display()
+            ))
+        } else {
+            crate::error::io_ctx(e, "cannot read manifest", path)
+        }
+    })?;
+    let meta = f.metadata()?;
+    if !meta.is_file() {
+        return Err(Error::invalid(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
     if meta.len() > MAX_MANIFEST_BYTES {
         return Err(Error::invalid(format!(
             "{} exceeds {} bytes",
@@ -234,7 +253,9 @@ pub fn load(path: &Path) -> Result<Manifest> {
             MAX_MANIFEST_BYTES
         )));
     }
-    let s = std::fs::read_to_string(path)
+    let mut s = String::new();
+    f.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_string(&mut s)
         .map_err(|e| crate::error::io_ctx(e, "cannot read manifest", path))?;
     parse(&s).map_err(|e| Error::invalid(format!("{}: {}", path.display(), e.message)))
 }
@@ -261,13 +282,7 @@ pub fn parse(s: &str) -> Result<Manifest> {
 }
 
 fn sanitize_yaml_error(s: &str) -> String {
-    // Drop anything after "found" / quoting of input to avoid echoing values.
-    s.split(" at line")
-        .next()
-        .unwrap_or(s)
-        .chars()
-        .take(200)
-        .collect()
+    crate::redact::parse_error(s.split(" at line").next().unwrap_or(s))
 }
 
 /// Locate the manifest for a directory: walks up to the enclosing worktree root.
@@ -625,6 +640,13 @@ fn resolve_inner(
     environment: Option<&str>,
     stack: &mut Vec<PathBuf>,
 ) -> Result<Resolved> {
+    // The manifest itself must not be a link (see `load`); its directories may be.
+    if std::fs::symlink_metadata(manifest_path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(Error::denied(format!(
+            "{} is a symbolic link; manifests must be regular files",
+            manifest_path.display()
+        )));
+    }
     let canon = std::fs::canonicalize(manifest_path)
         .map_err(|e| crate::error::io_ctx(e, "cannot read manifest", manifest_path))?;
     if stack.contains(&canon) {

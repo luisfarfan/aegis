@@ -12,8 +12,13 @@ The complete, generated reference for every command and flag is
 - **Values never appear in output**, including errors. Any error message that would contain a
   credential-shaped string is withheld.
 - **Human-only commands** refuse to run when agent markers are present in the environment:
-  `session create`, `secret put`, `import` (except `--dry-run`), `access approve`,
-  `policy apply`, `service apply|remove`, `key *`, `backup`, `restore`, `gateway serve`.
+  `session create`, `secret put|link|share|unshare|meta`, `import` (except `--dry-run`),
+  `access approve`, `profile approve`, `policy apply`, `service apply|remove`,
+  `providers add|remove`, `providers leases --revoke`, `key *`, `backup`, `restore`,
+  `gateway serve`. Markers are a speed bump against agents that follow instructions or act by
+  accident, **not a security boundary**: a same-user process can unset them. Separate-user
+  isolation is the boundary (docs/isolation.md). The refusal does not name the markers it
+  found.
   Commands that only *reduce* access (`session revoke`, `access deny`) are allowed anywhere.
 - **Destructive or access-granting commands** ask for confirmation on a TTY. Pass `--yes` in
   scripts where offered.

@@ -196,6 +196,11 @@ pub fn snapshot(
         };
         mapping.push(entry);
     }
+    crate::grants::check_refs(
+        reg,
+        &project,
+        mapping.iter().filter_map(|e| e.reference.as_deref()),
+    )?;
     let sha256 = sha256_hex(&serde_json::to_vec(&Hashed {
         project: &project,
         profile: profile_name,
@@ -331,6 +336,12 @@ pub fn authorize_agent_run(
             "this profile only allows its pinned command (approved snapshot)",
         ));
     }
+    // A share withdrawn after approval withdraws the snapshot's foreign refs too.
+    crate::grants::check_refs(
+        reg,
+        &p.project,
+        p.mapping.iter().filter_map(|e| e.reference.as_deref()),
+    )?;
     let base = Request {
         operation: "runtime.inject".into(),
         project: Some(p.project.clone()),

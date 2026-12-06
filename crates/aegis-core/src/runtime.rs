@@ -20,17 +20,25 @@ pub const DEFAULT_INHERIT: &[&str] = &[
 ];
 
 /// Environment variables that indicate the caller is an AI coding agent or an AEGIS
-/// agent session. Heuristic (defense in depth), documented in docs/agent-integration.md.
+/// agent session. **A speed bump, not a boundary**: a same-user process can unset any of
+/// them (THREAT_MODEL A1/T14). It stops agents that follow instructions or act by
+/// accident; an agent that must not reach the vault runs as another OS user (ADR 0014).
 pub const AGENT_MARKERS: &[&str] = &[
     "AEGIS_SESSION_TOKEN",
     "AEGIS_AGENT",
+    "AI_AGENT",
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_PID",
     "CODEX_SANDBOX",
     "CODEX_SANDBOX_NETWORK_DISABLED",
     "GEMINI_CLI",
     "CURSOR_AGENT",
 ];
+// Only per-process variables that agent harnesses set for the commands they launch.
+// Configuration variables a human may export in a shell profile (CLAUDE_CODE_USE_BEDROCK,
+// an editor's terminal markers, …) are deliberately not markers.
 
 pub fn agent_markers_present() -> Vec<&'static str> {
     AGENT_MARKERS
@@ -284,6 +292,59 @@ pub fn spawn_wait(plan: RunPlan, argv: &[String]) -> Result<i32> {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
 }
 
+static SUPERVISED_CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+extern "C" fn forward_signal(sig: libc::c_int) {
+    let pid = SUPERVISED_CHILD.load(std::sync::atomic::Ordering::SeqCst);
+    if pid > 0 {
+        // SAFETY: kill(2) is async-signal-safe; pid is our own child.
+        unsafe {
+            libc::kill(pid, sig);
+        }
+    }
+}
+
+/// Run the command as a child and stay alive until it exits, for runs that hold resources
+/// that must be released afterwards (OpenBao leases). Terminal signals (SIGINT, SIGQUIT)
+/// reach the child through the process group and are ignored here; SIGTERM and SIGHUP sent
+/// to this process are forwarded to the child. The caller cleans up after this returns.
+/// SIGKILL cannot be handled: leases of a killed run stay recorded as outstanding.
+pub fn supervise(plan: RunPlan, argv: &[String]) -> Result<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    crate::paths::set_no_core_dumps();
+    let mut cmd = build_command(&plan, argv)?;
+    drop(plan);
+    let mut child = cmd.spawn().map_err(|e| {
+        Error::new(
+            Code::Io,
+            format!("cannot execute {}: {}", argv[0], e.kind()),
+        )
+    })?;
+    SUPERVISED_CHILD.store(child.id() as i32, std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: installing process-wide dispositions; the handler only calls kill(2).
+    let saved = unsafe {
+        let h = forward_signal as *const () as libc::sighandler_t;
+        [
+            (libc::SIGINT, libc::signal(libc::SIGINT, libc::SIG_IGN)),
+            (libc::SIGQUIT, libc::signal(libc::SIGQUIT, libc::SIG_IGN)),
+            (libc::SIGTERM, libc::signal(libc::SIGTERM, h)),
+            (libc::SIGHUP, libc::signal(libc::SIGHUP, h)),
+        ]
+    };
+    let status = child.wait();
+    SUPERVISED_CHILD.store(0, std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: restoring the dispositions saved above.
+    unsafe {
+        for (sig, old) in saved {
+            libc::signal(sig, old);
+        }
+    }
+    let status = status.map_err(|e| Error::new(Code::Io, format!("wait failed: {}", e.kind())))?;
+    Ok(status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,6 +419,25 @@ mod tests {
             "$(touch pwned); `id` | ; && $HOME"
         );
         assert!(!std::path::Path::new("pwned").exists());
+    }
+
+    #[test]
+    fn supervised_runs_forward_exit_codes_and_sigterm() {
+        let plan = RunPlan::from_parts("p".into(), "development".into(), vec![], vec![]);
+        assert_eq!(
+            supervise(plan, &["/bin/sh".into(), "-c".into(), "exit 5".into()]).unwrap(),
+            5
+        );
+        // The child is killed by SIGTERM sent to it: 128 + 15.
+        let plan = RunPlan::from_parts("p".into(), "development".into(), vec![], vec![]);
+        assert_eq!(
+            supervise(
+                plan,
+                &["/bin/sh".into(), "-c".into(), "kill -TERM $$".into()]
+            )
+            .unwrap(),
+            143
+        );
     }
 
     #[test]

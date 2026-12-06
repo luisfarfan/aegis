@@ -371,7 +371,6 @@ fn search(ctx: &Ctx, a: SearchArgs) -> Result<Value, String> {
     let hits = ctx.reg.search(&q).map_err(|e| e.message)?;
     let mut cache: HashMap<(Option<String>, Option<String>), bool> = HashMap::new();
     let mut out = vec![];
-    let mut hidden = 0;
     for h in hits {
         let project = h.project.clone().filter(|p| !p.is_empty());
         let svc = if h.kind == "service" {
@@ -406,13 +405,11 @@ fn search(ctx: &Ctx, a: SearchArgs) -> Result<Value, String> {
             if check(None) {
                 vec![]
             } else {
-                hidden += 1;
                 continue;
             }
         } else {
             let a: Vec<String> = envs.iter().filter(|e| check(Some(e))).cloned().collect();
             if a.is_empty() {
-                hidden += 1;
                 continue;
             }
             a
@@ -422,7 +419,7 @@ fn search(ctx: &Ctx, a: SearchArgs) -> Result<Value, String> {
         }
     }
     Ok(
-        json!({"results": out, "hidden_by_policy": hidden, "note": "metadata only; values are never returned"}),
+        json!({"results": out, "note": "metadata only; values are never returned; results are filtered by the session's policy"}),
     )
 }
 
@@ -452,10 +449,15 @@ fn check_ref(ctx: &Ctx, op: &str, r: &str, env: Option<&str>) -> Result<(), Stri
     if direct.is_ok() {
         return Ok(());
     }
-    if ref_projects(ctx, r)
-        .iter()
-        .any(|p| ctx.check(op, Some(p), env, None, Some(r)).is_ok())
-    {
+    // Visibility through a consuming project counts only for projects a human tied to the
+    // ref's namespace (its own, or shared with `aegis secret share`, ADR 0016): consumers
+    // are read from working trees, which agents can edit.
+    let ns = aegis_core::manifest::parse_ref(r).ok().map(|x| x.namespace);
+    if ref_projects(ctx, r).iter().any(|p| {
+        ns.as_deref().is_some_and(|ns| {
+            ns == p || aegis_core::grants::is_shared(&ctx.reg, ns, p).unwrap_or(false)
+        }) && ctx.check(op, Some(p), env, None, Some(r)).is_ok()
+    }) {
         return Ok(());
     }
     direct
@@ -537,15 +539,7 @@ fn dependencies(ctx: &Ctx, a: DepArgs) -> Result<Value, String> {
             serde_json::to_value(i).map_err(|_| "serialization error".into())
         }
         (None, Some(p)) => {
-            let pid = aegis_core::ops::find_project(&ctx.reg, &p).map_err(|e| e.message)?;
-            let name = project_name(ctx, pid)?;
-            ctx.check(
-                "inventory.read",
-                Some(&name),
-                a.environment.as_deref(),
-                None,
-                None,
-            )?;
+            let (pid, name) = scoped_project(ctx, &p, a.environment.as_deref())?;
             let mut reqs =
                 aegis_core::graph::project_requirements(&ctx.reg, pid, a.environment.as_deref())
                     .map_err(|e| e.message)?;
@@ -573,6 +567,18 @@ fn dependencies(ctx: &Ctx, a: DepArgs) -> Result<Value, String> {
     }
 }
 
+/// Resolve a project the session may read. Every failure (unknown, ambiguous, outside the
+/// scope, denied by policy) gives the same message, so lookups cannot tell which projects
+/// exist outside the session's reach.
+fn scoped_project(ctx: &Ctx, input: &str, env: Option<&str>) -> Result<(i64, String), String> {
+    let unavailable = || format!("project '{input}' is not available to this session");
+    let pid = aegis_core::ops::find_project(&ctx.reg, input).map_err(|_| unavailable())?;
+    let name = project_name(ctx, pid).map_err(|_| unavailable())?;
+    ctx.check("inventory.read", Some(&name), env, None, None)
+        .map_err(|_| unavailable())?;
+    Ok((pid, name))
+}
+
 fn project_name(ctx: &Ctx, pid: i64) -> Result<String, String> {
     aegis_core::ops::projects(&ctx.reg)
         .map_err(|e| e.message)?
@@ -583,19 +589,12 @@ fn project_name(ctx: &Ctx, pid: i64) -> Result<String, String> {
 }
 
 fn validate(ctx: &Ctx, a: ValidateArgs) -> Result<Value, String> {
-    let pid = aegis_core::ops::find_project(&ctx.reg, &a.project).map_err(|e| e.message)?;
+    let (pid, _) = scoped_project(ctx, &a.project, Some(&a.environment))?;
     let p = aegis_core::ops::projects(&ctx.reg)
         .map_err(|e| e.message)?
         .into_iter()
         .find(|p| p.id == pid)
         .ok_or("project not found")?;
-    ctx.check(
-        "inventory.read",
-        Some(&p.name),
-        Some(&a.environment),
-        None,
-        None,
-    )?;
     if !p.has_manifest {
         let reqs = aegis_core::graph::project_requirements(&ctx.reg, pid, Some(&a.environment))
             .map_err(|e| e.message)?;
@@ -615,8 +614,31 @@ fn validate(ctx: &Ctx, a: ValidateArgs) -> Result<Value, String> {
             |r| r.get(0),
         )
         .map_err(|_| "project manifest not found (run `aegis scan`)".to_string())?;
-    let v = aegis_core::ops::validate(&ctx.reg, std::path::Path::new(&path), Some(&a.environment))
-        .map_err(|e| e.message)?;
+    let manifest = std::path::Path::new(&path);
+    // Errors name the manifest relative to the project, never by a custodian path.
+    let v = aegis_core::ops::validate(&ctx.reg, manifest, Some(&a.environment)).map_err(|e| {
+        let mut m = e.message.clone();
+        for p in [
+            path.clone(),
+            std::fs::canonicalize(&path)
+                .map(|c| c.display().to_string())
+                .unwrap_or_default(),
+        ] {
+            if !p.is_empty() {
+                m = m.replace(&p, "aegis.yaml");
+            }
+        }
+        if m.contains('/') {
+            m = "the project's aegis.yaml could not be read or parsed".into();
+        }
+        aegis_core::redact::parse_error(&m)
+    })?;
+    let base = manifest.parent().unwrap_or(std::path::Path::new("/"));
+    let env = v.resolved.environment.clone();
+    // A ref or service the session may not see is masked, and every issue about it is
+    // replaced by one that is the same whether the object exists or not.
+    let mut masked: Vec<String> = vec![];
+    let vis = Visible::new(ctx, Some(&env));
     // Literal values stay in the repository: report that a value is set, never the value.
     let entries: Vec<Value> = v
         .resolved
@@ -626,27 +648,85 @@ fn validate(ctx: &Ctx, a: ValidateArgs) -> Result<Value, String> {
             let resolution = match &e.resolution {
                 aegis_core::manifest::Resolution::Value { .. } => json!({"kind": "value", "set": true}),
                 aegis_core::manifest::Resolution::Default { .. } => json!({"kind": "default", "set": true}),
+                aegis_core::manifest::Resolution::Ref { reference, service, .. } => {
+                    let renv = aegis_core::manifest::ref_environment(reference);
+                    let ref_ok = check_ref(ctx, "secret.describe", reference, renv.as_deref()).is_ok();
+                    let svc_ok = service.as_deref().is_none_or(|s| vis.service(s));
+                    if ref_ok && svc_ok {
+                        serde_json::to_value(&e.resolution).unwrap_or(Value::Null)
+                    } else {
+                        masked.push(e.key.clone());
+                        json!({"kind": "ref", "ref": "(hidden by policy)"})
+                    }
+                }
                 other => serde_json::to_value(other).unwrap_or(Value::Null),
             };
-            json!({"key": e.key, "required": e.required, "value_type": e.value_type, "resolution": resolution, "origin": e.origin, "via_alias": e.via_alias})
+            // Origins are reported relative to the manifest, never as custodian paths.
+            let origin = std::path::Path::new(&e.origin)
+                .strip_prefix(base)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| {
+                    std::path::Path::new(&e.origin)
+                        .file_name()
+                        .map(|f| f.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                });
+            json!({"key": e.key, "required": e.required, "value_type": e.value_type, "resolution": resolution, "origin": origin, "via_alias": e.via_alias})
         })
         .collect();
+    let mut issues: Vec<Value> = vec![];
+    for i in &v.resolved.issues {
+        match &i.key {
+            Some(k) if masked.contains(k) => {}
+            _ => issues.push(serde_json::to_value(i).unwrap_or(Value::Null)),
+        }
+    }
+    for k in &masked {
+        issues.push(json!({"severity": "error", "key": k, "code": "hidden_by_policy", "message": format!("{k}: refers to an object outside this session's scope")}));
+    }
+    let ok = v.ok && masked.is_empty();
     Ok(
-        json!({"project": p.name, "environment": v.resolved.environment, "ok": v.ok, "entries": entries, "issues": v.resolved.issues}),
+        json!({"project": p.name, "environment": env, "ok": ok, "entries": entries, "issues": issues}),
     )
 }
 
 fn request_access(ctx: &Ctx, a: RequestArgs) -> Result<Value, String> {
-    let env = a
-        .environment
-        .clone()
-        .or_else(|| aegis_core::manifest::ref_environment(&a.target));
+    let unavailable = || format!("'{}' is not available to this session", a.target);
+    // The environment is the target's own, never the caller's claim: a secret's comes from
+    // its ref, a service's from its applied manifest.
+    let target_env = if a.target_kind == "service" {
+        aegis_core::services::get(&ctx.reg, &a.target)
+            .ok()
+            .map(|m| aegis_core::registry::model::normalize_env(&m.environment))
+    } else {
+        aegis_core::manifest::ref_environment(&a.target)
+    };
+    if let (Some(claimed), Some(real)) = (a.environment.as_deref(), target_env.as_deref())
+        && aegis_core::registry::model::normalize_env(claimed) != real
+    {
+        return Err(unavailable());
+    }
+    let env = target_env.or_else(|| a.environment.clone());
     let (svc, sec) = if a.target_kind == "service" {
         (Some(a.target.as_str()), None)
     } else {
         (None, Some(a.target.as_str()))
     };
     ctx.check("access.request", None, env.as_deref(), svc, sec)?;
+    // A service outside the session's view gets the same answer whether it exists or not.
+    if a.target_kind == "service"
+        && ctx
+            .check(
+                "inventory.read",
+                None,
+                env.as_deref(),
+                Some(&a.target),
+                None,
+            )
+            .is_err()
+    {
+        return Err(unavailable());
+    }
     let r = session::request_access_for(
         &ctx.reg,
         &ctx.session,
@@ -657,7 +737,13 @@ fn request_access(ctx: &Ctx, a: RequestArgs) -> Result<Value, String> {
         env.as_deref(),
         Some(&a.reason),
     )
-    .map_err(|e| e.message)?;
+    .map_err(|e| {
+        if a.target_kind == "service" && e.code == aegis_core::error::Code::NotFound {
+            unavailable()
+        } else {
+            e.message
+        }
+    })?;
     Ok(
         json!({"request": r, "next": format!("ask the administrator to run `aegis access approve {}`", r.id)}),
     )

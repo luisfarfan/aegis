@@ -90,9 +90,14 @@ pub fn record(
     details: serde_json::Value,
 ) -> Result<i64> {
     let details = sanitize(details);
+    // Reading the previous hash and appending must be one write transaction: several
+    // processes (CLI, gateway, MCP) append concurrently, and two entries chained to the
+    // same predecessor would break the chain. BEGIN IMMEDIATE takes the write lock first
+    // (busy_timeout makes the others wait).
+    let tx =
+        rusqlite::Transaction::new_unchecked(&reg.conn, rusqlite::TransactionBehavior::Immediate)?;
     let ts = crate::paths::now_rfc3339();
-    let prev: String = reg
-        .conn
+    let prev: String = tx
         .query_row("SELECT hash FROM audit ORDER BY id DESC LIMIT 1", [], |r| {
             r.get(0)
         })
@@ -106,11 +111,13 @@ pub fn record(
         target.unwrap_or("")
     );
     let hash = sha256_hex(material.as_bytes());
-    reg.conn.execute(
+    tx.execute(
         "INSERT INTO audit(ts,actor_kind,actor,session_id,action,target,outcome,details,prev_hash,hash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![ts, actor.kind.as_str(), actor.name, actor.session_id, action, target, outcome, d, prev, hash],
     )?;
-    Ok(reg.conn.last_insert_rowid())
+    let id = tx.last_insert_rowid();
+    tx.commit()?;
+    Ok(id)
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]

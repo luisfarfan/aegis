@@ -58,7 +58,7 @@ struct State {
     vault: Mutex<Arc<Vault>>,
     own_uid: u32,
     conn_limit: Arc<Semaphore>,
-    service_limits: Mutex<HashMap<String, Arc<Semaphore>>>,
+    service_limits: Mutex<HashMap<String, (u32, Arc<Semaphore>)>>,
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
     clients: Mutex<HashMap<(bool, bool), reqwest::Client>>,
     tool_handler: Option<ToolHandler>,
@@ -272,10 +272,13 @@ fn getrandom(b: &mut [u8]) -> std::io::Result<()> {
 enum PrepErr {
     Auth(Actor, Error),
     Invalid(Actor, Box<InvokeResponse>),
+    Unavailable(Actor, String),
 }
 
 struct Prepared {
     manifest: ServiceManifest,
+    /// The authorized request, checked again (policy, approval, session) after the call.
+    request: Request,
     secret: SecretValue,
     session_id: String,
     principal: String,
@@ -333,26 +336,36 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
         let actor = Actor { kind: session.kind, name: session.principal.clone(), session_id: Some(session.id.clone()) };
         let a = |e: Error| PrepErr::Auth(actor.clone(), e);
         require_isolation(&reg, isolation).map_err(a)?;
-        let manifest = aegis_core::services::get(&reg, &service).map_err(a)?;
-        // the request must fit the service contract before anything else is read
-        let built = build(&manifest, &req2, &rid2).map_err(|r| PrepErr::Invalid(actor.clone(), Box::new(r)))?;
-        let decision = aegis_core::session::authorize(
-            &reg,
-            &session,
-            Request {
-                operation: "service.invoke".into(),
-                service: Some(service.clone()),
-                environment: Some(manifest.environment.clone()),
-                secret: Some(manifest.credential.reference.clone()),
-                service_operation: Some(req2.operation.clone()),
-                method: Some(built.method.as_str().to_string()),
-                ..Default::default()
-            },
-        )
-        .map_err(a)?;
-        if !decision.allowed {
-            return Err(PrepErr::Auth(actor, Error::denied(decision.reason)));
+        // Services outside the session's reach get one answer, whether they exist or not:
+        // scope first, then the registry, then policy.
+        let unavailable = |why: String| PrepErr::Unavailable(actor.clone(), why);
+        if !aegis_core::session::in_scope(&session.scope.services, Some(&service), false) {
+            return Err(unavailable("outside the session scope".into()));
         }
+        let manifest = match aegis_core::services::get(&reg, &service) {
+            Ok(m) => m,
+            Err(e) if e.code == aegis_core::Code::NotFound => return Err(unavailable(e.message)),
+            Err(e) => return Err(a(e)),
+        };
+        let method = manifest.operations.get(&req2.operation).map(|o| o.method.as_str().to_ascii_uppercase());
+        let request = Request {
+            operation: "service.invoke".into(),
+            service: Some(service.clone()),
+            environment: Some(manifest.environment.clone()),
+            secret: Some(manifest.credential.reference.clone()),
+            service_operation: Some(req2.operation.clone()),
+            method,
+            ..Default::default()
+        };
+        let decision = aegis_core::session::authorize(&reg, &session, request.clone()).map_err(a)?;
+        if !decision.allowed {
+            if decision.requires_approval {
+                return Err(PrepErr::Auth(actor, Error::denied(decision.reason)));
+            }
+            return Err(unavailable(decision.reason));
+        }
+        // the request must fit the service contract before the credential is read
+        let built = build(&manifest, &req2, &rid2).map_err(|r| PrepErr::Invalid(actor.clone(), Box::new(r)))?;
         if manifest.sensitivity == Sensitivity::High && isolation == Isolation::None && !allow_weak {
             return Err(PrepErr::Auth(actor, Error::denied("service is marked sensitivity: high but the caller runs as the gateway's own user (no separate-user isolation)")));
         }
@@ -367,7 +380,7 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
                 (SecretValue::new(vec![]), Some((cfg, ext)))
             }
         };
-        Ok((Prepared { manifest, secret, session_id: session.id, principal: session.principal, principal_kind: session.kind }, built, remote_cfg))
+        Ok((Prepared { manifest, request, secret, session_id: session.id, principal: session.principal, principal_kind: session.kind }, built, remote_cfg))
     })
     .await;
     let (mut prep, built, remote) = match prep {
@@ -381,6 +394,20 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
                 serde_json::json!({"request_id": rid, "reason": r.error.as_ref().map(|e| e.message.clone())}),
             );
             return *r;
+        }
+        Ok(Err(PrepErr::Unavailable(actor, why))) => {
+            audit_event(
+                &st.cfg.home,
+                &actor,
+                &target,
+                "denied",
+                serde_json::json!({"request_id": rid, "reason": why}),
+            );
+            return InvokeResponse::err(
+                rid,
+                "denied",
+                format!("service '{}' is not available to this session", req.service),
+            );
         }
         Ok(Err(PrepErr::Auth(actor, e))) => {
             audit_event(
@@ -442,20 +469,27 @@ async fn process(st: &Arc<State>, req: InvokeRequest, peer_uid: u32, rid: &str) 
         e.0 -= 1.0;
     }
     let outcome = forward(st, &prep, built, rid).await;
-    // a session revoked while the call was in flight gets nothing back
+    // Authorization is checked again once the call is done: a session revoked, an approval
+    // expired or a policy tightened while the call was in flight gets nothing back.
     let outcome = match outcome {
         Ok(ok) => {
-            let (home, token) = (st.cfg.home.clone(), req.session_token.clone());
+            let (home, token, request) = (
+                st.cfg.home.clone(),
+                req.session_token.clone(),
+                prep.request.clone(),
+            );
             let still = tokio::task::spawn_blocking(move || {
-                Registry::open(&home).and_then(|r| aegis_core::session::authenticate(&r, &token))
+                let reg = Registry::open(&home)?;
+                let s = aegis_core::session::authenticate(&reg, &token)?;
+                aegis_core::session::authorize(&reg, &s, request)
             })
             .await;
             match still {
-                Ok(Ok(_)) => Ok(ok),
+                Ok(Ok(d)) if d.allowed => Ok(ok),
                 _ => Err(InvokeResponse::err(
                     rid,
                     "denied",
-                    "the session was revoked or expired while the call was in flight; the response was discarded",
+                    "authorization was withdrawn while the call was in flight (session, approval or policy); the response was discarded",
                 )),
             }
         }
@@ -679,7 +713,7 @@ async fn process_plane(
                     }
                 })?;
                 let _ = audit::record(&reg, &actor, "runtime.inject", Some(&p.project), "ok",
-                    serde_json::json!({"profile": p.profile, "environment": p.environment, "snapshot": p.sha256, "injected": plan.injected, "via": "gateway", "isolation": "separate-user"}));
+                    serde_json::json!({"profile": p.profile, "environment": p.environment, "snapshot": p.sha256, "injected": plan.injected, "via": "gateway", "isolation": match iso { Isolation::SeparateUser => "separate-user", _ => "same-user" }}));
                 let injected = plan.injected.clone();
                 let mut vars = serde_json::Map::new();
                 for (k, v) in plan.into_vars() {
@@ -935,6 +969,8 @@ async fn forward(
             secret_str,
         );
     }
+    // what the gateway itself encoded around the credential, scrubbed like the credential
+    let mut basic_pair: Option<SecretValue> = None;
     let mut cred = match m.credential.scheme {
         Scheme::Bearer => Some(("authorization".to_string(), format!("Bearer {secret_str}"))),
         Scheme::Header => Some((
@@ -948,6 +984,9 @@ async fn forward(
         Scheme::Basic => {
             use base64::Engine;
             let user = m.credential.username.clone().unwrap_or_default();
+            basic_pair = Some(SecretValue::new(
+                format!("{user}:{secret_str}").into_bytes(),
+            ));
             Some((
                 "authorization".to_string(),
                 format!(
@@ -978,11 +1017,19 @@ async fn forward(
     if let Some(b) = body {
         rb = rb.body(b);
     }
+    // A re-applied contract with another concurrency limit gets a new semaphore; calls
+    // holding a permit of the old one finish under the old limit.
     let sem = {
         let mut sl = st.service_limits.lock().unwrap();
-        sl.entry(m.name.clone())
-            .or_insert_with(|| Arc::new(Semaphore::new(m.limits.concurrency as usize)))
-            .clone()
+        let limit = m.limits.concurrency;
+        match sl.get(&m.name) {
+            Some((l, sem)) if *l == limit => sem.clone(),
+            _ => {
+                let sem = Arc::new(Semaphore::new(limit as usize));
+                sl.insert(m.name.clone(), (limit, sem.clone()));
+                sem
+            }
+        }
     };
     // One deadline for the whole call: waiting for a concurrency slot, connecting, sending
     // and reading the response all count against `timeout_ms`.
@@ -1050,13 +1097,44 @@ async fn forward(
         }
     }
     let resp_bytes = data.len();
+    let withheld = |why: &str| {
+        InvokeResponse::err(
+            rid,
+            "withheld",
+            format!("the service response was withheld: {why}"),
+        )
+    };
+    // A compressed body cannot be scrubbed (requests may not ask for one; refuse it anyway).
+    if out_headers
+        .get("content-encoding")
+        .is_some_and(|e| !e.trim().eq_ignore_ascii_case("identity"))
+        || resp
+            .headers()
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|e| !e.trim().eq_ignore_ascii_case("identity"))
+    {
+        return Err(withheld(
+            "it is compressed, so it could not be checked for the credential",
+        ));
+    }
     // scrub every form of the credential from headers and body (THREAT_MODEL T25)
     let secret_bytes = p.secret.expose();
-    let mut redactions = aegis_core::redact::scrub_bytes(&mut data, &[secret_bytes]);
+    let mut secrets: Vec<&[u8]> = vec![secret_bytes];
+    if let Some(bp) = &basic_pair {
+        secrets.push(bp.expose());
+    }
+    let mut redactions = aegis_core::redact::scrub_bytes(&mut data, &secrets);
     for v in out_headers.values_mut() {
-        let (s, n) = aegis_core::redact::scrub_string(v, &[secret_bytes]);
+        let (s, n) = aegis_core::redact::scrub_string(v, &secrets);
         *v = s;
         redactions += n;
+    }
+    if out_headers
+        .values()
+        .any(|v| aegis_core::redact::contains_encoded(v, &secrets))
+    {
+        return Err(withheld("it contained an encoded form of the credential"));
     }
     let is_json = out_headers
         .get("content-type")
@@ -1066,7 +1144,7 @@ async fn forward(
         Ok(s) if is_json => match serde_json::from_str::<serde_json::Value>(&s) {
             Ok(mut v) => {
                 // JSON escapes (\u0041…) are decoded by the parser: scrub again
-                redactions += aegis_core::redact::scrub_json(&mut v, &[secret_bytes]);
+                redactions += aegis_core::redact::scrub_json(&mut v, &secrets);
                 (None, Some(v))
             }
             Err(_) => (Some(s), None),
@@ -1081,6 +1159,17 @@ async fn forward(
             )
         }
     };
+    // Escapes the scrubber cannot rewrite in place (JSON \u in a body that is not parsed
+    // as JSON, HTML entities, …): withhold. A parsed JSON document was scrubbed after
+    // decoding; it is checked in its re-serialized form (entities inside strings).
+    let leftover = match (&body, &json) {
+        (_, Some(v)) => aegis_core::redact::contains_encoded(&v.to_string(), &secrets),
+        (Some(b), None) => aegis_core::redact::contains_encoded(b, &secrets),
+        (None, None) => false,
+    };
+    if leftover {
+        return Err(withheld("it contained an encoded form of the credential"));
+    }
     Ok((
         InvokeResponse {
             ok: (200..300).contains(&status),

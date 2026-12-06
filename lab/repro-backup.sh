@@ -2,7 +2,7 @@
 # Reproduce the two backup findings with synthetic values. Usage: repro-backup.sh <aegis> <tmpdir>
 set -u
 A=$1; T=$2; PP=$T/pp.txt
-unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT
+unset AEGIS_SESSION_TOKEN AEGIS_AGENT AI_AGENT CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID CLAUDE_PID CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED GEMINI_CLI CURSOR_AGENT
 rm -rf "$T"; mkdir -p "$T"; echo "correct horse battery staple" > $PP
 a() { "$A" --home "$1" "${@:2}"; }
 a $T/vault init --backend file >/dev/null

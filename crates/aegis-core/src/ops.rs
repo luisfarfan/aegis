@@ -494,6 +494,12 @@ pub fn bind(
     use serde_norway::{Mapping, Value};
     let reference = manifest::normalize_ref(reference)?;
     let path = project_dir.join(manifest::MANIFEST_FILE);
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_file()) {
+        return Err(Error::denied(format!(
+            "{} is not a regular file (symbolic link?); refusing to edit it",
+            path.display()
+        )));
+    }
     let created = !path.exists();
     let mut doc: Value = if created {
         let mut m = Mapping::new();

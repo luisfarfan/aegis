@@ -238,7 +238,8 @@ fn search_is_metadata_only_and_policy_filtered() {
     let txt = r["structuredContent"].to_string();
     assert!(txt.contains(DEV_REF), "{txt}");
     assert!(!txt.contains(PROD_REF), "production must be hidden: {txt}");
-    assert!(r["structuredContent"]["hidden_by_policy"].as_u64().unwrap() >= 1);
+    // no count of what was filtered: a count is an existence oracle
+    assert!(r["structuredContent"].get("hidden_by_policy").is_none());
     assert_eq!(r["content"][0]["type"], "text");
 }
 
@@ -577,6 +578,10 @@ fn two_project_lab() -> (T, String) {
     let mut reg = Registry::open(&t.home).unwrap();
     aegis_core::discovery::add_root(&reg, &root, &[], false).unwrap();
     aegis_core::ops::scan(&t.home, &mut reg, false, None).unwrap();
+    // both projects use the acme namespace; a human shared it with them (ADR 0016)
+    for p in ["proj-a", "proj-b"] {
+        aegis_core::grants::share(&reg, "acme", p, "admin").unwrap();
+    }
     let s = session::create(
         &reg,
         PrincipalKind::Agent,

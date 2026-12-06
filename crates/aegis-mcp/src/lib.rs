@@ -299,9 +299,28 @@ impl Server {
 /// and never emit more than MAX_OUTPUT bytes.
 pub fn guard_output(payload: Value, is_error: bool) -> (Value, bool) {
     let s = serde_json::to_string(&payload).unwrap_or_default();
-    let hits = aegis_core::discovery::classify::detect_in_text(&s.replace("\\n", "\n"));
-    if !hits.is_empty() {
-        let kinds: Vec<&str> = hits.iter().map(|(k, _)| *k).collect();
+    // Scan every string (decoded, so JSON escapes cannot hide a match) and the serialized
+    // form, with no per-line length limit.
+    let mut kinds: Vec<&str> = aegis_core::discovery::classify::detect_all(&s);
+    fn walk(v: &Value, kinds: &mut Vec<&'static str>) {
+        match v {
+            Value::String(t) => {
+                for k in aegis_core::discovery::classify::detect_all(t) {
+                    if !kinds.contains(&k) {
+                        kinds.push(k);
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, kinds)),
+            Value::Object(o) => o.iter().for_each(|(k, x)| {
+                walk(&Value::String(k.clone()), kinds);
+                walk(x, kinds)
+            }),
+            _ => {}
+        }
+    }
+    walk(&payload, &mut kinds);
+    if !kinds.is_empty() {
         return (
             json!({"error": "output withheld: it matched a credential pattern", "detectors": kinds}),
             true,

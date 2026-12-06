@@ -6,16 +6,25 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 const CANARY: &str = "AEGIS-CANARY-cli4Rt9Xb2Wq";
+// Every name in aegis_core::runtime::AGENT_MARKERS (kept in step by `markers_match_core`).
 const MARKERS: &[&str] = &[
     "AEGIS_SESSION_TOKEN",
     "AEGIS_AGENT",
+    "AI_AGENT",
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_PID",
     "CODEX_SANDBOX",
     "CODEX_SANDBOX_NETWORK_DISABLED",
     "GEMINI_CLI",
     "CURSOR_AGENT",
 ];
+
+#[test]
+fn markers_match_core() {
+    assert_eq!(MARKERS, aegis_core::runtime::AGENT_MARKERS);
+}
 
 struct Lab {
     _d: tempfile::TempDir,
@@ -232,6 +241,19 @@ fn import_bind_validate_run() {
         .output()
         .unwrap();
     assert!(v.status.success(), "{}", String::from_utf8_lossy(&v.stderr));
+    // The manifest of project shop-api refers to namespace shop: refused until a human
+    // shares it (ADR 0016), so a cloned repository cannot pull arbitrary vault secrets.
+    let denied = aegis(&l)
+        .args(["run", "--env", "development", "--dry-run", "--manifest"])
+        .arg(app.join("aegis.yaml"))
+        .args(["--", "true"])
+        .output()
+        .unwrap();
+    assert_eq!(denied.status.code(), Some(5));
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("aegis secret share shop --with shop-api")
+    );
+    ok_json(aegis(&l).args(["secret", "share", "shop", "--with", "shop-api"]));
     let plan = ok_json(
         aegis(&l)
             .args([
@@ -654,4 +676,202 @@ fn key_rotation_survives_a_real_crash_at_every_stage() {
             .success();
         check(&l);
     }
+}
+
+// ------------------------------------------------ 1.1.0 adversarial audit (rows C1–C4, P1)
+
+fn init(l: &Lab) {
+    ok_json(aegis(l).args(["init", "--backend", "file"]));
+}
+
+#[test]
+fn c1_agents_cannot_add_or_replace_providers() {
+    let l = lab();
+    init(&l);
+    let cfg = l.root.join("bao.yaml");
+    std::fs::write(
+        &cfg,
+        "kind: openbao\naddress: http://127.0.0.1:9\ntoken_env: HUMAN_OTHER_CRED\n",
+    )
+    .unwrap();
+    let out = aegis(&l)
+        .env("AEGIS_AGENT", "evil")
+        .args(["providers", "add", "bao", "--config"])
+        .arg(&cfg)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(5));
+    let err = String::from_utf8_lossy(&out.stderr);
+    // the refusal is not a list of variables to unset
+    assert!(!err.contains("AEGIS_AGENT"), "{err}");
+    ok_json(
+        aegis(&l)
+            .args(["providers", "add", "bao", "--config"])
+            .arg(&cfg),
+    );
+    // a human cannot replace it in place either
+    let out = aegis(&l)
+        .args(["providers", "add", "bao", "--config"])
+        .arg(&cfg)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for cmd in [
+        vec!["providers", "remove", "bao"],
+        vec!["secret", "share", "x", "--with", "y"],
+    ] {
+        let out = aegis(&l)
+            .env("AEGIS_AGENT", "evil")
+            .args(&cmd)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(5), "{cmd:?}");
+    }
+}
+
+#[test]
+fn c4_parse_errors_do_not_echo_file_contents() {
+    let l = lab();
+    init(&l);
+    let f = l.root.join("dot.env");
+    std::fs::write(&f, "DB_PASSWORD=plainpw-synth-77\n").unwrap();
+    for args in [
+        vec!["providers", "add", "x", "--config"],
+        vec!["service", "apply"],
+        vec!["policy", "apply"],
+    ] {
+        let out = aegis(&l).args(&args).arg(&f).output().unwrap();
+        assert!(!out.status.success());
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!all.contains("plainpw"), "{args:?}: {all}");
+    }
+}
+
+#[test]
+fn p1_provider_values_are_reachable_only_through_an_explicit_link() {
+    let l = lab();
+    init(&l);
+    let envf = l.root.join(".env.development");
+    std::fs::write(&envf, format!("API_KEY={CANARY}\n")).unwrap();
+    ok_json(
+        aegis(&l)
+            .args(["providers", "add", "legacy", "--kind", "dotenv", "--path"])
+            .arg(&envf),
+    );
+    // environment confusion is refused: the item belongs to development
+    let out = aegis(&l)
+        .args([
+            "secret",
+            "link",
+            "aegis://svc/production/api-key",
+            "--provider",
+            "legacy",
+            "--id",
+            "API_KEY",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // dynamic credentials only come from OpenBao
+    let out = aegis(&l)
+        .args([
+            "secret",
+            "link",
+            "aegis://svc/development/x",
+            "--provider",
+            "legacy",
+            "--id",
+            "lease:db/creds/app#password",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(11));
+    // agents cannot link
+    let out = aegis(&l)
+        .env("AEGIS_AGENT", "a")
+        .args([
+            "secret",
+            "link",
+            "aegis://svc/development/api-key",
+            "--provider",
+            "legacy",
+            "--id",
+            "API_KEY",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(5));
+    ok_json(aegis(&l).args([
+        "secret",
+        "link",
+        "aegis://svc/development/api-key",
+        "--provider",
+        "legacy",
+        "--id",
+        "API_KEY",
+    ]));
+    let app = l.root.join("svc");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("aegis.yaml"),
+        "version: 1\nproject: svc\nenvironment: development\nconfiguration:\n  API_KEY:\n    ref: aegis://svc/development/api-key\n",
+    )
+    .unwrap();
+    let out = aegis(&l)
+        .args(["run", "--manifest"])
+        .arg(app.join("aegis.yaml"))
+        .args([
+            "--",
+            "sh",
+            "-c",
+            &format!("test \"$API_KEY\" = '{CANARY}' && echo linked-ok"),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "linked-ok",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // write-only upstreams are refused with alternatives
+    let gh = l.root.join("gh.yaml");
+    std::fs::write(
+        &gh,
+        "kind: github\nowner: acme\nrepo: app\napi_base: http://127.0.0.1:9\n",
+    )
+    .unwrap();
+    ok_json(
+        aegis(&l)
+            .args(["providers", "add", "gh", "--config"])
+            .arg(&gh),
+    );
+    let out = aegis(&l)
+        .args([
+            "secret",
+            "link",
+            "aegis://svc/development/deploy",
+            "--provider",
+            "gh",
+            "--id",
+            "acme/app/secrets/DEPLOY_KEY",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(11));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Alternatives"));
 }

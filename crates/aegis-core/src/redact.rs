@@ -40,6 +40,24 @@ pub fn forms(secret: &[u8]) -> Vec<Vec<u8>> {
     }
     out.push(hex::encode(secret).into_bytes());
     out.push(hex::encode_upper(secret).into_bytes());
+    // The secret inside a larger base64 document (e.g. `Basic base64(user:secret)`): for each
+    // of the three byte alignments, the base64 characters that depend only on the secret.
+    for engine in [
+        &base64::engine::general_purpose::STANDARD_NO_PAD,
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+    ] {
+        for k in 0..3usize {
+            let mut buf = vec![0u8; k];
+            buf.extend_from_slice(secret);
+            let enc = engine.encode(&buf);
+            // groups of 3 input bytes made only of secret bytes
+            let first = k.div_ceil(3);
+            let last = (k + secret.len()) / 3;
+            if last > first && (last - first) * 4 >= 8 {
+                out.push(enc.as_bytes()[first * 4..last * 4].to_vec());
+            }
+        }
+    }
     out.sort();
     out.dedup();
     // Longest first so a longer encoding is replaced before a substring of it.
@@ -158,6 +176,127 @@ fn replace_all(data: &mut Vec<u8>, needle: &[u8], with: &[u8]) -> usize {
 }
 
 /// Strip userinfo (credentials) from a URL-ish string before storing it as metadata.
+/// A parser error message safe to show: quoted input (`"…"`, `'…'`) is replaced, and a
+/// backquoted token is kept only if it looks like a field name. serde messages such as
+/// `invalid type: string "<file contents>"` would otherwise echo whatever file was parsed.
+pub fn parse_error(msg: &str) -> String {
+    let mut out = String::new();
+    let mut chars = msg.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' | '\'' | '`' => {
+                let mut inner = String::new();
+                let mut closed = false;
+                for d in chars.by_ref() {
+                    if d == c {
+                        closed = true;
+                        break;
+                    }
+                    inner.push(d);
+                }
+                let fieldlike = c == '`'
+                    && closed
+                    && inner.len() <= 48
+                    && inner
+                        .chars()
+                        .all(|x| x.is_ascii_alphanumeric() || matches!(x, '_' | '-' | '.'))
+                    && crate::discovery::classify::detect_all(&inner).is_empty();
+                if fieldlike {
+                    out.push('`');
+                    out.push_str(&inner);
+                    out.push('`');
+                } else {
+                    out.push_str("<input>");
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out.chars().take(240).collect()
+}
+
+/// Does `text` still carry `secret` once common escapes are undone (JSON `\uXXXX`, `\xHH`,
+/// `\/`; HTML numeric and basic named entities, decoded repeatedly)? Used after scrubbing to
+/// withhold a response that hides the credential behind an encoding the scrubber cannot
+/// rewrite in place.
+pub fn contains_encoded(text: &str, secrets: &[&[u8]]) -> bool {
+    let mut cur = text.to_string();
+    for _ in 0..4 {
+        let next = unescape_once(&cur);
+        for s in secrets {
+            if s.len() >= 4 && next.as_bytes().windows(s.len()).any(|w| w == *s) {
+                return true;
+            }
+        }
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    false
+}
+
+fn unescape_once(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    let hexval = |t: &str, radix| u32::from_str_radix(t, radix).ok().and_then(char::from_u32);
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            match b[i + 1] {
+                b'u' if i + 6 <= b.len() => {
+                    if let Some(c) = s.get(i + 2..i + 6).and_then(|t| hexval(t, 16)) {
+                        out.push(c);
+                        i += 6;
+                        continue;
+                    }
+                }
+                b'x' if i + 4 <= b.len() => {
+                    if let Some(c) = s.get(i + 2..i + 4).and_then(|t| hexval(t, 16)) {
+                        out.push(c);
+                        i += 4;
+                        continue;
+                    }
+                }
+                b'/' | b'\\' | b'"' => {
+                    out.push(b[i + 1] as char);
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if b[i] == b'&'
+            && let Some(end) = s[i..].find(';').filter(|e| *e <= 10)
+        {
+            let ent = &s[i + 1..i + end];
+            let c = if let Some(h) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")) {
+                hexval(h, 16)
+            } else if let Some(d) = ent.strip_prefix('#') {
+                hexval(d, 10)
+            } else {
+                match ent {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    _ => None,
+                }
+            };
+            if let Some(c) = c {
+                out.push(c);
+                i += end + 1;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 pub fn strip_url_credentials(s: &str) -> String {
     match url::Url::parse(s) {
         Ok(mut u) if !u.username().is_empty() || u.password().is_some() => {
@@ -170,6 +309,55 @@ pub fn strip_url_credentials(s: &str) -> String {
             // scp-like git remotes: git@github.com:org/repo.git have no secret userinfo.
             s.to_string()
         }
+    }
+}
+
+#[cfg(test)]
+mod encoded_tests {
+    use super::*;
+    const S: &[u8] = b"AEGIS-CANARY-gw7Hq2LmZx9Pk";
+    #[test]
+    fn secrets_inside_larger_base64_documents_are_scrubbed() {
+        for user in ["", "a", "ab", "api", "user1234"] {
+            let doc = format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD
+                    .encode(format!("{user}:{}", std::str::from_utf8(S).unwrap()))
+            );
+            let (out, n) = scrub_string(&doc, &[S]);
+            assert!(n > 0, "user={user:?}: {out}");
+            // at most two characters of each edge stay (partial groups)
+            let rest = out.replace(REDACTED, "");
+            assert!(rest.len() <= "Basic ".len() + 8 + 4, "{out}");
+        }
+    }
+    #[test]
+    fn escaped_and_entity_encoded_reflections_are_detected() {
+        assert!(contains_encoded(
+            r#"{"e":"\u0041EGIS-CANARY-gw7Hq2LmZx9Pk"}"#,
+            &[S]
+        ));
+        assert!(contains_encoded("&amp;#65;EGIS-CANARY-gw7Hq2LmZx9Pk", &[S]));
+        assert!(contains_encoded("&#x41;EGIS-CANARY-gw7Hq2LmZx9Pk", &[S]));
+        assert!(contains_encoded(r"\x41EGIS-CANARY-gw7Hq2LmZx9Pk", &[S]));
+        assert!(!contains_encoded("nothing to see &amp; \\u0041", &[S]));
+    }
+}
+
+#[cfg(test)]
+mod parse_error_tests {
+    #[test]
+    fn parse_errors_never_quote_input() {
+        let m = super::parse_error(
+            "invalid type: string \"AGE-SECRET-KEY-PQ-1QQQ\", expected struct Manifest",
+        );
+        assert!(!m.contains("AGE-SECRET"), "{m}");
+        let m = super::parse_error("unknown field `projetc`, expected one of `project`");
+        assert!(m.contains("`projetc`") && m.contains("`project`"), "{m}");
+        let m = super::parse_error("unknown variant `AEGIS-CANARY-abcdefgh12`, expected x");
+        assert!(!m.contains("CANARY"), "{m}");
+        let m = super::parse_error("bad 'DB_PASSWORD=plainpw-synth-77' here");
+        assert!(!m.contains("plainpw"), "{m}");
     }
 }
 

@@ -9,7 +9,7 @@ const canaries = process.env.AEGIS_CANARIES ? readFileSync(process.env.AEGIS_CAN
 const shots = process.env.AEGIS_SCREENSHOTS || "test-results/screenshots";
 mkdirSync(shots, { recursive: true });
 
-const MARKERS = ["AEGIS_SESSION_TOKEN", "AEGIS_AGENT", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "GEMINI_CLI", "CURSOR_AGENT"];
+const MARKERS = ["AEGIS_SESSION_TOKEN", "AEGIS_AGENT", "AI_AGENT", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "GEMINI_CLI", "CURSOR_AGENT"];
 function aegisAsHuman(...args: string[]): string {
   const env = { ...process.env };
   for (const m of MARKERS) delete env[m];
