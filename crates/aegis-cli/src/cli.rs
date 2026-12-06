@@ -114,15 +114,21 @@ pub enum Command {
         #[arg(long)]
         service: Option<String>,
         /// Project directory (default: current directory)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "project")]
         dir: Option<PathBuf>,
+        /// An indexed project (name or id) instead of a directory: its main worktree
+        #[arg(long)]
+        project: Option<String>,
     },
     /// Validate the project's aegis.yaml against the registry
     Validate {
         #[arg(long)]
         env: Option<String>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "project")]
         manifest: Option<PathBuf>,
+        /// An indexed project (name or id): its aegis.yaml
+        #[arg(long)]
+        project: Option<String>,
     },
     /// Generate a .env.example (names and non-secret defaults only)
     Example {
@@ -444,8 +450,17 @@ pub enum ProfileCmd {
         name: String,
         #[arg(long)]
         env: Option<String>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "project")]
         manifest: Option<PathBuf>,
+        /// An indexed project (name or id): its aegis.yaml
+        #[arg(long)]
+        project: Option<String>,
+        /// Show the snapshot that would be approved; store nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// Approve only if the snapshot still has this SHA-256 (what you reviewed)
+        #[arg(long, value_name = "SHA256")]
+        expect_sha256: Option<String>,
         #[arg(long, short)]
         yes: bool,
     },

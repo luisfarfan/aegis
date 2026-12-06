@@ -191,4 +191,7 @@ pub struct SecretView {
     pub value_readable: bool,
     pub created_at: String,
     pub updated_at: String,
+    /// Provider item id (remote items and linked refs); never a value
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_id: Option<String>,
 }

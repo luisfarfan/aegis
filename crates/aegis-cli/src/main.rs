@@ -115,6 +115,21 @@ fn report(json: bool, e: &Error) -> i32 {
 /// Commands that grant access or reveal key material must be run by a human. Same-user
 /// processes are not a security boundary (THREAT_MODEL A1); this guard stops agents from
 /// approving their own requests by accident or by instruction.
+/// The manifest of an indexed project (`--project`), else `--manifest` or ./aegis.yaml.
+fn project_manifest_or(
+    reg: &Registry,
+    project: Option<&str>,
+    manifest: Option<&Path>,
+) -> Result<PathBuf> {
+    match project {
+        Some(p) => {
+            let id = aegis_core::ops::find_project(reg, p)?;
+            aegis_core::ops::project_manifest(reg, id)
+        }
+        None => manifest_path(manifest),
+    }
+}
+
 fn human_guard(what: &str) -> Result<()> {
     aegis_core::admin::require_human(what)
 }
@@ -382,9 +397,17 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             env,
             service,
             dir,
+            project,
         } => {
             let reg = ctx.reg()?;
-            let dir = dir.unwrap_or(std::env::current_dir()?);
+            let dir = match (dir, project) {
+                (_, Some(p)) => {
+                    let id = aegis_core::ops::find_project(&reg, &p)?;
+                    aegis_core::ops::project_dir(&reg, id, None)?
+                }
+                (Some(d), None) => d,
+                (None, None) => std::env::current_dir()?,
+            };
             let access = Access::parse(&access)
                 .ok_or_else(|| Error::invalid("access must be runtime, value or brokered"))?;
             let out = aegis_core::admin::bind(
@@ -400,9 +423,13 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             ctx.emit(&out, human::pretty)?;
             Ok(0)
         }
-        Command::Validate { env, manifest } => {
+        Command::Validate {
+            env,
+            manifest,
+            project,
+        } => {
             let reg = ctx.reg()?;
-            let path = manifest_path(manifest.as_deref())?;
+            let path = project_manifest_or(&reg, project.as_deref(), manifest.as_deref())?;
             let v = aegis_core::ops::validate(&reg, &path, env.as_deref())?;
             let ok = v.ok;
             ctx.emit(&v, human::validation)?;
@@ -1679,10 +1706,15 @@ fn cmd_profile(ctx: &Ctx, c: ProfileCmd) -> Result<i32> {
             name,
             env,
             manifest,
+            project,
+            dry_run,
+            expect_sha256,
             yes,
         } => {
-            human_guard("aegis profile approve")?;
-            let path = manifest_path(manifest.as_deref())?;
+            if !dry_run {
+                human_guard("aegis profile approve")?;
+            }
+            let path = project_manifest_or(&reg, project.as_deref(), manifest.as_deref())?;
             let p = aegis_core::profiles::snapshot(
                 &reg,
                 &path,
@@ -1690,6 +1722,17 @@ fn cmd_profile(ctx: &Ctx, c: ProfileCmd) -> Result<i32> {
                 env.as_deref(),
                 &Actor::human().name,
             )?;
+            if dry_run {
+                ctx.emit(&p, human::pretty)?;
+                return Ok(0);
+            }
+            if let Some(sha) = expect_sha256
+                && sha != p.sha256
+            {
+                return Err(Error::conflict(
+                    "the profile changed since it was reviewed; review it again",
+                ));
+            }
             confirm(
                 &format!(
                     "approve profile '{}' of {} ({}) for agents: command `{}`, {} reference(s): {}",

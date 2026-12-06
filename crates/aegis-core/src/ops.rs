@@ -348,6 +348,70 @@ pub fn project_for_path(reg: &Registry, dir: &Path) -> Result<Option<i64>> {
     Ok(best.map(|b| b.1))
 }
 
+/// Directory of a project in one of its worktrees: `worktree` if given (it must be one of
+/// the project's present worktrees), else the main one.
+pub fn project_dir(reg: &Registry, project_id: i64, worktree: Option<&str>) -> Result<PathBuf> {
+    let mut st = reg.conn.prepare(
+        "SELECT w.path, p.rel_path FROM projects p JOIN worktrees w ON w.repository_id=p.repository_id
+         WHERE p.id=?1 AND w.missing=0 ORDER BY w.is_main DESC, w.path",
+    )?;
+    let rows: Vec<(String, String)> = st
+        .query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let (wt, rel) = rows
+        .into_iter()
+        .find(|(w, _)| worktree.is_none_or(|sel| w == sel))
+        .ok_or_else(|| Error::not_found("the project has no such worktree"))?;
+    let root = PathBuf::from(wt.strip_prefix("dir:").unwrap_or(&wt));
+    Ok(if rel == "." { root } else { root.join(rel) })
+}
+
+/// The project's `aegis.yaml` as indexed by the last scan.
+pub fn project_manifest(reg: &Registry, project_id: i64) -> Result<PathBuf> {
+    reg.conn
+        .query_row(
+            "SELECT path FROM files WHERE project_id=?1 AND kind='aegis_manifest' AND deleted=0 ORDER BY length(path) LIMIT 1",
+            [project_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            Error::not_found("this project has no aegis.yaml yet")
+                .with_hint("bind a reference to create one")
+        })
+}
+
+/// Names of the profiles a manifest declares.
+pub fn manifest_profiles(path: &Path) -> Result<Vec<String>> {
+    Ok(manifest::load(path)?.profiles.into_keys().collect())
+}
+
+/// A dotenv file that the last scan indexed under a registered root and that still exists.
+/// Studio imports only such files, never an arbitrary path.
+pub fn indexed_dotenv(reg: &Registry, path: &str) -> Result<PathBuf> {
+    let ok: Option<i64> = reg
+        .conn
+        .query_row(
+            "SELECT id FROM files WHERE path=?1 AND kind='dotenv' AND deleted=0 AND root_id IS NOT NULL",
+            [path],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if ok.is_none() {
+        return Err(Error::denied(
+            "only dotenv files found by a scan of an authorized directory can be imported here",
+        ));
+    }
+    let p = PathBuf::from(path);
+    if !std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()) {
+        return Err(Error::not_found(format!(
+            "{path} is no longer a regular file; scan again"
+        )));
+    }
+    Ok(p)
+}
+
 #[derive(Debug, Serialize)]
 pub struct ProjectDetail {
     pub project: ProjectSummary,
@@ -355,6 +419,8 @@ pub struct ProjectDetail {
     pub files: Vec<serde_json::Value>,
     pub bindings: Vec<serde_json::Value>,
     pub manifest: Option<String>,
+    /// Profiles declared by the manifest (names only)
+    pub profiles: Vec<String>,
 }
 
 pub fn project_detail(
@@ -390,12 +456,17 @@ pub fn project_detail(
         .conn
         .query_row("SELECT path FROM files WHERE project_id=?1 AND kind='aegis_manifest' AND deleted=0 ORDER BY length(path) LIMIT 1", [project_id], |r| r.get(0))
         .optional()?;
+    let profiles = manifest
+        .as_deref()
+        .and_then(|m| manifest_profiles(Path::new(m)).ok())
+        .unwrap_or_default();
     Ok(ProjectDetail {
         project,
         requirements,
         files,
         bindings,
         manifest,
+        profiles,
     })
 }
 

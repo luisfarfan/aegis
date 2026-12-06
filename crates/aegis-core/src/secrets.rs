@@ -16,7 +16,7 @@ use std::path::Path;
 
 pub const VAULT_PROVIDER: &str = "aegis-vault";
 
-const SCOLS: &str = "id, ref, name, namespace, environment, classification, kind, provider, service, description, tags, aliases, provenance, verification, current_version, value_readable, created_at, updated_at";
+const SCOLS: &str = "id, ref, name, namespace, environment, classification, kind, provider, service, description, tags, aliases, provenance, verification, current_version, value_readable, created_at, updated_at, external_id";
 
 fn srow(r: &rusqlite::Row) -> rusqlite::Result<SecretView> {
     let tags: String = r.get(10)?;
@@ -40,6 +40,12 @@ fn srow(r: &rusqlite::Row) -> rusqlite::Result<SecretView> {
         value_readable: r.get::<_, i64>(15)? != 0,
         created_at: r.get(16)?,
         updated_at: r.get(17)?,
+        // The vault's internal file id is not provider metadata.
+        external_id: if r.get::<_, String>(7)? == "aegis-vault" {
+            None
+        } else {
+            r.get(18)?
+        },
     })
 }
 
