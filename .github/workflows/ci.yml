@@ -64,6 +64,9 @@ jobs:
       - name: multi-device certification (two independent local vaults)
         if: matrix.os == 'ubuntu-24.04'
         run: lab/devices.sh --skip-build
+      - name: REIN contract certification (synthetic orchestrator, three worktrees)
+        if: matrix.os == 'ubuntu-24.04'
+        run: lab/rein/run.sh --skip-build
 
   isolation:
     name: isolation (linux, separate OS users)
