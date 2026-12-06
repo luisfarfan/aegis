@@ -355,6 +355,7 @@ pub struct SyncResult {
 }
 
 /// List remote metadata (never values) for one provider or all of them.
+#[cfg(feature = "remote")]
 pub fn sync_providers(reg: &Registry, name: Option<&str>, via: Via) -> Result<Vec<SyncResult>> {
     let names: Vec<String> = match name {
         Some(n) => vec![n.to_string()],
@@ -392,7 +393,18 @@ pub fn sync_providers(reg: &Registry, name: Option<&str>, via: Via) -> Result<Ve
     Ok(out)
 }
 
+#[cfg(not(feature = "remote"))]
+pub fn sync_providers(_: &Registry, _: Option<&str>, _: Via) -> Result<Vec<SyncResult>> {
+    Err(without_providers())
+}
+
+#[cfg(not(feature = "remote"))]
+fn without_providers() -> Error {
+    Error::unsupported("this build of AEGIS has no provider adapters (feature `remote`)")
+}
+
 /// Connectivity and credentials check. A failure is recorded on the provider.
+#[cfg(feature = "remote")]
 pub fn check_provider(reg: &Registry, name: &str) -> Result<usize> {
     let cfg = providers::get(reg, name)?;
     match providers::block_on(providers::check(&cfg))? {
@@ -402,6 +414,11 @@ pub fn check_provider(reg: &Registry, name: &str) -> Result<usize> {
             Err(e)
         }
     }
+}
+
+#[cfg(not(feature = "remote"))]
+pub fn check_provider(_: &Registry, _: &str) -> Result<usize> {
+    Err(without_providers())
 }
 
 // ---------------------------------------------------------------- agents
@@ -490,7 +507,13 @@ pub fn apply_policy(
 pub fn revoke_leases(reg: &Registry, via: Via) -> Result<(usize, usize)> {
     require_human("aegis providers leases --revoke")?;
     let _ = via;
-    providers::leases::revoke_outstanding(reg, &Actor::human())
+    #[cfg(feature = "remote")]
+    return providers::leases::revoke_outstanding(reg, &Actor::human());
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = reg;
+        Err(without_providers())
+    }
 }
 
 // ---------------------------------------------------------------- backup
