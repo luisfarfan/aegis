@@ -4,19 +4,20 @@ import { Page, State, useApi } from "../ui";
 type O = Record<string, number | string | null>;
 
 export function Overview({ nav }: { param: string; nav: Nav }) {
-  const { data, error, loading } = useApi<O>("overview");
+  const { data, error, loading } = useApi<O>({ cmd: "overview" });
   const n = (k: string) => Number(data?.[k] ?? 0);
   const attention = data
     ? [
-        { k: "findings_high", label: "high-severity findings", to: "security" },
+        { k: "findings_high", label: "high-severity findings to review", to: "discovery" },
         { k: "broken_refs", label: "manifest references that point nowhere", to: "security" },
         { k: "missing_requirements", label: "variables a project needs but nothing provides", to: "projects" },
         { k: "duplicate_groups", label: "values copied under more than one name", to: "security" },
-        { k: "pending_requests", label: "access requests waiting for you", to: "sessions" },
+        { k: "pending_requests", label: "agent requests waiting for your decision", to: "agents" },
       ].filter((a) => n(a.k) > 0)
     : [];
   return (
-    <Page title="Overview" lede={data?.last_scan ? `Last scan ${new Date(String(data.last_scan)).toLocaleString()}` : "No scan yet. Add a root with `aegis roots add` and run `aegis scan`."}>
+    <Page title="Overview" lede={data?.last_scan ? `Last scan ${new Date(String(data.last_scan)).toLocaleString()}` : "No scan yet."}
+      actions={<button className="ghost" onClick={() => nav("discovery")}>Scan and review</button>}>
       <State loading={loading} error={error}>
         <div className="ledger" data-testid="overview-ledger">
           <dl>

@@ -10,19 +10,20 @@ type Report = {
   broken_refs: { project: string; key: string; environment: string; ref: string }[];
   unencrypted_files: string[];
 };
-type Ev = { id: number; ts: string; actor_kind: string; actor: string; action: string; target?: string; outcome: string };
+type Ev = { id: number; ts: string; actor_kind: string; actor: string; action: string; target?: string; outcome: string; details?: { via?: string } };
 type Chain = { events: number; valid: boolean; first_broken_id?: number };
 
 export function Security({ nav }: { param: string; nav: Nav }) {
-  const r = useApi<Report>("security");
-  const audit = useApi<Ev[]>("audit");
-  const chain = useApi<Chain>("audit_verify");
+  const r = useApi<Report>({ cmd: "security" });
+  const audit = useApi<Ev[]>({ cmd: "audit" });
+  const chain = useApi<Chain>({ cmd: "audit_verify" });
   return (
     <Page title="Security audit" lede="What could leak, what is copied, and what happened. Findings name files and lines, never values.">
       <State loading={r.loading} error={r.error}>
         {r.data && (
           <>
             <h2>Findings</h2>
+            <p className="muted">Review them, import credentials or mark false positives from <button className="link" onClick={() => nav("discovery")}>Discovery</button>.</p>
             {r.data.findings.length === 0 ? <p className="notice">No open findings.</p> : (
               <table className="grid" data-testid="findings">
                 <thead><tr><th>Severity</th><th>Finding</th><th>Where</th><th>Variable</th></tr></thead>
@@ -78,7 +79,7 @@ export function Security({ nav }: { param: string; nav: Nav }) {
             {audit.data?.map((e) => (
               <tr key={e.id}>
                 <td>{new Date(e.ts).toLocaleString()}</td>
-                <td>{e.actor} <span className="muted">({e.actor_kind})</span></td>
+                <td>{e.actor} <span className="muted">({e.actor_kind}{e.details?.via ? ` · ${e.details.via}` : ""})</span></td>
                 <td>{e.action}</td>
                 <td>{e.target ? <Ref>{e.target}</Ref> : "—"}</td>
                 <td><Badge tone={e.outcome === "ok" ? "seal" : e.outcome === "denied" ? "risk" : "warn"}>{e.outcome}</Badge></td>

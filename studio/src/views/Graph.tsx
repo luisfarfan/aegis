@@ -14,7 +14,7 @@ const H = 640;
 
 export function Graph({ param, nav }: { param: string; nav: Nav }) {
   const [focus, setFocus] = useState(param);
-  const { data, error, loading } = useApi<G>("graph", { focus: focus || undefined }, [focus]);
+  const { data, error, loading } = useApi<G>({ cmd: "graph", focus: focus || undefined }, [focus]);
   const [pos, setPos] = useState<Map<string, { x: number; y: number }>>(new Map());
   const [hover, setHover] = useState<string | null>(null);
   const [hidden, setHidden] = useState<Set<string>>(new Set(["value"]));
