@@ -30,11 +30,11 @@ under Settings → Rules, or with `gh api`.
 - **Dependabot alerts and security updates:** on. `cargo deny` and `npm audit` in CI remain the
   gate.
 - **Private vulnerability reporting:** on, matching `SECURITY.md`.
-- **Tag protection** for `v*`: only maintainers create release tags. No release was published
-  for 1.1.0.
+- **Tag protection** for `v*`: only maintainers create release tags. A tag `vX.Y.Z` starts
+  `.github/workflows/release.yml`, which publishes the release.
 
 ## Why they are not applied
 
-The 1.1.0 brief allowed pushing a branch for review. It did not allow modifying `main`'s
-protections, publishing releases, or changing administrative configuration. Every item above
+They are the repository owner's decision: the development work did not include changing
+`main`'s protections or other administrative configuration. Every item above
 is reversible and takes an administrator a few minutes.

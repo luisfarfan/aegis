@@ -6,7 +6,8 @@ AEGIS handles credentials. We treat security reports as the highest-priority wor
 
 | Version | Supported |
 |---|---|
-| 1.0.x | yes |
+| 1.1.x | yes |
+| 1.0.x | no (never published; upgrade to 1.1) |
 
 ## Reporting a vulnerability
 

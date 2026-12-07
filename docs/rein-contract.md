@@ -104,10 +104,13 @@ The agent's MCP configuration is local to the worktree:
 {"mcpServers": {"aegis": {"command": "aegis", "args": ["mcp", "--token-file", "/run-dir/aegis.token"]}}}
 ```
 
-In separate-user mode, use `["mcp", "--connect", "/var/aegis-run/gateway.sock", "--token-file", …]`.
+In separate-user mode, use `["mcp", "--connect", "<socket>", "--token-file", …]`. The socket
+is `/var/aegis-run/gateway.sock` on macOS and `/run/aegis/gateway.sock` on Linux. The lab
+orchestrator passes the token in `AEGIS_SESSION_TOKEN` instead of a file, in same-user mode;
+`--token-file` and `--connect` are covered by the MCP and isolation certifications.
 
 - **Metadata** comes from the MCP tools `secrets_search`, `secrets_describe`,
-  `secrets_validate_env`, `projects_*` and `services_*`. No tool returns a value. There is
+  `secrets_dependencies`, `secrets_validate_env`, `services_list` and `services_describe`. No tool returns a value. There is
   no `get_secret` or `exec` tool.
 - **API calls** go through `services_invoke`. The gateway attaches the credential and scrubs
   the response.
@@ -123,7 +126,7 @@ human is involved.
 ### 8. A human approves only what policy marks `require_approval`
 
 1. The agent calls an operation whose rule has `require_approval: true`, and the call is
-   held.
+   denied until a human approves it.
 2. The agent calls `secrets_request_access` with `target_kind: service`, `target: docs-api`,
    `operation: service.invoke`, `service_operation: summarize`, `environment` and `reason`.
    It receives `{"request": {"id": "req_…", "status": "pending", …}}`.
@@ -164,8 +167,8 @@ The audit holds metadata only: references, operations, outcomes. It never holds 
 
 ## Pre-authorization by policy
 
-Rules are evaluated deny-by-default. The most specific match wins, and an explicit `deny`
-beats an `allow` ([policy-spec.md](policy-spec.md)). This is the policy the certification
+Rules are evaluated deny-by-default. Any matching `deny` wins; otherwise any matching
+`allow` applies, and one without `require_approval` is preferred ([policy-spec.md](policy-spec.md)). This is the policy the certification
 uses:
 
 ```yaml
@@ -224,7 +227,7 @@ In separate-user mode, the orchestrator runs agents as the agent user. Before st
 it checks the agent's view with:
 
 ```bash
-aegis doctor --connect /var/aegis-run/gateway.sock   # isolation separate-user, home_unreachable ok, session ok
+aegis doctor --connect /var/aegis-run/gateway.sock   # Linux: /run/aegis/gateway.sock. Expect: isolation separate-user, home_unreachable ok, session ok
 ```
 
 With `require_isolation: true` in the policy, the gateway refuses every agent request that

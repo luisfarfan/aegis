@@ -77,7 +77,7 @@ tool, applies the output guard, and audits the call. See [isolation.md](isolatio
 We evaluated `rmcp`, the official Rust SDK, for 1.1.0. It supports 2026-07-28 and the
 legacy versions. We kept the hand-written server (ADR 0004) for three reasons:
 
-- The server is small: about 900 lines, covered by conformance tests for both protocol
+- The server is small: about 1,200 lines, covered by conformance tests for both protocol
   eras.
 - It is synchronous, so the agent-side process carries no async runtime and no
   proc-macro dependency tree.
@@ -131,10 +131,13 @@ args = ["mcp", "--token-file", "/Users/you/.config/aegis/codex.token"]
 **Any MCP client:** run `aegis mcp` as a stdio server, with the token in `AEGIS_SESSION_TOKEN`
 or `--token-file`.
 
-Client configuration formats change between client versions. The snippets above were written
-against the formats documented in December 2026 and were **not** exercised against those
-clients in certification. The certification lab uses its own minimal MCP client
-(`lab/mcp_agent.py`) in both modern and legacy modes.
+Client configuration formats change between client versions. Certification ran the real
+Claude Code 2.1.337 and Codex 0.172.0 against this server (`lab/mcp_clients.sh`,
+[evidence/1.1.0/mcp-clients.txt](evidence/1.1.0/mcp-clients.txt)): each client listed the
+tools and called `secrets_search`, with the server passed as a per-run override
+(`--mcp-config`, `-c`). `claude mcp add`, `services_invoke` from a real client and
+`--connect` mode were not part of that run. The rest of the lab uses its own minimal MCP
+client (`lab/mcp_agent.py`) in both modern and legacy modes.
 
 ## What an agent cannot do
 

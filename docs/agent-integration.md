@@ -44,7 +44,7 @@ Inside the agent:
 
 1. `secrets_search {"query":"openai"}` finds `OPENAI_API_KEY` and its ref. No value.
 2. `services_list {}` shows `openai` as `approval_required`.
-3. `secrets_request_access {"target_kind":"service","target":"openai","operation":"service.invoke","environment":"development","reason":"summarize the changelog"}`
+3. `secrets_request_access {"target_kind":"service","target":"openai","operation":"service.invoke","service_operation":"chat","environment":"development","reason":"summarize the changelog"}`
    returns a request id.
 4. A human runs `aegis access list`, then `aegis access approve <id>`. They can also deny it in
    Studio or the CLI.

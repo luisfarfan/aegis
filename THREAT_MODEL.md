@@ -1,6 +1,6 @@
 # AEGIS Threat Model
 
-Status: v1.0 · Last reviewed: 2026-12-05 · Owners: AEGIS maintainers
+Status: v1.1 · Last reviewed: 2026-12-05 · Owners: AEGIS maintainers
 
 This document was written **before** the sensitive components (vault, policy engine,
 gateway, MCP server) were implemented, and was revised during the Phase 8 hardening pass.
@@ -83,7 +83,7 @@ Legend: **M** = mitigated (control + test), **P** = partially mitigated, **O** =
 | T8 | **Leaks via logs / tracing** | M | No `Debug`/`Display` for secret types (`SecretValue` prints `[REDACTED]`); tracing never receives values; audit `details` built from whitelisted fields; canary scan over logs/audit/db/artifacts | `secret_value_debug_redacted`, e2e canary sweep |
 | T9 | **Leaks via crash dumps / core files** | P | `aegis run`/gateway set `RLIMIT_CORE=0` on Unix; buffers holding values use `zeroize` on drop where we own them. We do **not** claim memory is guaranteed wiped (allocator copies, OS swap, HTTP client buffers). | `set_no_core_dumps` |
 | T10 | **Exposure via error messages** | M | Errors carry identifiers, never values; provider errors are mapped to typed codes and upstream bodies are truncated + scrubbed before surfacing; MCP errors use fixed messages; parser errors (manifests, policies, service manifests, provider configs) never quote input, and manifests are never read through a symlink (`m5_…`, `c4_…`) | `errors_do_not_contain_canary`, gateway `response_headers_filtered_and_scrubbed` |
-| T11 | **Scanning unauthorized paths** | M | Discovery only walks registered roots; `$HOME` itself and `/` are refused as roots unless `--i-know-what-im-doing`; default excludes (`.ssh`, `.gnupg`, `Library`, keychains, browser profiles) | `refuses_home_root`, `excluded_dirs_skipped` |
+| T11 | **Scanning unauthorized paths** | M | Discovery only walks registered roots; `$HOME` itself and `/` are refused as roots unless `roots add --force`; default excludes (`.ssh`, `.gnupg`, `Library`, keychains, browser profiles) | `refuses_home_root`, `excluded_dirs_skipped` |
 | T12 | **Symlink escapes / cycles** | M | Walker does not follow symlinks; each file is opened with `O_NOFOLLOW` and its canonical path re-checked against the root | `symlink_escape_ignored`, `symlink_loop_terminates` |
 | T13 | **TOCTOU** between check and use | P | Discovery: `open` then `fstat` on the same fd (size limit applied to the fd, not the path); vault writes: temp file in same dir + `fsync` + atomic `rename` under an exclusive lock; gateway resolves DNS once and connects to the vetted IP | `concurrent_vault_writes`; gateway `private_destination_blocked_without_test_flag` (GuardedResolver) |
 | T14 | **Policy manipulation** (agent edits policy to grant itself access) | P | Policies are only effective after `aegis policy apply` (validation + SHA-256 recorded + audit event); the gateway loads the applied copy from the registry and refuses if the active policy hash does not match; `aegis policy apply` refuses to run in an environment carrying agent markers (`human_guard`); this is a speed bump, not a boundary, since a same-user process can unset the markers. A same-user attacker can still edit the DB (A1). | `policy_tamper_detected`; CLI `sessions_policy_access_and_audit` (asserts the `policy.apply` audit event) |

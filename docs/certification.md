@@ -22,7 +22,7 @@ Environment:
 | Studio UI flows (Playwright) | **20 passed**: 19 operational flows on the lab and 1 onboarding on an empty home; canary check on every view | `lab/e2e.sh` step 20 |
 | Studio native app (Linux, WebDriver) | every route through the real Tauri IPC; a scan audited `via=studio`; `exec`, extra fields and `plugin:shell` refused | CI `studio (linux, UI flows + native WebDriver)`, artifact `studio-evidence` |
 | End-to-end flow (20 steps) | **E2E PASSED (20 steps)** | `lab/e2e.sh` |
-| Canary sweep | **624 canaries, 0 found** in registry, vault, audit, MCP transcript, gateway log, evidence, backup and identity export | `lab/out/evidence/canary-sweep.txt` |
+| Canary sweep | **624 canaries, 0 found** in registry, vault, audit, MCP transcript, gateway log, evidence, backup and identity export | `lab/out/evidence/canary-sweep.txt` (written by `lab/e2e.sh`; not committed) |
 | Separate-user isolation (real Linux users) | **23/23** | [evidence/1.1.0/isolation-linux.txt](evidence/1.1.0/isolation-linux.txt), CI `isolation` |
 | Providers against local equivalents | **44/44** | [evidence/1.1.0/providers-local.txt](evidence/1.1.0/providers-local.txt), CI `providers` |
 | Device transfer (three independent local vaults) | **34/34** | `lab/devices.sh`, CI |
@@ -116,7 +116,7 @@ per step.
 | 16–17 | Revoke; new request denied | revoked; the next call is refused |
 | 18 | Encrypted backup (`aegis-backup/2`) | no canary in the backup or the identity export |
 | 19 | Restore in a clean environment | 2 secrets / 2 versions verified under a new identity; access requests expired and run profiles revoked; the restored vault injects the value; audit chain valid |
-| 20 | Studio | 20 Playwright tests; no canary on any page; 26 screenshots |
+| 20 | Studio | 20 Playwright tests; no canary on any page; 26 screenshots in the run, 22 of them committed |
 
 ## Not verified, and known limitations
 
@@ -159,7 +159,7 @@ per step.
 
 ## CI
 
-Every job of `.github/workflows/ci.yml` runs on each push to the branch:
+Every job of `.github/workflows/ci.yml` runs on each push to `main` and on every pull request:
 
 - `rust` on two OSes;
 - `isolation`;

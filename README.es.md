@@ -63,7 +63,7 @@ y que solo los usan personas. **AEGIS no supone ninguna de las dos.**
 ### 1. Instala e inicializa
 
 ```bash
-cargo install --path crates/aegis-cli     # o un binario publicado: docs/install.md
+cargo install --locked --path crates/aegis-cli --features aws   # o un binario publicado: docs/install.md
 aegis init                                 # crea la identidad de tu vault
 aegis roots add ~/code                     # autoriza una carpeta ($HOME y / se rechazan)
 aegis scan                                 # encuentra todo; los valores nunca se indexan
@@ -83,7 +83,8 @@ aegis security                             # fugas, duplicados, conflictos y ref
 ```bash
 aegis import dotenv apps/api/.env --namespace payments --env development --dry-run   # primero, una vista previa
 aegis import dotenv apps/api/.env --namespace payments --env development --yes       # el archivo no se modifica
-aegis bind STRIPE_SECRET_KEY aegis://payments/development/stripe_secret_key
+aegis bind STRIPE_SECRET_KEY aegis://payments/development/stripe-secret-key
+aegis secret share payments --with <proyecto>   # solo si el proyecto no se llama `payments`
 aegis validate                             # ¿se resuelven todas las referencias?
 aegis run -- npm run dev                   # 🎉 tu app recibe su configuración y no queda nada en claro en disco
 ```
@@ -93,9 +94,11 @@ aegis run -- npm run dev                   # 🎉 tu app recibe su configuració
 ```bash
 aegis policy apply examples/policy.yaml                # qué pueden hacer los agentes
 aegis service apply examples/services/openai.yaml      # una API que el agente puede llamar
+aegis secret put aegis://shared/any/openai/api-key     # pega la clave cuando la pida (no se muestra)
 aegis gateway serve &                                  # el intermediario de credenciales
-export AEGIS_SESSION_TOKEN=$(aegis session create --agent claude-code --ttl 2h --env development)
-claude mcp add aegis -- aegis mcp                      # listo: el agente ve servicios, nunca claves
+umask 077; mkdir -p ~/.config/aegis
+aegis session create --agent claude-code --ttl 2h --env development > ~/.config/aegis/claude-code.token
+claude mcp add aegis -- aegis mcp --token-file ~/.config/aegis/claude-code.token   # el agente ve servicios, nunca claves
 ```
 
 Si el agente necesita algo que la política reserva para revisión, lo pide. Tú apruebas **una
@@ -116,8 +119,8 @@ aegis access approve req_123 --ttl 15m
 | Ejecutar comandos **aprobados por una persona** (p. ej. `npm test`) | Crearse su propia sesión ni aprobar sus propias solicitudes |
 | Pedir acceso a una persona | Llegar a producción, salvo que la política lo permita |
 
-Cada llamada queda en la auditoría, asociada a su sesión. Está verificado con los clientes reales
-**Claude Code** y **Codex**.
+Cada llamada queda en la auditoría, asociada a su sesión. El listado de herramientas y la
+búsqueda se verificaron con los clientes reales **Claude Code** y **Codex**.
 
 ## 🧰 Funcionalidades de un vistazo
 
