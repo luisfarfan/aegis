@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-cli"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aegis-core",
  "aegis-gateway",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aegis-core",
  "age",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-gateway"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aegis-core",
  "base64 0.22.1",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-mcp"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aegis-core",
  "aegis-gateway",

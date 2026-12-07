@@ -14,16 +14,16 @@ file and a build provenance attestation (`.github/workflows/release.yml`):
 
 | Platform | Archive |
 |---|---|
-| macOS, Apple silicon | `aegis-1.1.0-aarch64-apple-darwin.tar.gz` |
-| Linux x86_64 (glibc 2.36+) | `aegis-1.1.0-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux aarch64 (glibc 2.36+) | `aegis-1.1.0-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS, Apple silicon | `aegis-1.1.1-aarch64-apple-darwin.tar.gz` |
+| Linux x86_64 (glibc 2.36+) | `aegis-1.1.1-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux aarch64 (glibc 2.36+) | `aegis-1.1.1-aarch64-unknown-linux-gnu.tar.gz` |
 
 **Verify the download before installing it.** The checksum shows the file is the one the
 release lists. The attestation shows that this repository's release workflow built it:
 
 ```bash
-T=aegis-1.1.0-aarch64-apple-darwin
-gh release download v1.1.0 --repo luisfarfan/aegis --pattern "$T.tar.gz" --pattern SHA256SUMS
+T=aegis-1.1.1-aarch64-apple-darwin
+gh release download v1.1.1 --repo luisfarfan/aegis --pattern "$T.tar.gz" --pattern SHA256SUMS
 shasum -a 256 -c SHA256SUMS --ignore-missing          # Linux: sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify "$T.tar.gz" --repo luisfarfan/aegis
 tar xzf "$T.tar.gz"
