@@ -13,6 +13,15 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-07
+
+### Fixed
+
+- `isolation/setup-macos.sh --apply` failed when writing the LaunchDaemon (`install` cannot
+  read `/dev/stdin` on macOS), leaving the custodian user without a gateway. Running the
+  1.1.1 script again completes the setup. Found on the first real macOS install; 1.1.0 had
+  only been applied on Linux.
+
 ## [1.1.0] - 2026-12-07
 
 Security hardening, reliability and product completion. It was reviewed by independent agents
