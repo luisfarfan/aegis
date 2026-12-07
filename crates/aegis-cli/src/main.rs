@@ -1742,7 +1742,6 @@ fn cmd_session(ctx: &Ctx, c: SessionCmd) -> Result<i32> {
         SessionCmd::Create {
             agent,
             ci,
-            app,
             ttl,
             project,
             env,
@@ -1750,11 +1749,10 @@ fn cmd_session(ctx: &Ctx, c: SessionCmd) -> Result<i32> {
             note,
         } => {
             human_guard("aegis session create")?;
-            let (kind, name) = match (agent, ci, app) {
-                (Some(a), None, None) => (PrincipalKind::Agent, a),
-                (None, Some(c), None) => (PrincipalKind::Ci, c),
-                (None, None, Some(a)) => (PrincipalKind::App, a),
-                _ => return Err(Error::invalid("give exactly one of --agent, --ci or --app")),
+            let (kind, name) = match (agent, ci) {
+                (Some(a), None) => (PrincipalKind::Agent, a),
+                (None, Some(c)) => (PrincipalKind::Ci, c),
+                _ => return Err(Error::invalid("give exactly one of --agent or --ci")),
             };
             let scope = aegis_core::session::Scope {
                 projects: project,

@@ -594,7 +594,8 @@ Options:
       --map <MAP>              KEY=aegis://ns/env/path (repeatable)
       --home <HOME>            AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                                ~/.local/share/aegis) [env: AEGIS_HOME=]
-      --namespace <NAMESPACE>  Map every key to aegis://<namespace>/<env>/<key-lowercase>
+      --namespace <NAMESPACE>  Map every key to aegis://<namespace>/<env>/<key in lowercase, `_` as
+                               `-`>
       --env <ENV>              
       --key <KEYS>             With --namespace: only these keys
       --dry-run                
@@ -1193,7 +1194,6 @@ Options:
       --ci <CI>            
       --home <HOME>        AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                            ~/.local/share/aegis) [env: AEGIS_HOME=]
-      --app <APP>          
       --ttl <TTL>          [default: 8h]
       --project <PROJECT>  
       --env <ENV>          

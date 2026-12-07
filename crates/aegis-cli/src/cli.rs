@@ -341,7 +341,7 @@ pub enum ImportCmd {
         /// KEY=aegis://ns/env/path (repeatable)
         #[arg(long)]
         map: Vec<String>,
-        /// Map every key to aegis://<namespace>/<env>/<key-lowercase>
+        /// Map every key to aegis://<namespace>/<env>/<key in lowercase, `_` as `-`>
         #[arg(long)]
         namespace: Option<String>,
         #[arg(long)]
@@ -476,8 +476,6 @@ pub enum SessionCmd {
         agent: Option<String>,
         #[arg(long)]
         ci: Option<String>,
-        #[arg(long)]
-        app: Option<String>,
         #[arg(long, default_value = "8h")]
         ttl: String,
         #[arg(long)]
