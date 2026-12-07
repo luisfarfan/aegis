@@ -331,8 +331,9 @@ cachea nada por encima de SQLite.
 
 ## 15. Commits y rama final
 
-- **Rama:** `hardening/1.1.0`, publicada en `origin`. Se integra en `main` mediante una
-  revisión: no se hizo merge, ni release, ni tag.
+- **Rama:** `hardening/1.1.0`, publicada en `origin`. Al cierre de este informe no se había
+  hecho merge, ni release, ni tag. *Actualización del 2026-12-07:* la rama está integrada en
+  `main` y la versión se publica con el tag `v1.1.0` (`.github/workflows/release.yml`).
 - **Volumen:** 31 commits atómicos sobre `f0060d5` hasta `d7c7cd3` (172 archivos, +18.195 / −1.581), más el commit de este
   informe.
 - **Historial completo:** `git log --oneline f0060d5..hardening/1.1.0`.

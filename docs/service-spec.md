@@ -34,7 +34,7 @@ operations:
 | `name` | `[a-z0-9_-]{1,64}` |
 | `base_url` | Must be `https://`. No userinfo, query or fragment. The `Host` header always comes from here. |
 | `environment` | The environment the credential belongs to. Used for policy and session-scope checks. |
-| `sensitivity` | `standard` or `high`. A `high` service is refused while the vault identity is a same-user file (isolation `none`), unless the human starts the gateway with `--allow-weak-isolation`. Isolation is `keychain` for the Keychain backend. (`separate-user` exists in the gateway library but cannot be configured from the v1 CLI.) |
+| `sensitivity` | `standard` or `high`. A `high` service is refused to a caller that runs as the gateway's own user, unless the human starts the gateway with `--allow-weak-isolation`. Isolation is decided per caller UID: a caller admitted with `gateway serve --allow-user/--allow-uid` is `separate-user` ([isolation.md](isolation.md)). |
 | `allow_private_network` | **Test-only.** Allows loopback, private and link-local destinations (for local mocks). |
 | `allow_insecure_http` | **Test-only.** Allows `http://`. |
 | `credential.ref` | The `aegis://` reference to attach |

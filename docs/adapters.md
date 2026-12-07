@@ -161,7 +161,8 @@ token_env: BAO_TOKEN   # default
 ```
 
 Inventory uses `metadata/` listing; reads use `data/` on authorized paths. HashiCorp Vault's
-KV v2 API is compatible, but certification covered only the mock.
+KV v2 API is compatible, but certification covered the mock and an OpenBao 2.7.3 dev server
+only, not Vault and not a production OpenBao.
 
 ## Security properties common to all adapters
 

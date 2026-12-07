@@ -2,29 +2,48 @@
 
 ## Requirements
 
-- macOS 13+ (Apple silicon) or Linux (glibc, aarch64; x86_64 from source).
-- Optional: `gitleaks` (`aegis scan --gitleaks`) and `sops` (for SOPS value reads in a future
-  version).
+- macOS 13+ (Apple silicon) or Linux (glibc 2.36+, x86_64 or aarch64).
+- Optional: `gitleaks` (`aegis scan --gitleaks`) and `sops` (to use a value linked from a
+  SOPS file).
 - For building: Rust ≥ 1.94; Node ≥ 20 for Studio.
 
 ## From a release archive
 
-Release archives are produced by `scripts/package.sh` into `dist/`, with a `SHA256SUMS` file.
-**Verify the checksum before installing:**
+Each version tag publishes a GitHub release with one archive per platform, a `SHA256SUMS`
+file and a build provenance attestation (`.github/workflows/release.yml`):
+
+| Platform | Archive |
+|---|---|
+| macOS, Apple silicon | `aegis-1.1.0-aarch64-apple-darwin.tar.gz` |
+| Linux x86_64 (glibc 2.36+) | `aegis-1.1.0-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux aarch64 (glibc 2.36+) | `aegis-1.1.0-aarch64-unknown-linux-gnu.tar.gz` |
+
+**Verify the download before installing it.** The checksum shows the file is the one the
+release lists. The attestation shows that this repository's release workflow built it:
 
 ```bash
-shasum -a 256 -c SHA256SUMS --ignore-missing
-tar xzf aegis-1.1.0-aarch64-apple-darwin.tar.gz
-sudo install -m 0755 aegis-1.1.0-aarch64-apple-darwin/aegis /usr/local/bin/aegis
+T=aegis-1.1.0-aarch64-apple-darwin
+gh release download v1.1.0 --repo luisfarfan/aegis --pattern "$T.tar.gz" --pattern SHA256SUMS
+shasum -a 256 -c SHA256SUMS --ignore-missing          # Linux: sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify "$T.tar.gz" --repo luisfarfan/aegis
+tar xzf "$T.tar.gz"
+sudo install -m 0755 "$T/aegis" /usr/local/bin/aegis
 aegis version
 ```
 
-Shell completions are in `completions/` inside the archive. You can also regenerate them with
-`aegis completions zsh|bash|fish`.
+The archive also holds shell completions (`completions/`; or run
+`aegis completions zsh|bash|fish`) and the separate-user setup scripts (`isolation/`,
+[isolation.md](isolation.md)).
 
-macOS binaries from `scripts/package.sh` are **not code-signed or notarized**. Gatekeeper may
-block them when they come from a download: build from source, or clear the quarantine
-attribute after verifying the checksum (`xattr -d com.apple.quarantine ./aegis`).
+The archives are deterministic: the same commit, toolchain and platform give the same bytes.
+To rebuild a Linux archive and compare it with the published checksum, check out the tag and
+run `scripts/build-linux.sh package` (it uses the release workflow's container image, pinned
+by digest). On macOS, `scripts/package.sh` with the toolchain of `rust-toolchain.toml`.
+
+macOS binaries are **not code-signed or notarized**. Gatekeeper may block one that a browser
+downloaded: clear the quarantine attribute after verifying it
+(`xattr -d com.apple.quarantine ./aegis`), or build from source. Studio is not part of the
+release; build it from source (below).
 
 ## From source
 
@@ -55,7 +74,7 @@ Studio reads the same `AEGIS_HOME` as the CLI. It is unsigned (see above).
 ## First run
 
 ```bash
-aegis init                  # macOS: identity in the Keychain; elsewhere: 0600 file (or --backend file)
+aegis init                  # identity in the OS keychain when there is one, else a 0600 file (--backend file|keychain)
 aegis doctor                # permissions, identity backend, agent isolation level
 aegis roots add ~/code
 aegis scan

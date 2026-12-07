@@ -9,7 +9,7 @@ in [`schemas/aegis.manifest.v1.schema.json`](../schemas/aegis.manifest.v1.schema
 version: 1
 project: payments-api
 environment: development              # default target when --env is not given
-environments: [development, staging, production]
+environments: [development, test, staging, production]
 imports:
   - path: ../shared                   # another project's aegis.yaml (its exports only)
     keys: [SENTRY_DSN]                # optional: only these keys
@@ -43,7 +43,7 @@ profiles:
 | `version` | integer | yes | Must be `1` |
 | `project` | string | yes | Project name matching `[a-z0-9][a-z0-9._-]*` |
 | `environment` | string | no | Default target environment |
-| `environments` | list of strings | no | Declared environments. If set, `environments:` blocks and `--env` must use one of them (`undeclared_environment`) |
+| `environments` | list of strings | no | Declared environments. If set, `environments:` blocks and `--env` must use one of them (`undeclared_environment` for a block, `environment_not_allowed` for `--env` or a profile) |
 | `imports` | list of `{path, keys?}` | no | Projects whose `exports` become available here. `path` is relative to this file |
 | `exports` | list of keys | no | Keys this project offers to importers (`unknown_export` if a key is not in `configuration`) |
 | `configuration` | map KEY → entry | no | The variables. Keys must be valid environment variable names: a letter or `_`, then letters, digits or `_` (`invalid_key`) |
@@ -111,6 +111,8 @@ isolation: a child process can read and send its own environment (THREAT_MODEL T
 
 `invalid_project`, `invalid_key`, `invalid_ref`, `value_and_ref`, `alias_with_source`,
 `broken_alias`, `alias_cycle`, `default_with_ref`, `secret_in_manifest`, `type_mismatch`,
-`undeclared_environment`, `environment_mismatch`, `unknown_export`, `unknown_key`,
-`empty_command`, `missing`, `ambiguous`, `broken_import`; registry checks in `aegis validate`:
+`undeclared_environment`, `environment_not_allowed`, `environment_mismatch`, `unknown_export`,
+`unknown_key`, `not_exported`, `access_without_ref`, `brokered_without_service`,
+`service_without_brokered`, `ref_with_value_access`, `empty_command`, `missing`, `ambiguous`,
+`broken_import`; registry checks in `aegis validate`:
 `broken_ref`, `write_only`, `no_value`.

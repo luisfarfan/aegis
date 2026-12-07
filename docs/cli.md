@@ -15,7 +15,7 @@ The complete, generated reference for every command and flag is
   `session create`, `secret put|link|share|unshare|meta`, `import` (except `--dry-run`),
   `access approve`, `profile approve`, `policy apply`, `service apply|remove`,
   `providers add|remove`, `providers leases --revoke`, `key *`, `backup`, `restore`,
-  `gateway serve`. Markers are a speed bump against agents that follow instructions or act by
+  `device card|add|grant|export|import`, `findings --triage`, `gateway serve`. Markers are a speed bump against agents that follow instructions or act by
   accident, **not a security boundary**: a same-user process can unset them. Separate-user
   isolation is the boundary (docs/isolation.md). The refusal does not name the markers it
   found.
@@ -62,5 +62,8 @@ The complete, generated reference for every command and flag is
 | Services | `aegis service apply svc.yaml`, `aegis gateway serve`, `aegis gateway invoke SERVICE OP` |
 | Audit | `aegis audit list --session ID`, `aegis audit verify` |
 | Keys and backup | `aegis key export --out id.age`, `aegis key rotate`, `aegis backup --out b.age`, `aegis restore --from b.age --identity-export id.age` |
-| Health | `aegis doctor` |
+| Use a provider's value | `aegis secret link aegis://ns/env/path --provider NAME --id ITEM`, `aegis secret share NS --with PROJECT` |
+| Agent runs | `aegis profile approve test --manifest aegis.yaml`, `aegis run --profile test` |
+| Other devices | `aegis device card`, `aegis device export NAME --out f.age`, `aegis device import f.age` ([devices.md](devices.md)) |
+| Health | `aegis doctor`, `aegis backup --verify b.age` |
 | Completions | `aegis completions zsh > ~/.zfunc/_aegis` |

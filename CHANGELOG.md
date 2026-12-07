@@ -13,7 +13,7 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
-## [1.1.0] - 2026-12-05
+## [1.1.0] - 2026-12-07
 
 Security hardening, reliability and product completion. It was reviewed by independent agents
 and certified on the synthetic lab. **It has not been audited by an outside professional**;
@@ -111,6 +111,18 @@ docs/audit/1.1.0-findings.md.
   - gitleaks over the full history;
   - fuzz smoke tests;
   - the Linux isolation, provider, device, REIN and Studio jobs.
+
+### Distribution
+
+- **Published releases.** A version tag runs `.github/workflows/release.yml`, which publishes
+  archives for macOS arm64, Linux x86_64 and Linux aarch64 with `SHA256SUMS` and a build
+  provenance attestation. The archives are deterministic, and the Linux ones can be rebuilt
+  with `scripts/build-linux.sh package` (container pinned by digest). See docs/install.md.
+- The archive includes the separate-user setup scripts (`isolation/`). They are now safe to
+  run again, accept several `--agent-user`, and have `--remove [--purge]`.
+- `session create --app` is removed: it was listed in the help and could never succeed.
+- Documentation corrected against the code: README walkthrough, MCP tool names, policy
+  evaluation order, isolation paths on Linux, manifest issue codes, service sensitivity.
 
 ## [1.0.0] - 2026-12-05
 
