@@ -120,6 +120,8 @@ docs/audit/1.1.0-findings.md.
   with `scripts/build-linux.sh package` (container pinned by digest). See docs/install.md.
 - The archive includes the separate-user setup scripts (`isolation/`). They are now safe to
   run again, accept several `--agent-user`, and have `--remove [--purge]`.
+- `serde_json` 1.0.157, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (published 2026-12-07):
+  a deeply nested untrusted JSON value could overflow the stack.
 - `session create --app` is removed: it was listed in the help and could never succeed.
 - Documentation corrected against the code: README walkthrough, MCP tool names, policy
   evaluation order, isolation paths on Linux, manifest issue codes, service sensitivity.
