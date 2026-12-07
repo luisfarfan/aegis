@@ -1,62 +1,106 @@
 #!/usr/bin/env bash
-# Separate-user mode on macOS (ADR 0014, docs/isolation.md). Creates the hidden custodian
-# user `_aegis`, its private home and the socket directory, and a LaunchDaemon that runs the
-# gateway. Changes the system: run it yourself as an administrator, after reading it.
+# Separate-user mode on macOS (ADR 0014, docs/isolation.md): hidden custodian user `_aegis`,
+# its private home, the socket directory, and a LaunchDaemon that runs the gateway. Changes
+# the system: read it, then run it yourself as an administrator. Without --apply it only
+# prints what it would do.
 #
-#   lab/isolation/setup-macos.sh --agent-user <your-agent-user>            # print the plan
-#   sudo lab/isolation/setup-macos.sh --agent-user <user> --apply          # do it
+#   setup-macos.sh --agent-user <user> [--agent-user <user>…]        # print the plan
+#   sudo setup-macos.sh --agent-user <user> --apply                  # do it (safe to repeat)
+#   sudo setup-macos.sh --remove [--purge] --apply                   # undo it
 #
-# The agent user is the account your coding agents run as (a separate macOS account is the
-# strongest choice; your own account works, but then only the vault is separated from you).
+# The agent user is the account your coding agents run as. A separate macOS account is the
+# strongest choice; with your own account, the vault is still out of reach of your agents.
+# --remove stops the service and deletes the user. It keeps /var/aegis (the vault) unless
+# --purge is given.
 set -euo pipefail
-AGENT=""; APPLY=0; BIN=${AEGIS_BIN:-/usr/local/bin/aegis}
-while [ $# -gt 0 ]; do case $1 in --agent-user) AGENT=$2; shift;; --apply) APPLY=1;; --bin) BIN=$2; shift;; *) echo "unknown: $1"; exit 2;; esac; shift; done
-[ -n "$AGENT" ] || { echo "give --agent-user <name>"; exit 2; }
-HOME_DIR=/var/aegis; RUN_DIR=/var/aegis-run; PLIST=/Library/LaunchDaemons/dev.aegis.gateway.plist
+AGENTS=(); APPLY=0; REMOVE=0; PURGE=0; BIN=${AEGIS_BIN:-/usr/local/bin/aegis}
+HOME_DIR=/var/aegis; RUN_DIR=/var/aegis-run; LABEL=dev.aegis.gateway
+PLIST=/Library/LaunchDaemons/$LABEL.plist
+while [ $# -gt 0 ]; do
+  case $1 in
+    --agent-user) AGENTS+=("$2"); shift ;;
+    --bin) BIN=$2; shift ;;
+    --apply) APPLY=1 ;;
+    --remove) REMOVE=1 ;;
+    --purge) PURGE=1 ;;
+    *) echo "unknown: $1"; exit 2 ;;
+  esac
+  shift
+done
 run() { echo "+ $*"; if [ $APPLY = 1 ]; then "$@"; fi; }
 if [ $APPLY = 1 ] && [ "$(id -u)" != 0 ]; then echo "--apply needs sudo"; exit 1; fi
-id "$AGENT" >/dev/null 2>&1 || { echo "no user $AGENT"; exit 1; }
-# a free UID below 500 (hidden system range)
-UIDN=$(for i in $(seq 480 499); do dscl . -search /Users UniqueID "$i" | grep -q . || { echo "$i"; break; }; done)
-echo "custodian _aegis uid=$UIDN, home $HOME_DIR (0700), socket $RUN_DIR/gateway.sock, agent user $AGENT"
-run dscl . -create /Groups/_aegis
-run dscl . -create /Groups/_aegis PrimaryGroupID "$UIDN"
-run dscl . -create /Users/_aegis
-run dscl . -create /Users/_aegis UniqueID "$UIDN"
-run dscl . -create /Users/_aegis PrimaryGroupID "$UIDN"
-run dscl . -create /Users/_aegis UserShell /usr/bin/false
-run dscl . -create /Users/_aegis NFSHomeDirectory "$HOME_DIR"
-run dscl . -create /Users/_aegis IsHidden 1
+loaded() { launchctl print system/$LABEL >/dev/null 2>&1; }
+
+if [ $REMOVE = 1 ]; then
+  if loaded; then run launchctl bootout system/$LABEL; fi
+  run rm -f $PLIST
+  if id _aegis >/dev/null 2>&1; then run dscl . -delete /Users/_aegis; fi
+  if dscl . -read /Groups/_aegis >/dev/null 2>&1; then run dscl . -delete /Groups/_aegis; fi
+  run rm -rf $RUN_DIR
+  if [ $PURGE = 1 ]; then run rm -rf $HOME_DIR; else echo "kept $HOME_DIR (the vault); --purge deletes it"; fi
+  exit 0
+fi
+
+[ ${#AGENTS[@]} -gt 0 ] || { echo "give --agent-user <name>"; exit 2; }
+ALLOW=""
+for a in "${AGENTS[@]}"; do
+  id "$a" >/dev/null 2>&1 || { echo "no user $a"; exit 1; }
+  ALLOW="$ALLOW<string>--allow-user</string><string>$a</string>"
+done
+[ -x "$BIN" ] || { echo "no aegis binary at $BIN (install it first, or pass --bin)"; exit 1; }
+
+if ! id _aegis >/dev/null 2>&1; then
+  # a free id below 500 (the hidden system range), for both the user and its group
+  N=""
+  for i in $(seq 480 499); do
+    if ! dscl . -search /Users UniqueID "$i" | grep -q . && ! dscl . -search /Groups PrimaryGroupID "$i" | grep -q .; then N=$i; break; fi
+  done
+  [ -n "$N" ] || { echo "no free id between 480 and 499"; exit 1; }
+  echo "custodian _aegis: uid and gid $N"
+  run dscl . -create /Groups/_aegis
+  run dscl . -create /Groups/_aegis PrimaryGroupID "$N"
+  run dscl . -create /Users/_aegis
+  run dscl . -create /Users/_aegis UniqueID "$N"
+  run dscl . -create /Users/_aegis PrimaryGroupID "$N"
+  run dscl . -create /Users/_aegis UserShell /usr/bin/false
+  run dscl . -create /Users/_aegis NFSHomeDirectory "$HOME_DIR"
+  run dscl . -create /Users/_aegis IsHidden 1
+fi
 run mkdir -p "$HOME_DIR" "$RUN_DIR"
-run chown _aegis:_aegis "$HOME_DIR" "$RUN_DIR"
+run chown -R _aegis:_aegis "$HOME_DIR" "$RUN_DIR" # a home kept by an earlier --remove may carry an old uid
 run chmod 0700 "$HOME_DIR"
 run chmod 0755 "$RUN_DIR"
-run sudo -u _aegis env AEGIS_HOME="$HOME_DIR/home" "$BIN" init --backend file
-cat > /tmp/dev.aegis.gateway.plist <<P
+if [ ! -e "$HOME_DIR/home/config.toml" ]; then
+  run sudo -u _aegis env AEGIS_HOME="$HOME_DIR/home" "$BIN" init --backend file
+fi
+plist() {
+  cat <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>dev.aegis.gateway</string>
+  <key>Label</key><string>$LABEL</string>
   <key>UserName</key><string>_aegis</string>
   <key>ProgramArguments</key><array>
     <string>$BIN</string><string>gateway</string><string>serve</string>
     <string>--socket</string><string>$RUN_DIR/gateway.sock</string>
-    <string>--allow-user</string><string>$AGENT</string>
+    $ALLOW
   </array>
   <key>EnvironmentVariables</key><dict><key>AEGIS_HOME</key><string>$HOME_DIR/home</string></dict>
+  <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>StandardErrorPath</key><string>$HOME_DIR/gateway.log</string>
 </dict></plist>
 P
-run install -m 0644 -o root -g wheel /tmp/dev.aegis.gateway.plist "$PLIST"
+}
+echo "+ write $PLIST:"; plist | sed 's/^/    /'
+if [ $APPLY = 1 ]; then plist | install -m 0644 -o root -g wheel /dev/stdin "$PLIST"; fi
+if loaded; then run launchctl bootout system/$LABEL; fi
 run launchctl bootstrap system "$PLIST"
 cat <<T
 
-Next (as an administrator):
-  sudo -u _aegis env AEGIS_HOME=$HOME_DIR/home $BIN roots add <code dir readable by _aegis>
-  sudo -u _aegis env AEGIS_HOME=$HOME_DIR/home $BIN policy apply <policy with require_isolation: true>
-  sudo -u _aegis env AEGIS_HOME=$HOME_DIR/home $BIN session create --agent <name> --env development
-Agent side (as $AGENT):
+Administer (as an administrator):
+  sudo -u _aegis env AEGIS_HOME=$HOME_DIR/home $BIN <command>
+Agent side (as ${AGENTS[*]}):
   aegis doctor --connect $RUN_DIR/gateway.sock
-  MCP config: command "aegis", args ["mcp", "--connect", "$RUN_DIR/gateway.sock"]
+  MCP config: command "aegis", args ["mcp", "--connect", "$RUN_DIR/gateway.sock", "--token-file", "<0600 file>"]
 T

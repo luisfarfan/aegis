@@ -21,13 +21,31 @@ isolate agents that run as your user.
 
 ## Setting up separate-user mode
 
-1. **Install** `aegis` system-wide, for example in `/usr/local/bin`.
-2. **Create the custodian and the gateway service.** Run one of these scripts. Each prints
-   its plan first; read it, then re-run it with `--apply` under `sudo`:
-   - macOS: `lab/isolation/setup-macos.sh --agent-user <agent account>` (hidden user
-     `_aegis`, `/var/aegis` 0700, socket in `/var/aegis-run`, LaunchDaemon);
-   - Linux: `lab/isolation/setup-linux.sh --agent-user <agent account>` (system user
-     `aegis`, `/var/lib/aegis` 0700, `/run/aegis` socket, systemd unit).
+The paths differ by system:
+
+| | macOS | Linux |
+|---|---|---|
+| Custodian user | `_aegis` (hidden) | `aegis` (system) |
+| `AEGIS_HOME` | `/var/aegis/home` | `/var/lib/aegis/home` |
+| Gateway socket | `/var/aegis-run/gateway.sock` | `/run/aegis/gateway.sock` |
+| Service | LaunchDaemon `dev.aegis.gateway` | systemd unit `aegis-gateway` |
+| Setup script | `setup-macos.sh` | `setup-linux.sh` |
+
+The examples below use the macOS values.
+
+1. **Install** `aegis` system-wide, for example in `/usr/local/bin`. The custodian must be
+   able to execute it.
+2. **Create the custodian and the gateway service** with the setup script for your system.
+   It is in `isolation/` in a release archive and in `lab/isolation/` in the repository.
+   Without `--apply` it only prints its plan; read it, then run it again under `sudo`:
+   ```bash
+   isolation/setup-macos.sh --agent-user <agent account>
+   sudo isolation/setup-macos.sh --agent-user <agent account> --apply
+   ```
+   Running it again changes nothing that is already in place, and it restarts the gateway
+   with the agent users you give (repeat `--agent-user` for several). `--remove` stops the
+   service and deletes the custodian user; it keeps the custodian's home, which holds the
+   vault, unless you add `--purge`.
 3. **Administer AEGIS as the custodian.** Give the custodian read access to the code you
    register:
    ```bash
