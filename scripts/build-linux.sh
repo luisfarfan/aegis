@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the Linux CLI in the pinned official Rust container (native arch of the Docker
-# host). It is the image the release workflow uses, so `package` reproduces a release
-# archive byte for byte.
+# host). It is the image the release workflow uses; `package` is meant to reproduce a
+# release archive (compare its SHA-256 with the release's SHA256SUMS).
 #   scripts/build-linux.sh           # target/linux/release/aegis
 #   scripts/build-linux.sh test      # full test suite on Linux
 #   scripts/build-linux.sh package   # dist/aegis-<version>-<triple>.tar.gz
