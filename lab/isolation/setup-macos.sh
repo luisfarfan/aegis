@@ -110,7 +110,12 @@ plist() {
 P
 }
 echo "+ write $PLIST:"; plist | sed 's/^/    /'
-if [ $APPLY = 1 ]; then plist | install -m 0644 -o root -g wheel /dev/stdin "$PLIST"; fi
+if [ $APPLY = 1 ]; then
+  # through a file: the BSD install cannot read /dev/stdin
+  T=$(mktemp); plist > "$T"
+  plutil -lint "$T" >/dev/null || { echo "generated plist is not valid"; rm -f "$T"; exit 1; }
+  install -m 0644 -o root -g wheel "$T" "$PLIST"; rm -f "$T"
+fi
 if loaded; then
   run launchctl bootout system/$LABEL
   if [ $APPLY = 1 ]; then for _ in 1 2 3 4 5 6 7 8 9 10; do loaded || break; sleep 1; done; fi
