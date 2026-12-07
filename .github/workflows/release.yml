@@ -1,0 +1,90 @@
+# Release for AEGIS. Runs only for a version tag pushed by a maintainer. It builds the CLI
+# once per platform with scripts/package.sh, then publishes the archives, their SHA-256
+# sums and a build provenance attestation as a GitHub release.
+#
+# Same supply-chain rules as ci.yml (ADR 0010): actions pinned to commit SHAs, the Rust
+# toolchain from rust-toolchain.toml, the Linux container pinned by digest (the image of
+# scripts/build-linux.sh, so anyone can rebuild the archive and compare it).
+name: release
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "10"
+  RUSTUP_MAX_RETRIES: "10"
+
+jobs:
+  package:
+    name: package (${{ matrix.target }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            container: ""
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            container: rust@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c # 1.99.1-bookworm
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            container: rust@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c # 1.99.1-bookworm
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the tag is the version in Cargo.toml
+        run: test "v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" = "$GITHUB_REF_NAME"
+      - name: toolchain (rust-toolchain.toml)
+        run: |
+          for i in 1 2 3 4 5; do rustup toolchain install && break; echo "retry $i"; sleep $((i * 10)); done
+          rustc -vV
+      - name: build and package
+        run: scripts/package.sh
+      - name: the archive is for this target, and its binary runs
+        run: |
+          a="dist/aegis-${GITHUB_REF_NAME#v}-${{ matrix.target }}.tar.gz"
+          tar -xzf "$a" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/aegis-${GITHUB_REF_NAME#v}-${{ matrix.target }}/aegis" version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - run: scripts/package.sh sums
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "AEGIS ${GITHUB_REF_NAME#v}" \
+            --notes "Changes: CHANGELOG.md. Verify a download before installing it (docs/install.md): \`shasum -a 256 -c SHA256SUMS --ignore-missing\` and \`gh attestation verify <archive> --repo $GITHUB_REPOSITORY\`."
