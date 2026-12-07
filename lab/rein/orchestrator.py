@@ -220,6 +220,7 @@ check(os.path.exists(sock), "gateway is serving")
 # ------------------------------------------------------------------ the orchestrator
 approvals_needed = []  # request ids the orchestrator surfaced to the human
 approvals_lock = threading.Lock()
+worktree_lock = threading.Lock()  # git takes a repository lock: concurrent `worktree add` can fail
 
 
 def mcp(token, principal, tool, args):
@@ -242,7 +243,8 @@ def run(task, behaviour):
     principal = f"rein-run-{task}"
     wt = os.path.join(WT, task)
     # 1. worktree
-    git(REPO, "worktree", "add", "-q", "-b", f"task/{task}", wt)
+    with worktree_lock:
+        git(REPO, "worktree", "add", "-q", "-b", f"task/{task}", wt)
     human("scan")  # the orchestrator's supervisor refreshes the inventory
     # 2. project and environment, from AEGIS's view of the worktree
     proj = next(p for p in human("projects") if any(w["path"] == os.path.realpath(wt) for w in p["worktrees"]))
