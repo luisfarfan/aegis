@@ -70,7 +70,7 @@ run mkdir -p "$HOME_DIR" "$RUN_DIR"
 run chown -R _aegis:_aegis "$HOME_DIR" "$RUN_DIR" # a home kept by an earlier --remove may carry an old uid
 run chmod 0700 "$HOME_DIR"
 run chmod 0755 "$RUN_DIR"
-if [ ! -e "$HOME_DIR/home/config.toml" ]; then
+if [ ! -e "$HOME_DIR/home/registry.db" ]; then
   run sudo -u _aegis env AEGIS_HOME="$HOME_DIR/home" "$BIN" init --backend file
 fi
 plist() {

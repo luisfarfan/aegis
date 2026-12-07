@@ -50,7 +50,7 @@ if ! id aegis >/dev/null 2>&1; then
 fi
 run chown -R aegis: $HOME_DIR # a home kept by an earlier --remove may carry an old uid
 run chmod 0700 $HOME_DIR
-if [ ! -e $HOME_DIR/home/config.toml ]; then
+if [ ! -e $HOME_DIR/home/registry.db ]; then
   run runuser -u aegis -- env AEGIS_HOME=$HOME_DIR/home "$BIN" init --backend file
 fi
 unit() {
