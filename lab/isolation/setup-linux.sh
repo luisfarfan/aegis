@@ -33,7 +33,12 @@ if [ $REMOVE = 1 ]; then
     run systemctl daemon-reload
   fi
   if id aegis >/dev/null 2>&1; then run userdel aegis; fi
-  if [ $PURGE = 1 ]; then run rm -rf $HOME_DIR; else echo "kept $HOME_DIR (the vault); --purge deletes it"; fi
+  if [ $PURGE = 1 ]; then run rm -rf $HOME_DIR
+  else
+    # the uid is free again: nobody who gets it later may own the vault
+    if [ -e $HOME_DIR ]; then run chown -R 0:0 $HOME_DIR; fi
+    echo "kept $HOME_DIR (the vault); --purge deletes it"
+  fi
   exit 0
 fi
 
@@ -44,6 +49,16 @@ for a in "${AGENTS[@]}"; do
   ALLOW+=(--allow-user "$a")
 done
 [ -x "$BIN" ] || { echo "no aegis binary at $BIN (install it first, or pass --bin)"; exit 1; }
+# The gateway runs this binary as the custodian: nobody but root may be able to replace it.
+safe_bin() {
+  local p; p=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+  while :; do
+    [ "$(stat -c %u "$p")" = 0 ] || { echo "$p is not owned by root: an agent could replace the binary"; exit 1; }
+    [ -z "$(find "$p" -maxdepth 0 -perm /022 2>/dev/null)" ] || { echo "$p is writable by group or others"; exit 1; }
+    [ "$p" = / ] && break; p=$(dirname "$p")
+  done
+}
+safe_bin "$BIN"
 
 if ! id aegis >/dev/null 2>&1; then
   run useradd --system --create-home --home-dir $HOME_DIR --shell /usr/sbin/nologin aegis
