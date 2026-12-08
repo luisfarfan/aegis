@@ -14,14 +14,22 @@ const CANARY: &str = "AEGIS-CANARY-studioipc000001";
 
 fn app() -> tauri::App<MockRuntime> {
     mock_builder()
-        .invoke_handler(tauri::generate_handler![super::api])
+        .invoke_handler(tauri::generate_handler![
+            super::api,
+            super::studio_mode,
+            super::copy_secret
+        ])
         .build(tauri::generate_context!(test = true))
         .expect("mock app")
 }
 
 fn request(body: Value, url: &str) -> InvokeRequest {
+    command("api", body, url)
+}
+
+fn command(cmd: &str, body: Value, url: &str) -> InvokeRequest {
     InvokeRequest {
-        cmd: "api".into(),
+        cmd: cmd.into(),
         callback: CallbackFn(0),
         error: CallbackFn(1),
         url: url.parse().unwrap(),
@@ -59,6 +67,7 @@ fn ipc_surface_acl_and_operational_flows() {
     // SAFETY: the only test in this binary; set before any app thread starts.
     unsafe {
         std::env::set_var("AEGIS_HOME", lab.path().join("home"));
+        std::env::remove_var("AEGIS_OWNER_SOCKET");
         for k in aegis_core::runtime::AGENT_MARKERS {
             std::env::remove_var(k);
         }
@@ -299,8 +308,42 @@ fn ipc_surface_acl_and_operational_flows() {
         json!({"cmd": "project", "project": pid, "environment": null}),
     );
 
+    // --- the owner may intentionally reveal a value (and only that request returns one)
+    let mode = get_ipc_response(&main, command("studio_mode", json!({}), LOCAL))
+        .unwrap()
+        .deserialize::<Value>()
+        .unwrap();
+    assert_eq!(mode["mode"], "local");
+    let shown = call(
+        &main,
+        json!({"cmd": "secret_value", "reference": "aegis://shop/development/stripe-secret-key", "version": null, "purpose": "reveal"}),
+    )
+    .unwrap();
+    let raw = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        shown["value_b64"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert!(String::from_utf8(raw).unwrap().contains(CANARY));
+
     // --- in an agent environment, widening operations are refused through the IPC too
     unsafe { std::env::set_var("CLAUDECODE", "1") };
+    let e = call(
+        &main,
+        json!({"cmd": "secret_value", "reference": "aegis://shop/development/stripe-secret-key", "version": null, "purpose": "reveal"}),
+    )
+    .unwrap_err();
+    assert!(e.contains("human"), "{e}");
+    let e = get_ipc_response(
+        &main,
+        command(
+            "copy_secret",
+            json!({"reference": "aegis://shop/development/stripe-secret-key"}),
+            LOCAL,
+        ),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("human"), "{e:?}");
     let e = call(&main, json!({"cmd": "import", "file": env_file.to_str().unwrap(), "namespace": "shop", "environment": "development"})).unwrap_err();
     assert!(e.contains("human"), "{e}");
     assert!(

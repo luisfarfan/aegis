@@ -222,6 +222,49 @@ test("secret explorer shows metadata, consumers and sealed values", async ({ pag
   await page.screenshot({ path: `${shots}/13-variable.png`, fullPage: true });
 });
 
+test("values: store a typed secret, a new version, restore and delete it", async ({ page }) => {
+  // Synthetic value, unique to this test; the bridge stores it and never returns it.
+  const v1 = "lab-studio-value-" + "one-7f3a";
+  const v2 = "lab-studio-value-" + "two-91c2";
+  const ref = "aegis://studio-lab/development/token";
+  try { human("secret", "delete", ref, "--force", "--yes"); } catch { /* not there: a fresh lab */ }
+  await visit(page, "secrets", "Secrets");
+  await page.getByRole("button", { name: "New secret…" }).click();
+  const put = dialog(page, "New secret");
+  await put.getByLabel("Reference").fill(ref);
+  await put.getByLabel("Type").selectOption("token");
+  await put.getByLabel("Value").fill(v1);
+  await put.getByRole("button", { name: "Store" }).click();
+  await expect(note(page)).toContainText("version 1");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("TOKEN");
+  await expect(page.locator("dl.facts")).toContainText("Typetoken");
+  // the bridge has no reveal or copy: those exist only in the desktop app
+  await expect(page.getByRole("button", { name: "Show…" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "New value…" }).click();
+  const again = dialog(page, "Store a new value");
+  await again.getByLabel("Value").fill(v2);
+  await again.getByRole("button", { name: "Store" }).click();
+  await expect(note(page)).toContainText("version 2");
+  await expect(page.getByTestId("versions").locator("tbody tr")).toHaveCount(2);
+
+  await page.getByTestId("versions").getByRole("button", { name: "Restore" }).click();
+  await dialog(page, "Restore version 1?").getByRole("button", { name: "Restore" }).click();
+  await expect(note(page)).toContainText("Version 1 restored");
+  await expect(page.getByTestId("versions").locator("tbody tr")).toHaveCount(3);
+  await expect(page.getByTestId("versions")).toContainText("restored from version 1");
+  const html = await page.content();
+  expect(html.includes(v1) || html.includes(v2), "a stored value reached the DOM").toBe(false);
+  await noCanary(page);
+  await page.screenshot({ path: `${shots}/12b-secret-versions.png`, fullPage: true });
+
+  await page.getByRole("button", { name: "Delete…" }).click();
+  await dialog(page, `Delete ${ref}?`).getByRole("button", { name: "Delete permanently" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Secrets");
+  await expect(page.getByTestId("secrets")).not.toContainText(ref);
+});
+
 test("dependency graph renders nodes and links", async ({ page }) => {
   await visit(page, "graph/name:STRIPE_SECRET_KEY", "Dependency graph");
   const svg = page.getByTestId("graph");
@@ -363,7 +406,11 @@ test("the bridge accepts only typed requests", async ({ page }) => {
   await visit(page, "overview", "Overview");
   const r = await page.evaluate(async () => {
     const send = async (b: unknown) => (await fetch("/__aegis", { method: "POST", body: JSON.stringify(b) })).status;
-    return [await send({ cmd: "exec", argv: ["sh"] }), await send({ cmd: "get_secret", reference: "aegis://x/y/z" })];
+    return [
+      await send({ cmd: "exec", argv: ["sh"] }),
+      await send({ cmd: "get_secret", reference: "aegis://x/y/z" }),
+      await send({ cmd: "secret_value", reference: "aegis://proxima/development/stripe/secret-key", purpose: "reveal" }),
+    ];
   });
-  expect(r).toEqual([400, 400]);
+  expect(r).toEqual([400, 400, 400]);
 });

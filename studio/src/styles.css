@@ -245,3 +245,17 @@ button.add { margin-top: var(--s3); }
   .cmdk-list { left: var(--s5); width: calc(100% - 2 * var(--s5)); }
   .request { flex-direction: column; align-items: stretch; }
 }
+
+/* Values the owner asked to see (Secrets → Show). */
+.revealed {
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 40vh;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--line, #d0d0d0);
+  border-radius: 6px;
+  user-select: all;
+}
+.secret-input { -webkit-text-security: disc; }
+.secret-input:focus { -webkit-text-security: none; }

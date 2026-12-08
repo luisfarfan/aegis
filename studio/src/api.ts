@@ -1,7 +1,8 @@
 // One typed API, two transports: Tauri `invoke("api", { req })` in the desktop app, the CLI
 // test bridge in `vite dev` (ADR 0008). `Req` mirrors the Rust enum in
-// src-tauri/src/api.rs: anything else fails to deserialize there. No request returns a
-// secret value.
+// aegis_core::owner_api: anything else fails to deserialize there. Only `secret_value` with
+// purpose "reveal" returns a value, to the owner who asked to see it (copy goes through the
+// `copy_secret` command and never reaches the webview).
 import { invoke } from "@tauri-apps/api/core";
 
 export type ProviderConfig =
@@ -12,6 +13,9 @@ export type ProviderConfig =
   | { kind: "github"; owner: string; repo?: string; api_base?: string; token_env?: string }
   | { kind: "cloudflare"; account_id: string; api_base?: string; token_env?: string; scripts?: string[] }
   | { kind: "openbao"; address: string; mount?: string; path_prefix?: string; token_env?: string; namespace?: string };
+
+export const SECRET_TYPES = ["generic", "api_key", "token", "password", "connection_string", "service_account_json", "certificate", "private_key", "file"] as const;
+export type SecretType = (typeof SECRET_TYPES)[number];
 
 export type Req =
   | { cmd: "doctor" }
@@ -61,6 +65,12 @@ export type Req =
   | { cmd: "profile_approve"; project: string; profile: string; environment?: string; sha256: string }
   | { cmd: "profile_revoke"; id: string }
   | { cmd: "policy_apply"; path: string }
+  | { cmd: "policy_apply_content"; content: string }
+  | { cmd: "secret_history"; reference: string }
+  | { cmd: "secret_put"; reference: string; secret_type?: SecretType; value_b64: string; description?: string }
+  | { cmd: "secret_rollback"; reference: string; to: number }
+  | { cmd: "secret_delete"; reference: string; force: boolean }
+  | { cmd: "secret_value"; reference: string; version?: number; purpose: "reveal" }
   | { cmd: "backup_create"; directory: string };
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -77,6 +87,39 @@ export async function call<T = any>(req: Req): Promise<T> {
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error ?? "request failed");
   return data as T;
+}
+
+export type StudioMode = { mode: "local" } | { mode: "owner"; socket: string; session: boolean };
+
+/** Local vault, or the custodian's owner plane (separate-user installations). */
+export async function studioMode(): Promise<StudioMode> {
+  if (!inTauri) return { mode: "local" };
+  return invoke<StudioMode>("studio_mode");
+}
+
+/** Values can be revealed and copied only in the desktop app. */
+export const valuesAvailable = inTauri;
+
+/** Put a value on the clipboard (concealed from history, cleared after `clearAfter` s). */
+export async function copySecret(reference: string, version?: number, clearAfter = 30): Promise<{ clear_after: number }> {
+  if (!inTauri) throw new Error("copying values needs the desktop app");
+  return invoke("copy_secret", { reference, version: version ?? null, clearAfter });
+}
+
+/** base64 of a UTF-8 string (values typed into Studio). */
+export function toB64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+/** base64 of a file's bytes (certificates, keys, credential files). */
+export async function fileToB64(f: File): Promise<string> {
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
 }
 
 /** Native folder/file picker (desktop only; the test bridge types paths instead). */

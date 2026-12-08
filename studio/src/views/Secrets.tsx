@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Nav } from "../App";
-import { Badge, Clipped, Confirm, Field, Page, Ref, Seal, Sheet, State, shortPath, useAction, useApi } from "../ui";
+import { SECRET_TYPES, type SecretType, copySecret, fileToB64, toB64, valuesAvailable } from "../api";
+import { Badge, Clipped, Confirm, Field, Page, Ref, Seal, Sheet, State, shortPath, useAction, useApi, useNotify } from "../ui";
 
-type S = { ref: string; name: string; namespace: string; environment: string; classification: string; provider: string; description?: string; tags: string[]; current_version?: number; value_readable: boolean; updated_at: string; verification: string; external_id?: string };
+type S = { ref: string; name: string; namespace: string; environment: string; classification: string; provider: string; secret_type?: string; description?: string; tags: string[]; current_version?: number; value_readable: boolean; updated_at: string; verification: string; external_id?: string };
 type Share = { namespace: string; project: string; granted_at: string; granted_by: string };
 type Prov = { name: string; kind: string; capabilities: { capabilities: { read: boolean; dynamic_credentials: boolean } } };
 type Occ = { name: string; project?: string; file: string; line?: number; role: string; environment?: string; classification: string; detector?: string; value_group?: string };
@@ -18,6 +19,7 @@ function SecretList({ nav }: { nav: Nav }) {
   const shares = useApi<Share[]>({ cmd: "shares" });
   const [linking, setLinking] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [adding, setAdding] = useState(false);
   const { busy, run } = useAction();
   const [filter, setFilter] = useState("");
   const refs = (data ?? []).filter((s) => s.ref.startsWith("aegis://") && (!filter || s.ref.includes(filter.toLowerCase())));
@@ -25,8 +27,8 @@ function SecretList({ nav }: { nav: Nav }) {
   return (
     <Page
       title="Secrets"
-      lede="References stored in the vault or linked to a provider. Values stay sealed: Studio cannot read them."
-      actions={<><button className="ghost" onClick={() => setSharing(true)}>Share a namespace…</button><button onClick={() => setLinking(true)}>Link a provider item…</button></>}
+      lede="References stored in the vault or linked to a provider. Values stay sealed: agents never receive them, and Studio shows or copies one only when you ask and confirm."
+      actions={<><button className="ghost" onClick={() => setSharing(true)}>Share a namespace…</button><button className="ghost" onClick={() => setLinking(true)}>Link a provider item…</button><button onClick={() => setAdding(true)}>New secret…</button></>}
     >
       <State loading={loading} error={error} empty={refs.length === 0 && !filter && <>No references yet. Import a dotenv file from <a href="#/discovery">Discovery</a> or a project page, or link an item a provider holds.</>}>
         <div className="toolbar">
@@ -35,13 +37,14 @@ function SecretList({ nav }: { nav: Nav }) {
           <span className="muted small">{refs.length} references · {remote} provider items listed as metadata</span>
         </div>
         <table className="grid" data-testid="secrets">
-          <thead><tr><th>Reference</th><th>Environment</th><th>Source</th><th>Classification</th><th>Value</th><th className="num">Version</th></tr></thead>
+          <thead><tr><th>Reference</th><th>Environment</th><th>Source</th><th>Type</th><th>Classification</th><th>Value</th><th className="num">Version</th></tr></thead>
           <tbody>
             {refs.map((s) => (
               <tr key={s.ref} className="clickable" tabIndex={0} onClick={() => nav("secrets/" + s.ref)} onKeyDown={(e) => e.key === "Enter" && nav("secrets/" + s.ref)}>
                 <td><Ref>{s.ref}</Ref></td>
                 <td>{s.environment}</td>
                 <td>{s.provider === "aegis-vault" ? "vault" : <>{s.provider} <span className="muted small">{s.external_id?.startsWith("lease:") ? "dynamic" : "linked"}</span></>}</td>
+                <td>{(s.secret_type ?? "generic").replace(/_/g, " ")}</td>
                 <td>{s.classification}</td>
                 <td><Seal /></td>
                 <td className="num">{s.current_version ?? "—"}</td>
@@ -71,6 +74,7 @@ function SecretList({ nav }: { nav: Nav }) {
         </table>
       </State>
       {linking && <LinkSheet onClose={() => setLinking(false)} onDone={() => { setLinking(false); reload(); }} />}
+      {adding && <PutSheet onClose={() => setAdding(false)} onDone={(r) => { setAdding(false); nav("secrets/" + r); }} />}
       {sharing && <ShareSheet onClose={() => setSharing(false)} onDone={() => { setSharing(false); shares.reload(); }} />}
     </Page>
   );
@@ -116,6 +120,113 @@ function LinkSheet({ onClose, onDone }: { onClose: () => void; onDone: () => voi
   );
 }
 
+/** Store a value: typed, pasted or read from a file. It goes straight to the vault (over the
+ *  owner plane after a Touch ID confirmation in separate-user mode); nothing is kept here. */
+function PutSheet({ reference: fixed, type: currentType, onClose, onDone }: { reference?: string; type?: string; onClose: () => void; onDone: (ref: string) => void }) {
+  const [reference, setReference] = useState(fixed ?? "");
+  const [type, setType] = useState<SecretType | "">((currentType as SecretType) ?? "");
+  const [description, setDescription] = useState("");
+  const [value, setValue] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const { busy, run } = useAction();
+  const fileLike = type === "certificate" || type === "private_key" || type === "file" || type === "service_account_json";
+  const ready = reference.trim() && (value || file);
+  return (
+    <Sheet title={fixed ? "Store a new value" : "New secret"} onClose={() => { setValue(""); onClose(); }} wide>
+      <form className="sheet-body" id="put-form" autoComplete="off" onSubmit={async (e) => {
+        e.preventDefault();
+        const value_b64 = file ? await fileToB64(file) : toB64(value);
+        setValue("");
+        const r = await run<{ ref: string; version: number }>("put", { cmd: "secret_put", reference: reference.trim(), secret_type: type || undefined, value_b64, description: description.trim() || undefined }, (x) => `${x.ref} is now at version ${x.version}.`);
+        if (r) onDone(r.ref);
+      }}>
+        <p className="muted">The previous value stays as an earlier version; you can restore it. Projects that bind this reference receive the new value at their next <code>aegis run</code>.</p>
+        {!fixed && (
+          <Field id="put-ref" label="Reference" hint="aegis://namespace/environment/name">
+            <input id="put-ref" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="aegis://payments/development/stripe-key" spellCheck={false} required />
+          </Field>
+        )}
+        <Field id="put-type" label="Type" hint="Certificates and private keys are checked for well-formed PEM blocks.">
+          <select id="put-type" value={type} onChange={(e) => setType(e.target.value as SecretType | "")}>
+            <option value="">{fixed ? "Keep the current type" : "generic"}</option>
+            {SECRET_TYPES.map((t) => <option key={t} value={t}>{t.replace(/_/g, " ")}</option>)}
+          </select>
+        </Field>
+        {fileLike || file ? (
+          <Field id="put-file" label="File" hint="Read byte for byte; the file is not modified. Up to 1 MiB.">
+            <input id="put-file" type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          </Field>
+        ) : null}
+        {!file && (
+          <Field id="put-value" label="Value" hint="Hidden while you type. Studio keeps no copy.">
+            {fileLike ? (
+              <textarea id="put-value" className="mono secret-input" rows={6} value={value} onChange={(e) => setValue(e.target.value)} spellCheck={false} autoCorrect="off" autoCapitalize="off" />
+            ) : (
+              <input id="put-value" type="password" value={value} onChange={(e) => setValue(e.target.value)} spellCheck={false} autoComplete="new-password" />
+            )}
+          </Field>
+        )}
+        {!fixed && (
+          <Field id="put-desc" label="Description (optional)">
+            <input id="put-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
+          </Field>
+        )}
+      </form>
+      <footer className="sheet-foot">
+        <button className="ghost" onClick={() => { setValue(""); onClose(); }}>Cancel</button>
+        <button type="submit" form="put-form" disabled={busy !== null || !ready}>Store</button>
+      </footer>
+    </Sheet>
+  );
+}
+
+/** Show a value the owner asked to see. Hidden again after 30 s or when closed. */
+function RevealSheet({ reference, version, onClose }: { reference: string; version?: number; onClose: () => void }) {
+  const [value, setValue] = useState<string | null>(null);
+  const [binary, setBinary] = useState(false);
+  const [left, setLeft] = useState(30);
+  const { busy, run } = useAction();
+  useEffect(() => {
+    if (value === null) return;
+    if (left <= 0) { setValue(null); onClose(); return; }
+    const t = setTimeout(() => setLeft((n) => n - 1), 1000);
+    return () => clearTimeout(t);
+  }, [value, left]);
+  useEffect(() => () => setValue(null), []);
+  return (
+    <Sheet title={`Value of ${reference}${version ? ` (version ${version})` : ""}`} onClose={() => { setValue(null); onClose(); }} wide>
+      <div className="sheet-body">
+        {value === null ? (
+          <>
+            <p>Showing a value records <code>secret.reveal</code> in the audit log{" "}and, in separate-user mode, asks for Touch ID.</p>
+            <p className="muted">Make sure nobody is looking at or recording your screen.</p>
+          </>
+        ) : binary ? (
+          <p className="notice notice-warn">This value is binary. Use <code>aegis run</code> with <code>as: file</code> to give it to a process.</p>
+        ) : (
+          <>
+            <pre className="revealed mono" data-testid="revealed">{value}</pre>
+            <p className="muted small">Hidden in {left} s.</p>
+          </>
+        )}
+      </div>
+      <footer className="sheet-foot">
+        <button className="ghost" onClick={() => { setValue(null); onClose(); }}>{value === null ? "Cancel" : "Hide"}</button>
+        {value === null && (
+          <button disabled={busy !== null} onClick={async () => {
+            const r = await run<{ value_b64: string }>("reveal", { cmd: "secret_value", reference, version, purpose: "reveal" });
+            if (!r) return;
+            const bin = atob(r.value_b64);
+            const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+            try { setValue(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); } catch { setBinary(true); setValue(""); }
+            setLeft(30);
+          }}>Show</button>
+        )}
+      </footer>
+    </Sheet>
+  );
+}
+
 function ShareSheet({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const [namespace, setNamespace] = useState("");
   const [project, setProject] = useState("");
@@ -142,11 +253,30 @@ type Detail = { secret: S; versions: { version: number; created_at: string; sour
 type Impact = { consumers: { project: string; relation: string; confidence: string; evidence?: string; worktrees: string[] }[]; note: string };
 
 function SecretDetail({ reference, nav }: { reference: string; nav: Nav }) {
-  const { data, error, loading } = useApi<Detail>({ cmd: "describe", target: reference });
+  const { data, error, loading, reload } = useApi<Detail>({ cmd: "describe", target: reference });
   const impact = useApi<Impact>({ cmd: "impact", reference });
   const s = data?.secret;
+  const [putting, setPutting] = useState(false);
+  const [revealing, setRevealing] = useState<{ version?: number } | null>(null);
+  const { busy, run } = useAction();
+  const notify = useNotify();
+  const inVault = s?.provider === "aegis-vault";
+  const copy = async (version?: number) => {
+    try {
+      const r = await copySecret(s!.ref, version);
+      notify("ok", `Copied. Hidden from clipboard history; cleared in ${r.clear_after} s.`);
+    } catch (e: any) {
+      notify("error", String(e?.message ?? e));
+    }
+  };
+  const consumers = impact.data?.consumers.length ?? 0;
   return (
-    <Page title={s?.name ?? "Secret"} lede={s?.description ?? undefined} actions={<button className="ghost" onClick={() => nav("secrets")}>All secrets</button>}>
+    <Page title={s?.name ?? "Secret"} lede={s?.description ?? undefined} actions={<>
+      <button className="ghost" onClick={() => nav("secrets")}>All secrets</button>
+      {inVault && valuesAvailable && <button className="ghost" onClick={() => setRevealing({})}>Show…</button>}
+      {inVault && valuesAvailable && <button className="ghost" onClick={() => copy()}>Copy</button>}
+      {inVault && <button onClick={() => setPutting(true)}>New value…</button>}
+    </>}>
       <State loading={loading} error={error}>
         {s && (
           <>
@@ -154,6 +284,7 @@ function SecretDetail({ reference, nav }: { reference: string; nav: Nav }) {
               <dl className="facts">
                 <div><dt>Reference</dt><dd><Ref>{s.ref}</Ref></dd></div>
                 <div><dt>Value</dt><dd><Seal /> <span className="muted">use <code>aegis run</code> to inject it into a process</span></dd></div>
+                <div><dt>Type</dt><dd>{(s.secret_type ?? "generic").replace(/_/g, " ")}</dd></div>
                 <div><dt>Provider</dt><dd>{s.provider}{s.external_id && <> · <code>{s.external_id}</code></>}</dd></div>
                 <div><dt>Environment</dt><dd>{s.environment}</dd></div>
                 <div><dt>Classification</dt><dd>{s.classification}</dd></div>
@@ -178,10 +309,35 @@ function SecretDetail({ reference, nav }: { reference: string; nav: Nav }) {
             )}
             {data!.services.length > 0 && (<><h2>Brokered services</h2><p>{data!.services.join(", ")}</p></>)}
             <h2>Versions</h2>
-            <table className="grid">
-              <thead><tr><th className="num">Version</th><th>Created</th><th>Source</th><th>Value</th></tr></thead>
-              <tbody>{data!.versions.map((v) => <tr key={v.version}><td className="num">{v.version}</td><td>{new Date(v.created_at).toLocaleString()}</td><td>{shortPath(v.source.replace(/^import:/, "imported from "))}</td><td><Seal /></td></tr>)}</tbody>
+            <table className="grid" data-testid="versions">
+              <thead><tr><th className="num">Version</th><th>Created</th><th>Source</th><th>Value</th><th /></tr></thead>
+              <tbody>{data!.versions.map((v) => (
+                <tr key={v.version}>
+                  <td className="num">{v.version}{v.version === s.current_version && <> <Badge>current</Badge></>}</td>
+                  <td>{new Date(v.created_at).toLocaleString()}</td>
+                  <td>{shortPath(v.source.replace(/^import:/, "imported from ").replace(/^rollback:/, "restored from version "))}</td>
+                  <td><Seal /></td>
+                  <td className="row-actions">
+                    {inVault && valuesAvailable && <button className="ghost small" onClick={() => setRevealing({ version: v.version })}>Show…</button>}
+                    {inVault && v.version !== s.current_version && (
+                      <Confirm label="Restore" title={`Restore version ${v.version}?`} confirmLabel="Restore" disabled={busy !== null}
+                        consequence={<p>Its value becomes a new version, {(s.current_version ?? 0) + 1}. Nothing is deleted: you can go back the same way.</p>}
+                        onConfirm={async () => { if (await run("rb", { cmd: "secret_rollback", reference: s.ref, to: v.version }, `Version ${v.version} restored.`)) reload(); }} />
+                    )}
+                  </td>
+                </tr>
+              ))}</tbody>
             </table>
+            <h2>Delete</h2>
+            <p className="muted">{inVault ? "Deleting removes every stored version from the vault." : "Deleting removes the reference; the provider keeps its item."} {consumers > 0 && <>{consumers} project{consumers > 1 ? "s" : ""} still depend on it.</>}</p>
+            <Confirm label="Delete…" tone="danger" title={`Delete ${s.ref}?`} confirmLabel="Delete permanently" disabled={busy !== null}
+              consequence={<>
+                <p>{inVault ? <>All {data!.versions.length} versions are overwritten and removed. <strong>This cannot be undone</strong> unless a backup holds them.</> : <>Only the reference goes; the item stays in {s.provider}.</>}</p>
+                {consumers > 0 && <p className="notice notice-warn">Bindings and brokered services that use it are removed too, and their runs will fail until you bind another reference.</p>}
+              </>}
+              onConfirm={async () => { if (await run("del", { cmd: "secret_delete", reference: s.ref, force: consumers > 0 }, `${s.ref} deleted.`)) nav("secrets"); }} />
+            {putting && <PutSheet reference={s.ref} type={s.secret_type} onClose={() => setPutting(false)} onDone={() => { setPutting(false); reload(); }} />}
+            {revealing && <RevealSheet reference={s.ref} version={revealing.version} onClose={() => setRevealing(null)} />}
           </>
         )}
       </State>
