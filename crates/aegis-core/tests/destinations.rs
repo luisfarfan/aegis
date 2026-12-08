@@ -254,6 +254,33 @@ fn sync_pushes_from_one_source_and_reports_honest_states() {
         destinations::add(&reg, r, "env", "X", "human").is_err(),
         "dotenv is not a destination"
     );
+    // GitHub names are case-insensitive: another spelling is the same item
+    let e = destinations::add(
+        &reg,
+        "aegis://web/development/stripe-key",
+        "gh",
+        "actions/secrets/stripe_key",
+        "human",
+    )
+    .unwrap_err();
+    assert!(e.message.contains("STRIPE_KEY"), "{}", e.message);
+    assert!(
+        destinations::add(&reg, r, "gh", "actions/secrets/GITHUB_X", "human").is_err(),
+        "GITHUB_ names are reserved"
+    );
+    assert!(
+        destinations::add(&reg, r, "ssm", "/web/prod/../dev/x", "human").is_err(),
+        "no .. segments"
+    );
+    // a destination cannot become a source
+    let e = providers::link(
+        &reg,
+        "aegis://web/production/other-key",
+        "ssm",
+        "/web/prod/stripe-key",
+    )
+    .unwrap_err();
+    assert!(e.message.contains("destination of"), "{}", e.message);
     store
         .lock()
         .unwrap()

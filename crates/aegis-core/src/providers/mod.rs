@@ -509,6 +509,22 @@ pub fn link(
     {
         return Err(Error::invalid("invalid external id"));
     }
+    // One source of truth, from this side too: an item that a ref deploys to cannot become
+    // the source of a ref (destinations::add refuses the reverse).
+    let deployed_from: Option<String> = reg
+        .conn
+        .query_row(
+            "SELECT s.ref FROM destinations d JOIN secrets s ON s.id=d.secret_id
+             WHERE d.provider=?1 AND d.item=?2",
+            rusqlite::params![provider, external_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(src) = deployed_from {
+        return Err(Error::conflict(format!(
+            "{provider}:{external_id} is a destination of {src}; a destination cannot also be a source"
+        )));
+    }
     let kind = cfg.kind();
     if let Some(rest) = external_id.strip_prefix(LEASE_PREFIX) {
         if kind != "openbao" {
