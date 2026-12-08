@@ -8,6 +8,7 @@ use crate::registry::model::{
     Classification, OccurrenceView, Provenance, SecretView, Verification,
 };
 use crate::secret::SecretValue;
+use crate::secret_type::SecretType;
 use crate::vault::Vault;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -16,7 +17,7 @@ use std::path::Path;
 
 pub const VAULT_PROVIDER: &str = "aegis-vault";
 
-const SCOLS: &str = "id, ref, name, namespace, environment, classification, kind, provider, service, description, tags, aliases, provenance, verification, current_version, value_readable, created_at, updated_at, external_id";
+const SCOLS: &str = "id, ref, name, namespace, environment, classification, kind, provider, service, description, tags, aliases, provenance, verification, current_version, value_readable, created_at, updated_at, external_id, secret_type";
 
 fn srow(r: &rusqlite::Row) -> rusqlite::Result<SecretView> {
     let tags: String = r.get(10)?;
@@ -46,6 +47,7 @@ fn srow(r: &rusqlite::Row) -> rusqlite::Result<SecretView> {
         } else {
             r.get(18)?
         },
+        secret_type: r.get(19)?,
     })
 }
 
@@ -110,12 +112,39 @@ pub fn put_value(
     source: &str,
     name_hint: Option<&str>,
 ) -> Result<(SecretView, u32)> {
-    if value.is_empty() {
-        return Err(Error::invalid("refusing to store an empty value"));
-    }
-    if value.len() > 64 * 1024 {
-        return Err(Error::invalid("secret values are limited to 64 KiB"));
-    }
+    put_typed(reg, vault, reference, value, None, source, name_hint)
+}
+
+/// The type a ref already has, if it exists.
+pub fn type_of(reg: &Registry, reference: &str) -> Result<Option<SecretType>> {
+    let uri = normalize_ref(reference)?;
+    let t: Option<String> = reg
+        .conn
+        .query_row(
+            "SELECT secret_type FROM secrets WHERE ref=?1",
+            [&uri],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(t.map(|t| SecretType::parse(&t).unwrap_or_default()))
+}
+
+/// Store a value with a type (ADR 0020). `None` keeps the ref's type (or `generic` for a
+/// new ref). The value is checked against the type before anything is written.
+pub fn put_typed(
+    reg: &Registry,
+    vault: &Vault,
+    reference: &str,
+    value: &SecretValue,
+    secret_type: Option<SecretType>,
+    source: &str,
+    name_hint: Option<&str>,
+) -> Result<(SecretView, u32)> {
+    let ty = match secret_type {
+        Some(t) => t,
+        None => type_of(reg, reference)?.unwrap_or_default(),
+    };
+    ty.validate(value)?;
     let r = parse_ref(reference)?;
     let uri = r.to_uri();
     let fp = vault.fingerprinter()?.fingerprint(value.expose());
@@ -175,10 +204,151 @@ pub fn put_value(
         params![id, version, now, fp, source],
     )?;
     reg.conn.execute(
-        "UPDATE secrets SET current_version=?1, fingerprint=?2, updated_at=?3, verification='verified' WHERE id=?4",
-        params![version, fp, now, id],
+        "UPDATE secrets SET current_version=?1, fingerprint=?2, updated_at=?3, verification='verified', secret_type=?5 WHERE id=?4",
+        params![version, fp, now, id, ty.as_str()],
     )?;
     Ok((get(reg, &uri)?, version))
+}
+
+/// Read one version of a vault-backed value (`None`: the current one). Callers are
+/// responsible for authorization.
+pub fn read_vault_version(
+    reg: &Registry,
+    vault: &Vault,
+    reference: &str,
+    version: Option<u32>,
+) -> Result<SecretValue> {
+    let uri = normalize_ref(reference)?;
+    let vid = vault_id_of(reg, &uri)?;
+    vault.get(&vid, version)
+}
+
+fn vault_id_of(reg: &Registry, uri: &str) -> Result<String> {
+    let (provider, vault_id): (String, Option<String>) = reg
+        .conn
+        .query_row(
+            "SELECT provider, vault_id FROM secrets WHERE ref=?1",
+            [uri],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| Error::not_found(format!("secret {uri} not found")))?;
+    if provider != VAULT_PROVIDER {
+        return Err(Error::new(
+            Code::Unsupported,
+            format!("{uri} is provided by '{provider}'"),
+        ));
+    }
+    vault_id.ok_or_else(|| Error::not_found(format!("{uri} has no stored value")))
+}
+
+/// Make version `to` current again by storing its bytes as a new version. History is never
+/// rewritten, so a rollback can itself be rolled back.
+pub fn rollback(
+    reg: &Registry,
+    vault: &Vault,
+    reference: &str,
+    to: u32,
+) -> Result<(SecretView, u32)> {
+    let uri = normalize_ref(reference)?;
+    let known: bool = reg
+        .conn
+        .query_row(
+            "SELECT 1 FROM secret_versions v JOIN secrets s ON s.id=v.secret_id WHERE s.ref=?1 AND v.version=?2",
+            params![uri, to],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if !known {
+        return Err(Error::not_found(format!("{uri} has no version {to}")));
+    }
+    let value = read_vault_version(reg, vault, &uri, Some(to))?;
+    put_typed(
+        reg,
+        vault,
+        &uri,
+        &value,
+        None,
+        &format!("rollback:{to}"),
+        None,
+    )
+}
+
+/// What still depends on a ref: bindings, destinations, services, approved profiles.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Dependents {
+    pub bindings: usize,
+    pub destinations: usize,
+    pub services: Vec<String>,
+}
+
+impl Dependents {
+    pub fn is_empty(&self) -> bool {
+        self.bindings == 0 && self.destinations == 0 && self.services.is_empty()
+    }
+}
+
+pub fn dependents(reg: &Registry, reference: &str) -> Result<Dependents> {
+    let uri = normalize_ref(reference)?;
+    let bindings: i64 =
+        reg.conn
+            .query_row("SELECT count(*) FROM bindings WHERE ref=?1", [&uri], |r| {
+                r.get(0)
+            })?;
+    let destinations: i64 = reg.conn.query_row(
+        "SELECT count(*) FROM destinations d JOIN secrets s ON s.id=d.secret_id WHERE s.ref=?1",
+        [&uri],
+        |r| r.get(0),
+    )?;
+    let services = crate::graph::impact(reg, &uri)?.services;
+    Ok(Dependents {
+        bindings: bindings as usize,
+        destinations: destinations as usize,
+        services,
+    })
+}
+
+/// Delete a ref: its metadata, versions and (for vault refs) every encrypted version on
+/// disk. Refuses while something depends on it unless `force`. Provider items are never
+/// touched: deleting a linked ref only removes the link.
+pub fn delete(
+    reg: &Registry,
+    vault: Option<&Vault>,
+    reference: &str,
+    force: bool,
+) -> Result<Dependents> {
+    let s = get(reg, reference)?;
+    let deps = dependents(reg, &s.reference)?;
+    if !force && !deps.is_empty() {
+        return Err(Error::conflict(format!(
+            "{} is still used by {} binding(s), {} destination(s) and {} service(s)",
+            s.reference,
+            deps.bindings,
+            deps.destinations,
+            deps.services.len()
+        ))
+        .with_hint("remove those first, or pass --force"));
+    }
+    let vid: Option<String> =
+        reg.conn
+            .query_row("SELECT vault_id FROM secrets WHERE id=?1", [s.id], |r| {
+                r.get(0)
+            })?;
+    if s.provider == VAULT_PROVIDER
+        && let Some(vid) = &vid
+    {
+        let v = vault.ok_or_else(|| {
+            Error::new(
+                Code::Locked,
+                "the vault must be unlocked to delete a stored value",
+            )
+        })?;
+        v.destroy(vid)?;
+    }
+    reg.conn
+        .execute("DELETE FROM secrets WHERE id=?1", [s.id])?;
+    Ok(deps)
 }
 
 /// Read a vault-backed secret value. Callers are responsible for authorization.
@@ -478,6 +648,149 @@ mod tests {
     use super::*;
     use crate::paths::AegisHome;
     use crate::vault::KeyBackend;
+
+    fn fresh() -> (tempfile::TempDir, AegisHome, Vault, Registry) {
+        let t = tempfile::tempdir().unwrap();
+        let h = AegisHome::at(t.path().join("h"));
+        Vault::init(&h, KeyBackend::File).unwrap();
+        let v = Vault::unlock(&h).unwrap();
+        let reg = Registry::open(&h).unwrap();
+        (t, h, v, reg)
+    }
+
+    #[test]
+    fn typed_values_keep_their_type_and_reject_bad_formats() {
+        let (_t, _h, v, reg) = fresh();
+        let r = "aegis://app/dev/db-url";
+        let bad = SecretValue::from_str_value("CANARY-not-a-url");
+        let e = put_typed(
+            &reg,
+            &v,
+            r,
+            &bad,
+            Some(SecretType::ConnectionString),
+            "manual",
+            None,
+        )
+        .unwrap_err();
+        assert!(!e.message.contains("CANARY"));
+        assert!(!exists(&reg, r).unwrap(), "a refused value creates nothing");
+        let good = SecretValue::from_str_value("postgres://u:CANARY-pw@h/db");
+        let (view, _) = put_typed(
+            &reg,
+            &v,
+            r,
+            &good,
+            Some(SecretType::ConnectionString),
+            "manual",
+            None,
+        )
+        .unwrap();
+        assert_eq!(view.secret_type, "connection_string");
+        // A later put without a type keeps the type and is checked against it.
+        assert!(put_value(&reg, &v, r, &bad, "manual", None).is_err());
+        // Binary content needs the file type and keeps every byte.
+        let bin = SecretValue::new(vec![0, 159, 146, 150, b'\n']);
+        assert!(put_value(&reg, &v, "aegis://app/dev/blob", &bin, "manual", None).is_err());
+        put_typed(
+            &reg,
+            &v,
+            "aegis://app/dev/blob",
+            &bin,
+            Some(SecretType::File),
+            "manual",
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            read_vault_value(&reg, &v, "aegis://app/dev/blob")
+                .unwrap()
+                .expose(),
+            bin.expose()
+        );
+    }
+
+    #[test]
+    fn rollback_adds_a_version_and_delete_destroys_files() {
+        let (_t, h, v, reg) = fresh();
+        let r = "aegis://app/dev/token";
+        put_value(
+            &reg,
+            &v,
+            r,
+            &SecretValue::from_str_value("CANARY-one"),
+            "manual",
+            None,
+        )
+        .unwrap();
+        put_value(
+            &reg,
+            &v,
+            r,
+            &SecretValue::from_str_value("CANARY-two"),
+            "manual",
+            None,
+        )
+        .unwrap();
+        let (_, n) = rollback(&reg, &v, r, 1).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(
+            read_vault_value(&reg, &v, r).unwrap().expose(),
+            b"CANARY-one"
+        );
+        assert_eq!(
+            read_vault_version(&reg, &v, r, Some(2)).unwrap().expose(),
+            b"CANARY-two"
+        );
+        let d = describe(&reg, r).unwrap();
+        assert_eq!(d.versions[0].source.as_deref(), Some("rollback:1"));
+        assert!(rollback(&reg, &v, r, 9).is_err());
+
+        let vid: String = reg
+            .conn
+            .query_row(
+                "SELECT vault_id FROM secrets WHERE ref=?1",
+                [normalize_ref(r).unwrap()],
+                |x| x.get(0),
+            )
+            .unwrap();
+        let dir = h.vault_dir().join(&vid);
+        assert!(dir.exists());
+        delete(&reg, Some(&v), r, false).unwrap();
+        assert!(!dir.exists(), "encrypted versions are removed");
+        assert!(!exists(&reg, r).unwrap());
+        let n: i64 = reg
+            .conn
+            .query_row("SELECT count(*) FROM secret_versions", [], |x| x.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn delete_refuses_while_a_destination_depends_on_it() {
+        let (_t, _h, v, reg) = fresh();
+        let r = "aegis://app/production/k";
+        put_value(
+            &reg,
+            &v,
+            r,
+            &SecretValue::from_str_value("CANARY-k"),
+            "manual",
+            None,
+        )
+        .unwrap();
+        let id: i64 = reg
+            .conn
+            .query_row("SELECT id FROM secrets", [], |x| x.get(0))
+            .unwrap();
+        reg.conn.execute("INSERT INTO destinations(secret_id,provider,item,environment,added_at,added_by) VALUES(?1,'ssm','/p/k','production','t','human')", [id]).unwrap();
+        let e = delete(&reg, Some(&v), r, false).unwrap_err();
+        assert_eq!(e.code, Code::Conflict);
+        assert!(exists(&reg, r).unwrap());
+        let deps = delete(&reg, Some(&v), r, true).unwrap();
+        assert_eq!(deps.destinations, 1);
+        assert!(!exists(&reg, r).unwrap());
+    }
 
     #[test]
     fn import_and_versions_never_delete_original() {

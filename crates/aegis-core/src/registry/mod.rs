@@ -50,7 +50,29 @@ CREATE TABLE device_transfers(
 CREATE INDEX device_transfers_ref ON device_transfers(device_id, direction, ref);
 "#;
 
-pub const SCHEMA_VERSION: i64 = 3;
+/// 2.0: typed values, destinations (ADR 0021), generated env files, owner keys and
+/// presence challenges (ADR 0019).
+const SCHEMA_V4: &str = r#"
+ALTER TABLE secrets ADD COLUMN secret_type TEXT NOT NULL DEFAULT 'generic';
+CREATE TABLE destinations(
+  id INTEGER PRIMARY KEY, secret_id INTEGER NOT NULL REFERENCES secrets(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL, item TEXT NOT NULL, environment TEXT NOT NULL,
+  added_at TEXT NOT NULL, added_by TEXT NOT NULL,
+  pushed_fingerprint TEXT, pushed_version INTEGER, pushed_at TEXT,
+  status TEXT NOT NULL DEFAULT 'never', last_error TEXT, UNIQUE(provider, item));
+CREATE INDEX destinations_secret ON destinations(secret_id);
+CREATE TABLE generated_files(
+  id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, project TEXT NOT NULL, environment TEXT NOT NULL,
+  keys TEXT NOT NULL, created_at TEXT NOT NULL, created_by TEXT NOT NULL);
+CREATE TABLE owner_keys(
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, public_key TEXT NOT NULL, label TEXT,
+  enrolled_at TEXT NOT NULL, revoked_at TEXT);
+CREATE TABLE owner_challenges(
+  nonce TEXT PRIMARY KEY, purpose TEXT NOT NULL, binding TEXT NOT NULL,
+  created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);
+"#;
+
+pub const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -266,6 +288,12 @@ impl Registry {
             tx.execute("UPDATE meta SET value='3' WHERE key='schema_version'", [])?;
             tx.commit()?;
         }
+        if version < 4 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(SCHEMA_V4)?;
+            tx.execute("UPDATE meta SET value='4' WHERE key='schema_version'", [])?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -325,7 +353,7 @@ mod tests {
     #[test]
     fn migrates_in_memory() {
         let r = Registry::in_memory().unwrap();
-        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("3"));
+        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("4"));
         assert!(r.local_machine().unwrap() > 0);
     }
     #[test]
@@ -334,7 +362,7 @@ mod tests {
         let p = t.path().join("r.db");
         drop(Registry::open_path(&p, false).unwrap());
         let r = Registry::open_path(&p, false).unwrap();
-        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("3"));
+        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("4"));
     }
     #[test]
     fn migrates_a_v1_database() {
@@ -350,12 +378,18 @@ mod tests {
             .unwrap();
         }
         let r = Registry::open_path(&p, false).unwrap();
-        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("3"));
+        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("4"));
         r.conn
             .execute("SELECT expires_at, target_sha256 FROM access_requests", [])
             .ok();
         r.conn.prepare("SELECT id FROM run_profiles").unwrap();
         r.conn.prepare("SELECT sent_seq FROM devices").unwrap();
         r.conn.prepare("SELECT seq FROM device_transfers").unwrap();
+        r.conn.prepare("SELECT secret_type FROM secrets").unwrap();
+        r.conn
+            .prepare("SELECT pushed_fingerprint FROM destinations")
+            .unwrap();
+        r.conn.prepare("SELECT keys FROM generated_files").unwrap();
+        r.conn.prepare("SELECT public_key FROM owner_keys").unwrap();
     }
 }
