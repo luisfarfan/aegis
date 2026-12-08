@@ -41,6 +41,7 @@ check "an agent environment is refused" '! CLAUDECODE=1 "$BIN" owner copy aegis:
 "$BIN" owner revoke "$("$BIN" owner keys --json | grep -o '"ok_[0-9a-f]*"' | tr -d '"')" >/dev/null
 check "a revoked key opens nothing" '! "$BIN" owner copy aegis://acme/production/api-key 2>/dev/null'
 check "audit has reveal-free copy, write and presence events" '"$BIN" audit list --json | grep -q secret.copy && "$BIN" audit list --json | grep -q owner.presence'
+check "owner-plane operations are audited as via owner-plane" '"$BIN" audit list --action secret.copy --json | grep -q "owner-plane"'
 check "audit chain verifies" '"$BIN" audit verify --json | grep -q "\"valid\": true"'
 LEAK=0
 for f in $(find "$AEGIS_HOME" -type f) "$W/gw.log" "$FAKE_PRESENCE_LOG"; do grep -q "$CANARY" "$f" && { echo "canary in $f"; LEAK=1; }; done

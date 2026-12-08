@@ -60,6 +60,7 @@ jobs:
           a="dist/aegis-${GITHUB_REF_NAME#v}-${{ matrix.target }}.tar.gz"
           tar -xzf "$a" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/aegis-${GITHUB_REF_NAME#v}-${{ matrix.target }}/aegis" version
+          if [ "$RUNNER_OS" = macOS ]; then test -x "$RUNNER_TEMP/aegis-${GITHUB_REF_NAME#v}-${{ matrix.target }}/aegis-presence"; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.target }}
