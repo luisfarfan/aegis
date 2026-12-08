@@ -1884,45 +1884,73 @@ fn cmd_env(ctx: &Ctx, c: EnvCmd) -> Result<i32> {
     }
 }
 
-/// Hand a new identity token to the human: a private file, or the terminal once. Never a
-/// pipe, a log or JSON output.
-fn deliver_token(
-    ctx: &Ctx,
-    issued: &aegis_core::session::IssuedSession,
-    file: Option<&Path>,
-) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let s = &issued.session;
-    match file {
-        Some(p) => {
-            if std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_file()) {
+/// Where a new identity token goes: a private file or the terminal, once. Never a pipe, a
+/// log or JSON output. Checked and prepared before the identity exists, so that a bad path
+/// fails before any token is issued.
+struct TokenSink {
+    file: Option<(PathBuf, PathBuf, std::fs::File)>,
+    delivered: bool,
+}
+
+impl TokenSink {
+    /// `replace`: the file may already exist (rotation writes over the previous token).
+    fn new(ctx: &Ctx, file: Option<&Path>, replace: bool) -> Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let Some(p) = file else {
+            if ctx.json || !std::io::stdout().is_terminal() {
+                return Err(Error::invalid(
+                    "the token is shown only on a terminal; pass --token-file to write it to a private file",
+                ));
+            }
+            return Ok(Self {
+                file: None,
+                delivered: false,
+            });
+        };
+        let p = aegis_core::envfile::target(p)?;
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if !m.is_file() => {
                 return Err(Error::invalid(format!(
                     "{} is not a regular file",
                     p.display()
                 )));
             }
-            let tmp = p.with_file_name(format!(
-                ".{}.aegis-tmp",
-                p.file_name().unwrap_or_default().to_string_lossy()
-            ));
-            let _ = std::fs::remove_file(&tmp);
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&tmp)
-                .map_err(|e| aegis_core::error::io_ctx(e, "cannot create", &tmp))?;
+            Ok(_) if !replace => {
+                return Err(Error::conflict(format!(
+                    "{} already exists; choose another path",
+                    p.display()
+                )));
+            }
+            _ => {}
+        }
+        aegis_core::envfile::refuse_tracked(&p)?;
+        let tmp = p.with_file_name(format!(
+            ".{}.aegis-tmp",
+            p.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&tmp)
+            .map_err(|e| aegis_core::error::io_ctx(e, "cannot create", &tmp))?;
+        Ok(Self {
+            file: Some((p, tmp, f)),
+            delivered: false,
+        })
+    }
+
+    fn deliver(&mut self, issued: &aegis_core::session::IssuedSession) -> Result<()> {
+        if let Some((p, tmp, f)) = &mut self.file {
             f.write_all(issued.token.as_bytes())
                 .and_then(|_| f.sync_all())
-                .map_err(|e| aegis_core::error::io_ctx(e, "cannot write", &tmp))?;
-            std::fs::rename(&tmp, p)
+                .map_err(|e| aegis_core::error::io_ctx(e, "cannot write", tmp))?;
+            std::fs::rename(&*tmp, &*p)
                 .map_err(|e| aegis_core::error::io_ctx(e, "cannot write", p))?;
-            ctx.emit(&json!({"identity": s.principal, "kind": s.kind, "session": s.id, "expires_at": s.expires_at, "token_file": p.display().to_string()}), |_| {
-                println!("{} ({}) until {}; token in {} (mode 0600)", s.principal, s.kind.as_str(), s.expires_at, p.display())
-            })
-        }
-        None if !ctx.json && std::io::stdout().is_terminal() => {
+        } else {
+            let s = &issued.session;
             println!(
                 "{} ({}) until {}",
                 s.principal,
@@ -1933,11 +1961,29 @@ fn deliver_token(
                 "token (shown once; AEGIS keeps only its hash):\n{}",
                 issued.token.as_str()
             );
-            Ok(())
         }
-        None => Err(Error::invalid(
-            "the token is shown only on a terminal; pass --token-file to write it to a private file",
-        )),
+        self.delivered = true;
+        Ok(())
+    }
+
+    fn report(&self, ctx: &Ctx, issued: &aegis_core::session::IssuedSession) -> Result<()> {
+        let Some((p, _, _)) = &self.file else {
+            return Ok(());
+        };
+        let s = &issued.session;
+        ctx.emit(&json!({"identity": s.principal, "kind": s.kind, "session": s.id, "expires_at": s.expires_at, "token_file": p.display().to_string()}), |_| {
+            println!("{} ({}) until {}; token in {} (mode 0600)", s.principal, s.kind.as_str(), s.expires_at, p.display())
+        })
+    }
+}
+
+impl Drop for TokenSink {
+    fn drop(&mut self) {
+        if let Some((_, tmp, _)) = &self.file
+            && !self.delivered
+        {
+            let _ = std::fs::remove_file(tmp);
+        }
     }
 }
 
@@ -1951,30 +1997,30 @@ fn cmd_identity(ctx: &Ctx, c: IdentityCmd) -> Result<i32> {
             project,
             env,
             service,
+            unscoped,
             token_file,
         } => {
-            if token_file.is_none() && (ctx.json || !std::io::stdout().is_terminal()) {
+            if project.is_empty() && env.is_empty() && service.is_empty() && !unscoped {
                 return Err(Error::invalid(
-                    "the token is shown only on a terminal; pass --token-file to write it to a private file",
+                    "an identity needs a scope (--project, --env or --service); --unscoped for one that reaches everything the policy allows",
                 ));
             }
+            let mut sink = TokenSink::new(ctx, token_file.as_deref(), false)?;
             let scope = aegis_core::session::Scope {
                 projects: project,
                 environments: env,
                 services: service,
             };
             let ttl = aegis_core::policy::parse_duration_up_to(&ttl, 90)?;
-            let issued = aegis_core::identities::add(&reg, &name, &kind, ttl, scope)?;
-            deliver_token(ctx, &issued, token_file.as_deref())?;
+            let issued = aegis_core::identities::add(&reg, &name, &kind, ttl, scope, &mut |i| {
+                sink.deliver(i)
+            })?;
+            sink.report(ctx, &issued)?;
         }
         IdentityCmd::Rotate { name, token_file } => {
-            if token_file.is_none() && (ctx.json || !std::io::stdout().is_terminal()) {
-                return Err(Error::invalid(
-                    "the token is shown only on a terminal; pass --token-file to write it to a private file",
-                ));
-            }
-            let issued = aegis_core::identities::rotate(&reg, &name)?;
-            deliver_token(ctx, &issued, token_file.as_deref())?;
+            let mut sink = TokenSink::new(ctx, token_file.as_deref(), true)?;
+            let issued = aegis_core::identities::rotate(&reg, &name, &mut |i| sink.deliver(i))?;
+            sink.report(ctx, &issued)?;
         }
         IdentityCmd::Remove { name, yes } => {
             confirm(

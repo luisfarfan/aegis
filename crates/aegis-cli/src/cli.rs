@@ -546,6 +546,10 @@ pub enum IdentityCmd {
         env: Vec<String>,
         #[arg(long)]
         service: Vec<String>,
+        /// No project, environment or service scope: the policy alone limits it
+        #[arg(long)]
+        unscoped: bool,
+        /// A new private file (0600) for the token; refused where git would track it
         #[arg(long)]
         token_file: Option<PathBuf>,
     },
