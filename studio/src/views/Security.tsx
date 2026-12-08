@@ -9,7 +9,14 @@ type Report = {
   name_collisions: { name: string; distinct_values: number; projects: string[] }[];
   broken_refs: { project: string; key: string; environment: string; ref: string }[];
   unencrypted_files: string[];
+  shared_across_environments: { value_group: string; production: Place[]; non_production: Place[] }[];
+  ref_duplicates: { value_group: string; refs: string[] }[];
 };
+type Place = { kind: "ref" | "file"; label: string; environment: string };
+
+function PlaceLabel({ p }: { p: Place }) {
+  return <><Ref>{p.kind === "file" ? shortPath(p.label) : p.label}</Ref> <span className="muted small">{p.environment}</span></>;
+}
 type Ev = { id: number; ts: string; actor_kind: string; actor: string; action: string; target?: string; outcome: string; details?: { via?: string } };
 type Chain = { events: number; valid: boolean; first_broken_id?: number };
 
@@ -44,6 +51,26 @@ export function Security({ nav }: { param: string; nav: Nav }) {
               <ul className="plain" data-testid="duplicates">
                 {r.data.duplicates.map((d) => <li key={d.value_group}>{d.names.join(", ")} <span className="muted">in {d.projects.join(", ") || "unassigned files"} · {d.locations.length} places</span></li>)}
               </ul>
+            )}
+            <h2>The same value in production and outside it</h2>
+            <p className="muted">Informational. A production credential that also works in development widens who can use it. AEGIS does not split or rotate it for you: decide per credential.</p>
+            {r.data.shared_across_environments.length === 0 ? <p className="notice">No value is shared between production and other environments.</p> : (
+              <ul className="plain" data-testid="shared-envs">
+                {r.data.shared_across_environments.map((g) => (
+                  <li key={g.value_group}>
+                    <Badge tone="warn">shared</Badge>{" "}
+                    {g.production.map((p, i) => <span key={"p" + i}><PlaceLabel p={p} />{" "}</span>)}
+                    <span className="muted">also in</span>{" "}
+                    {g.non_production.map((p, i) => <span key={"n" + i}><PlaceLabel p={p} />{" "}</span>)}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {r.data.ref_duplicates.length > 0 && (
+              <>
+                <h2>References holding the same value</h2>
+                <ul className="plain" data-testid="ref-duplicates">{r.data.ref_duplicates.map((d) => <li key={d.value_group}>{d.refs.map((x) => <span key={x}><Ref>{x}</Ref>{" "}</span>)}</li>)}</ul>
+              </>
             )}
             {r.data.conflicts.length > 0 && (
               <>

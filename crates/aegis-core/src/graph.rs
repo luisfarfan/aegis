@@ -414,6 +414,138 @@ pub fn duplicates(reg: &Registry) -> Result<Vec<DuplicateGroup>> {
     Ok(groups.into_values().collect())
 }
 
+/// Where a value was seen: a vault/provider ref or a scanned file.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Place {
+    pub kind: &'static str,
+    pub label: String,
+    pub environment: String,
+}
+
+/// One value seen in a production location and in a non-production one (informational:
+/// AEGIS never splits or rotates it on its own).
+#[derive(Debug, Clone, Serialize)]
+pub struct SharedAcrossEnvironments {
+    pub value_group: String,
+    pub production: Vec<Place>,
+    pub non_production: Vec<Place>,
+}
+
+fn tier(env: &str) -> Option<bool> {
+    match crate::registry::model::normalize_env(env).as_str() {
+        "production" => Some(true),
+        "development" | "local" | "test" | "staging" => Some(false),
+        _ => None,
+    }
+}
+
+/// Every place a fingerprinted value lives, by fingerprint: refs (vault values and
+/// fingerprinted provider values) and scanned occurrences in live files.
+fn places_by_fingerprint(reg: &Registry) -> Result<BTreeMap<String, Vec<Place>>> {
+    let mut out: BTreeMap<String, Vec<Place>> = BTreeMap::new();
+    let mut st = reg.conn.prepare(
+        "SELECT fingerprint, ref, environment FROM secrets WHERE fingerprint IS NOT NULL",
+    )?;
+    for row in st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })? {
+        let (fp, label, env) = row?;
+        out.entry(fp).or_default().push(Place {
+            kind: "ref",
+            label,
+            environment: crate::registry::model::normalize_env(&env),
+        });
+    }
+    let mut st = reg.conn.prepare(
+        "SELECT o.fingerprint, f.path, o.name, COALESCE(o.environment, f.environment, 'default')
+         FROM occurrences o JOIN files f ON f.id=o.file_id AND f.deleted=0 WHERE o.fingerprint IS NOT NULL",
+    )?;
+    for row in st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })? {
+        let (fp, path, name, env) = row?;
+        let p = Place {
+            kind: "file",
+            label: format!("{path}#{name}"),
+            environment: crate::registry::model::normalize_env(&env),
+        };
+        let v = out.entry(fp).or_default();
+        if !v.contains(&p) {
+            v.push(p);
+        }
+    }
+    Ok(out)
+}
+
+/// Values present in both a production-tier and a non-production-tier location.
+pub fn shared_across_environments(reg: &Registry) -> Result<Vec<SharedAcrossEnvironments>> {
+    let mut out = vec![];
+    for (fp, places) in places_by_fingerprint(reg)? {
+        let (mut prod, mut non) = (vec![], vec![]);
+        for p in places {
+            match tier(&p.environment) {
+                Some(true) => prod.push(p),
+                Some(false) => non.push(p),
+                None => {}
+            }
+        }
+        if !prod.is_empty() && !non.is_empty() {
+            out.push(SharedAcrossEnvironments {
+                value_group: fp[..8].to_string(),
+                production: prod,
+                non_production: non,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the value of `reference` is also present in the other tier.
+pub fn ref_shared_across_environments(reg: &Registry, reference: &str) -> Result<bool> {
+    Ok(shared_across_environments(reg)?.iter().any(|g| {
+        g.production
+            .iter()
+            .chain(g.non_production.iter())
+            .any(|p| p.kind == "ref" && p.label == reference)
+    }))
+}
+
+/// Two or more refs holding the same value.
+#[derive(Debug, Clone, Serialize)]
+pub struct RefDuplicate {
+    pub value_group: String,
+    pub refs: Vec<String>,
+}
+
+pub fn ref_duplicates(reg: &Registry) -> Result<Vec<RefDuplicate>> {
+    let mut st = reg.conn.prepare(
+        "SELECT fingerprint, group_concat(ref, char(10)) FROM secrets WHERE fingerprint IS NOT NULL
+         GROUP BY fingerprint HAVING COUNT(*) > 1 ORDER BY fingerprint",
+    )?;
+    let v = st
+        .query_map([], |r| {
+            let fp: String = r.get(0)?;
+            let refs: String = r.get(1)?;
+            let mut refs: Vec<String> = refs.split('\n').map(str::to_string).collect();
+            refs.sort();
+            Ok(RefDuplicate {
+                value_group: fp[..8].to_string(),
+                refs,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(v)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Conflict {
     pub project: String,
@@ -589,4 +721,75 @@ pub fn edge_count(reg: &Registry) -> Result<i64> {
     Ok(reg
         .conn
         .query_row("SELECT COUNT(*) FROM edges", params![], |r| r.get(0))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secret(reg: &Registry, reference: &str, env: &str, fp: &str) {
+        reg.conn
+            .execute(
+                "INSERT INTO secrets(ref,name,namespace,environment,classification,provider,provenance,verification,fingerprint,created_at,updated_at)
+                 VALUES(?1,'N','app',?2,'sensitive','aegis-vault','declared','verified',?3,'t','t')",
+                rusqlite::params![reference, env, fp],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn values_shared_between_production_and_development_are_reported() {
+        let reg = Registry::in_memory().unwrap();
+        let shared = "a".repeat(32);
+        let dev_only = "b".repeat(32);
+        secret(&reg, "aegis://app/production/key", "production", &shared);
+        secret(&reg, "aegis://app/development/key", "development", &shared);
+        secret(
+            &reg,
+            "aegis://app/development/other",
+            "development",
+            &dev_only,
+        );
+        secret(&reg, "aegis://app/test/other", "test", &dev_only);
+        let s = shared_across_environments(&reg).unwrap();
+        assert_eq!(
+            s.len(),
+            1,
+            "two non-production copies are not a DEV/PROD notice"
+        );
+        assert_eq!(s[0].value_group, "aaaaaaaa");
+        assert_eq!(s[0].production[0].label, "aegis://app/production/key");
+        assert_eq!(s[0].non_production[0].environment, "development");
+        assert!(ref_shared_across_environments(&reg, "aegis://app/development/key").unwrap());
+        assert!(!ref_shared_across_environments(&reg, "aegis://app/test/other").unwrap());
+        let d = ref_duplicates(&reg).unwrap();
+        assert_eq!(d.len(), 2);
+        assert_eq!(
+            d[1].refs,
+            vec!["aegis://app/development/other", "aegis://app/test/other"]
+        );
+    }
+
+    #[test]
+    fn scanned_files_count_with_their_environment() {
+        let reg = Registry::in_memory().unwrap();
+        let fp = "c".repeat(32);
+        secret(&reg, "aegis://app/production/db", "prod", &fp);
+        reg.conn.execute_batch(
+            "INSERT INTO files(id,path,kind,environment,size,mtime_ns,inode,scanned_at) VALUES(1,'/code/app/.env.local','dotenv','local',1,1,1,'t');",
+        ).unwrap();
+        reg.conn
+            .execute(
+                "INSERT INTO occurrences(file_id,name,role,classification,fingerprint,environment) VALUES(1,'DB_URL','definition','sensitive',?1,'local')",
+                [&fp],
+            )
+            .unwrap();
+        let s = shared_across_environments(&reg).unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].non_production[0].kind, "file");
+        assert_eq!(s[0].non_production[0].label, "/code/app/.env.local#DB_URL");
+        // A deleted file no longer counts.
+        reg.conn.execute("UPDATE files SET deleted=1", []).unwrap();
+        assert!(shared_across_environments(&reg).unwrap().is_empty());
+    }
 }

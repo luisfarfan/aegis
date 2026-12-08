@@ -751,6 +751,10 @@ pub struct SecurityReport {
     pub missing: Vec<serde_json::Value>,
     pub write_only: Vec<serde_json::Value>,
     pub unencrypted_files: Vec<String>,
+    /// Informational: one value in production and outside it (never acted on automatically).
+    pub shared_across_environments: Vec<graph::SharedAcrossEnvironments>,
+    /// Informational: refs holding the same value.
+    pub ref_duplicates: Vec<graph::RefDuplicate>,
 }
 
 pub fn security_report(reg: &Registry) -> Result<SecurityReport> {
@@ -786,6 +790,8 @@ pub fn security_report(reg: &Registry) -> Result<SecurityReport> {
         missing,
         write_only,
         unencrypted_files,
+        shared_across_environments: graph::shared_across_environments(reg)?,
+        ref_duplicates: graph::ref_duplicates(reg)?,
     })
 }
 
