@@ -22,8 +22,6 @@ pub struct Layout {
     pub custodian: &'static str,
     pub home: &'static str,
     pub socket: &'static str,
-    /// The owner plane (ADR 0019).
-    pub owner_socket: &'static str,
     script: &'static str,
 }
 
@@ -32,7 +30,6 @@ pub const LAYOUT: Layout = Layout {
     custodian: "_aegis",
     home: "/var/aegis/home",
     socket: "/var/aegis-run/gateway.sock",
-    owner_socket: "/var/aegis-run/owner.sock",
     script: include_str!("../../../lab/isolation/setup-macos.sh"),
 };
 
@@ -41,7 +38,6 @@ pub const LAYOUT: Layout = Layout {
     custodian: "aegis",
     home: "/var/lib/aegis/home",
     socket: "/run/aegis/gateway.sock",
-    owner_socket: "/run/aegis/owner.sock",
     script: include_str!("../../../lab/isolation/setup-linux.sh"),
 };
 
