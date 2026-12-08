@@ -1318,6 +1318,41 @@ fn machine_identities_add_rotate_remove() {
     );
     let t2 = std::fs::read_to_string(&tf).unwrap();
     assert_ne!(t1, t2);
+    // delivery fails (no such directory): the old token stays the live one
+    assert!(
+        !aegis(&l)
+            .args(["identity", "rotate", "deploy", "--token-file"])
+            .arg(l.root.join("missing-dir").join("t"))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    // a new identity never writes over an existing file, nor where git would track it
+    let out = aegis(&l)
+        .args([
+            "identity",
+            "add",
+            "other",
+            "--kind",
+            "ci",
+            "--project",
+            "web",
+            "--token-file",
+        ])
+        .arg(&tf)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read_to_string(&tf).unwrap(), t2);
+    // without a scope, only with --unscoped
+    let out = aegis(&l)
+        .args(["identity", "add", "wide", "--kind", "app", "--token-file"])
+        .arg(l.root.join("wide.token"))
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--unscoped"));
+    assert!(!l.root.join("wide.token").exists());
     let list = ok_json(aegis(&l).args(["identity", "list", "--all"]));
     assert_eq!(list.as_array().unwrap().len(), 2);
     assert_eq!(

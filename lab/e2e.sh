@@ -246,7 +246,7 @@ human env status | log
 human env status --json | jq -c '[.[] | {state, changed}]' | log
 human env clean --yes | log
 test ! -e "$D/.env" && echo "generated file overwritten and removed" | log
-human identity add lab-ci --kind ci --ttl 60d --token-file "$D/ci.token" | log
+human identity add lab-ci --kind ci --ttl 60d --project svc-007 --env development --token-file "$D/ci.token" | log
 stat -f '%Lp' "$D/ci.token" 2>/dev/null | log || stat -c '%a' "$D/ci.token" | log
 human identity list --json | jq -c '[.[] | {principal, kind, status}]' | log
 human identity rotate lab-ci --token-file "$D/ci.token" | log

@@ -1124,7 +1124,10 @@ Options:
       --project <PROJECT>        
       --env <ENV>                
       --service <SERVICE>        
-      --token-file <TOKEN_FILE>  
+      --unscoped                 No project, environment or service scope: the policy alone limits
+                                 it
+      --token-file <TOKEN_FILE>  A new private file (0600) for the token; refused where git would
+                                 track it
   -h, --help                     Print help
   -V, --version                  Print version
 ```

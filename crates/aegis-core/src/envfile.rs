@@ -73,14 +73,21 @@ fn git_root(p: &Path) -> Option<PathBuf> {
 
 /// Refuse a path git would track: inside a work tree and not ignored. Without git, any
 /// path inside a work tree is refused.
-fn refuse_tracked(path: &Path) -> Result<()> {
+pub fn refuse_tracked(path: &Path) -> Result<()> {
     let Some(root) = git_root(path.parent().unwrap_or(path)) else {
         return Ok(());
     };
-    let ignored = std::process::Command::new("git")
+    // The repository is not trusted: no inherited GIT_* environment and no fsmonitor hook.
+    let mut git = std::process::Command::new("git");
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("GIT_") {
+            git.env_remove(k);
+        }
+    }
+    let ignored = git
         .arg("-C")
         .arg(&root)
-        .args(["check-ignore", "-q", "--"])
+        .args(["-c", "core.fsmonitor=false", "check-ignore", "-q", "--"])
         .arg(path)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

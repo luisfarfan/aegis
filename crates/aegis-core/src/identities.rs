@@ -3,6 +3,10 @@
 //! a hash. It is authorized by the same policy as agents, with `principal_kind: ci|app`.
 //! There is one live session per identity. `rotate` issues a new token and revokes the old
 //! one; `remove` revokes it.
+//!
+//! `add` and `rotate` hand the new token to a `deliver` callback before anything else is
+//! final. If delivery fails, the new session is revoked and, for `rotate`, the old token
+//! keeps working: a pipeline is never left without a token it can use.
 
 use crate::error::{Error, Result};
 use crate::registry::Registry;
@@ -37,6 +41,16 @@ fn active(reg: &Registry, name: &str) -> Result<Vec<Session>> {
         .collect())
 }
 
+/// Hands a new token to the human (a private file, a terminal). Must not keep it.
+pub type Deliver<'a> = dyn FnMut(&IssuedSession) -> Result<()> + 'a;
+
+/// Deliver the token; if that fails, the new session dies with the error.
+fn hand_over(reg: &Registry, issued: &IssuedSession, deliver: &mut Deliver<'_>) -> Result<()> {
+    deliver(issued).inspect_err(|_| {
+        let _ = session::revoke(reg, &issued.session.id);
+    })
+}
+
 /// A new identity. Refused if one with this name is live: use `rotate`.
 pub fn add(
     reg: &Registry,
@@ -44,6 +58,7 @@ pub fn add(
     kind: &str,
     ttl_secs: i64,
     scope: Scope,
+    deliver: &mut Deliver<'_>,
 ) -> Result<IssuedSession> {
     crate::admin::require_human("create a machine identity")?;
     if !active(reg, name)?.is_empty() {
@@ -60,12 +75,13 @@ pub fn add(
         "human",
         Some(NOTE),
     )?;
+    hand_over(reg, &issued, deliver)?;
     audit(reg, "identity.add", &issued.session);
     Ok(issued)
 }
 
 /// A new token with the same kind, scope and lifetime; the old one stops working at once.
-pub fn rotate(reg: &Registry, name: &str) -> Result<IssuedSession> {
+pub fn rotate(reg: &Registry, name: &str, deliver: &mut Deliver<'_>) -> Result<IssuedSession> {
     crate::admin::require_human("rotate a machine identity")?;
     let old = active(reg, name)?;
     let cur = old
@@ -84,6 +100,7 @@ pub fn rotate(reg: &Registry, name: &str) -> Result<IssuedSession> {
         "human",
         Some(NOTE),
     )?;
+    hand_over(reg, &issued, deliver)?;
     for s in &old {
         session::revoke(reg, &s.id)?;
     }
@@ -137,20 +154,30 @@ mod tests {
         )
         .unwrap();
         let reg = Registry::open(&home).unwrap();
+        let mut ok = |_: &IssuedSession| -> Result<()> { Ok(()) };
+        // a failed first delivery leaves no live identity behind
+        let mut broken = |_: &IssuedSession| -> Result<()> { Err(Error::invalid("no place")) };
+        assert!(add(&reg, "deploy", "ci", 3600, Scope::default(), &mut broken).is_err());
+        assert!(list(&reg, false).unwrap().is_empty());
         let scope = Scope {
             projects: vec!["web".into()],
             environments: vec!["production".into()],
             services: vec![],
         };
-        assert!(add(&reg, "deploy", "robot", 3600, scope.clone()).is_err());
-        assert!(add(&reg, "deploy", "ci", 91 * 86400, scope.clone()).is_err());
-        let a = add(&reg, "deploy", "ci", 90 * 86400, scope.clone()).unwrap();
+        assert!(add(&reg, "deploy", "robot", 3600, scope.clone(), &mut ok).is_err());
+        assert!(add(&reg, "deploy", "ci", 91 * 86400, scope.clone(), &mut ok).is_err());
+        let a = add(&reg, "deploy", "ci", 90 * 86400, scope.clone(), &mut ok).unwrap();
         assert!(
-            add(&reg, "deploy", "ci", 3600, scope.clone()).is_err(),
+            add(&reg, "deploy", "ci", 3600, scope.clone(), &mut ok).is_err(),
             "one live identity per name"
         );
         assert!(session::authenticate(&reg, &a.token).is_ok());
-        let b = rotate(&reg, "deploy").unwrap();
+        // delivery fails: the new token dies, the old one keeps working
+        let mut broken = |_: &IssuedSession| -> Result<()> { Err(Error::invalid("no place")) };
+        assert!(rotate(&reg, "deploy", &mut broken).is_err());
+        assert!(session::authenticate(&reg, &a.token).is_ok());
+        assert_eq!(list(&reg, false).unwrap().len(), 1);
+        let b = rotate(&reg, "deploy", &mut ok).unwrap();
         assert!(
             session::authenticate(&reg, &a.token).is_err(),
             "the old token stops at once"
@@ -160,7 +187,15 @@ mod tests {
         assert_eq!(list(&reg, false).unwrap().len(), 1);
         assert_eq!(remove(&reg, "deploy").unwrap(), 1);
         assert!(session::authenticate(&reg, &b.token).is_err());
-        let app = add(&reg, "billing-worker", "app", 86400, Scope::default()).unwrap();
+        let app = add(
+            &reg,
+            "billing-worker",
+            "app",
+            86400,
+            Scope::default(),
+            &mut ok,
+        )
+        .unwrap();
         assert_eq!(app.session.kind, PrincipalKind::App);
     }
 }
