@@ -13,6 +13,8 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+## [2.0.0] - pending release
+
 ### Added
 
 - Typed values (ADR 0020): `generic`, `api_key`, `token`, `password`, `connection_string`,
