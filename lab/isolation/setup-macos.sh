@@ -77,7 +77,7 @@ if ! id _aegis >/dev/null 2>&1; then
   # a free id below 500 (the hidden system range), for both the user and its group
   N=""
   for i in $(seq 480 499); do
-    if ! dscl . -search /Users UniqueID "$i" | grep -q . && ! dscl . -search /Groups PrimaryGroupID "$i" | grep -q .; then N=$i; break; fi
+    if ! dscl . -search /Users UniqueID "$i" | grep . >/dev/null && ! dscl . -search /Groups PrimaryGroupID "$i" | grep . >/dev/null; then N=$i; break; fi
   done
   [ -n "$N" ] || { echo "no free id between 480 and 499"; exit 1; }
   echo "custodian _aegis: uid and gid $N"

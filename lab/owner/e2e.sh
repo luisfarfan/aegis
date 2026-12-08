@@ -29,21 +29,21 @@ GW=$!
 for _ in $(seq 50); do [ -S "$AEGIS_OWNER_SOCKET" ] && break; sleep 0.1; done
 
 check "status sees the owner plane and one software key" \
-  '"$BIN" owner status --json | grep -q "\"software\""'
+  '"$BIN" owner status --json | grep >/dev/null "\"software\""'
 OUT=$("$BIN" owner copy aegis://acme/production/api-key --clear-after 2 --json 2>/dev/null)
-check "copy goes through presence and clears the clipboard" '[ "$(pbpaste)" = "" ] && echo "$OUT" | grep -q cleared'
+check "copy goes through presence and clears the clipboard" '[ "$(pbpaste)" = "" ] && echo "$OUT" | grep >/dev/null cleared'
 check "the presence prompt names the request" 'grep -q "AEGIS: Copy the value of aegis://acme/production/api-key" "$FAKE_PRESENCE_LOG"'
 check "the helper signs only AEGIS owner challenges" '! (echo "{\"message\":\"anything\",\"reason\":\"Open AEGIS\"}" | "$W/fake-presence" sign "$W/config/aegis/owner-presence.key" 2>/dev/null)'
-check "reveal refuses a pipe" '! "$BIN" owner reveal aegis://acme/production/api-key | grep -q .'
+check "reveal refuses a pipe" '! "$BIN" owner reveal aegis://acme/production/api-key | grep >/dev/null .'
 printf 'second-%s' "$CANARY" | "$BIN" owner put aegis://acme/production/api-key >/dev/null
-check "put through the owner plane adds version 2" '"$BIN" secret history aegis://acme/production/api-key --json | grep -q "\"current_version\": 2"'
-check "a refused presence stores nothing" '! (printf x | FAKE_PRESENCE_DENY=1 "$BIN" owner put aegis://acme/production/api-key 2>/dev/null) && "$BIN" secret history aegis://acme/production/api-key --json | grep -q "\"current_version\": 2"'
+check "put through the owner plane adds version 2" '"$BIN" secret history aegis://acme/production/api-key --json | grep >/dev/null "\"current_version\": 2"'
+check "a refused presence stores nothing" '! (printf x | FAKE_PRESENCE_DENY=1 "$BIN" owner put aegis://acme/production/api-key 2>/dev/null) && "$BIN" secret history aegis://acme/production/api-key --json | grep >/dev/null "\"current_version\": 2"'
 check "an agent environment is refused" '! CLAUDECODE=1 "$BIN" owner copy aegis://acme/production/api-key 2>/dev/null'
 "$BIN" owner revoke "$("$BIN" owner keys --json | grep -o '"ok_[0-9a-f]*"' | tr -d '"')" >/dev/null
 check "a revoked key opens nothing" '! "$BIN" owner copy aegis://acme/production/api-key 2>/dev/null'
-check "audit has reveal-free copy, write and presence events" '"$BIN" audit list --json | grep -q secret.copy && "$BIN" audit list --json | grep -q owner.presence'
-check "owner-plane operations are audited as via owner-plane" '"$BIN" audit list --action secret.copy --json | grep -q "owner-plane"'
-check "audit chain verifies" '"$BIN" audit verify --json | grep -q "\"valid\": true"'
+check "audit has reveal-free copy, write and presence events" '"$BIN" audit list --json | grep >/dev/null secret.copy && "$BIN" audit list --json | grep >/dev/null owner.presence'
+check "owner-plane operations are audited as via owner-plane" '"$BIN" audit list --action secret.copy --json | grep >/dev/null "owner-plane"'
+check "audit chain verifies" '"$BIN" audit verify --json | grep >/dev/null "\"valid\": true"'
 LEAK=0
 for f in $(find "$AEGIS_HOME" -type f) "$W/gw.log" "$FAKE_PRESENCE_LOG"; do grep -q "$CANARY" "$f" && { echo "canary in $f"; LEAK=1; }; done
 check "no canary outside the vault blobs" '[ $LEAK = 0 ]'

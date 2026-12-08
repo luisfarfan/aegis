@@ -147,7 +147,7 @@ expect_ok "providers add cf (cloudflare)" aegis providers add cf --config /lab/c
 for p in bao ssm sm infra; do expect_ok "providers check $p" aegis providers check "$p"; done
 SYNC=$(aegis providers sync bao 2>&1; aegis providers sync ssm 2>&1; aegis providers sync sm 2>&1; aegis providers sync infra 2>&1)
 log "$SYNC"
-if printf %s "$SYNC" | grep -qE "$C_SOPS|$C_BAO|$C_SSM|$C_SM"; then fail "sync printed a value"; else pass "sync lists metadata only (no value in its output)"; fi
+if printf %s "$SYNC" | grep -E "$C_SOPS|$C_BAO|$C_SSM|$C_SM" >/dev/null; then fail "sync printed a value"; else pass "sync lists metadata only (no value in its output)"; fi
 
 log "== links (a human maps refs to provider items; nothing is copied)"
 expect_ok "link SOPS key" aegis secret link aegis://app/development/db-password --provider infra --id db_password
@@ -170,9 +170,9 @@ OUT=$(aegis run --manifest /lab/code/app/aegis.yaml --env development -- sh -c '
 log "$OUT"
 for pair in "DB_PASSWORD $C_SOPS sops" "STRIPE_KEY $C_BAO openbao-kv" "SSM_KEY $C_SSM aws-ssm" "SM_TOKEN $C_SM aws-secrets-manager"; do
   set -- $pair
-  if printf %s "$OUT" | grep -q "^$1 $(sha "$2")$"; then pass "$3 value injected as $1 (sha256 matches)"; else fail "$3 value for $1"; fi
+  if printf %s "$OUT" | grep "^$1 $(sha "$2")$" >/dev/null; then pass "$3 value injected as $1 (sha256 matches)"; else fail "$3 value for $1"; fi
 done
-printf %s "$OUT" | grep -q "BAO_TOKEN in child: <unset>; AWS_SECRET_ACCESS_KEY in child: <unset>" \
+printf %s "$OUT" | grep "BAO_TOKEN in child: <unset>; AWS_SECRET_ACCESS_KEY in child: <unset>" >/dev/null \
   && pass "provider credentials of aegis are not inherited by the child" || fail "child inherited provider credentials"
 
 log "== dynamic credentials: one lease per run, revoked when the child exits"
@@ -182,10 +182,10 @@ OUT=$(aegis run --manifest /lab/code/app-db/aegis.yaml --env development -- sh -
   PGPASSWORD="$DB_PASS" psql -h 127.0.0.1 -U "$DB_USER" -d postgres -tAc "select '\''connected as dynamic role: '\'' || (current_user like '\''v-%'\'')"' 2>&1)
 log "$OUT"
 U1=$(cat /tmp/lease-user)
-printf %s "$OUT" | grep -q "connected as dynamic role: true" && pass "child connected to PostgreSQL with the leased credentials" || fail "dynamic credentials did not work"
+printf %s "$OUT" | grep "connected as dynamic role: true" >/dev/null && pass "child connected to PostgreSQL with the leased credentials" || fail "dynamic credentials did not work"
 [ "$(role_exists "$U1")" = 0 ] && pass "after exit the role is gone (lease revoked by aegis)" || fail "role $U1 still exists after the run"
 LEASES=$(aegis providers leases --all 2>&1); log "$LEASES"
-aegis providers leases 2>&1 | grep -q "database/creds/readonly" && fail "a lease is still outstanding" || pass "no outstanding lease after a normal exit"
+aegis providers leases 2>&1 | grep "database/creds/readonly" >/dev/null && fail "a lease is still outstanding" || pass "no outstanding lease after a normal exit"
 
 log "== SIGTERM to aegis reaches the child; leases are still revoked"
 aegis run --manifest /lab/code/app-db/aegis.yaml --env development -- sh -c 'printf %s "$DB_USER" > /tmp/lease-user2; trap "exit 143" TERM; while :; do sleep 0.2; done' &
@@ -205,7 +205,7 @@ U3=$(cat /tmp/lease-user3)
 kill -KILL "$RUN"; wait "$RUN" 2>/dev/null; pkill -f "sleep 120" || true
 [ "$(role_exists "$U3")" = 1 ] && pass "after SIGKILL the role still exists (expected: nothing can run on SIGKILL)" || fail "role vanished unexpectedly"
 OUTST=$(aegis providers leases 2>&1); log "$OUTST"
-printf %s "$OUTST" | grep -q "database/creds/readonly" && pass "the orphaned lease is listed as outstanding" || fail "orphaned lease not listed"
+printf %s "$OUTST" | grep "database/creds/readonly" >/dev/null && pass "the orphaned lease is listed as outstanding" || fail "orphaned lease not listed"
 expect_ok "providers leases --revoke" aegis providers leases --revoke
 [ "$(role_exists "$U3")" = 0 ] && pass "revoke-outstanding removed the role" || fail "role $U3 survives revoke-outstanding"
 
@@ -220,7 +220,7 @@ printf %s "$C_DEST" | aegis secret put aegis://app/production/deploy-key --type 
 expect_ok "dest add SSM" aegis dest add aegis://app/production/deploy-key --provider ssm --item /app/production/deploy-key
 expect_ok "dest add Secrets Manager" aegis dest add aegis://app/production/deploy-key --provider sm --item app/production/deploy-key
 if out=$(aegis dest add aegis://app/development/ssm-key --provider ssm --item /app/development/api-key 2>&1); then fail "a ref's source became a destination"; else
-  printf %s "$out" | grep -q "is the source of" && pass "a ref's source cannot be a destination -> ${out:0:160}" || fail "source rule: unexpected error ${out:0:200}"; fi
+  printf %s "$out" | grep "is the source of" >/dev/null && pass "a ref's source cannot be a destination -> ${out:0:160}" || fail "source rule: unexpected error ${out:0:200}"; fi
 expect_denied "a production value cannot go to a development item" aegis dest add aegis://app/production/deploy-key --provider ssm --item /app/development/x
 states() { aegis --json sync plan --ref aegis://app/production/deploy-key | jq -r '[.[].state] | sort | join(",")'; }
 [ "$(states)" = "missing,missing" ] && pass "sync plan: both destinations missing" || fail "sync plan before push: $(states)"
