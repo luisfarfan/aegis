@@ -17,7 +17,7 @@ default = []
 aws = ["aegis-core/aws"]
 
 [dependencies]
-aegis-core = { workspace = true, features = ["remote"] }
+aegis-core = { workspace = true, features = ["remote", "clipboard"] }
 aegis-gateway.workspace = true
 aegis-mcp.workspace = true
 clap.workspace = true

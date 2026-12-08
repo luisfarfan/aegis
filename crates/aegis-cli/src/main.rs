@@ -15,6 +15,7 @@ use aegis_core::paths::AegisHome;
 use aegis_core::registry::Registry;
 use aegis_core::registry::model::{Access, PrincipalKind};
 use aegis_core::secret::SecretValue;
+use aegis_core::secret_type::SecretType;
 use aegis_core::vault::{KeyBackend, Vault};
 use clap::{CommandFactory, Parser};
 use cli::*;
@@ -193,7 +194,44 @@ fn confirm(prompt: &str, yes: bool) -> Result<()> {
     }
 }
 
-fn read_secret_input(prompt: &str) -> Result<SecretValue> {
+static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn on_interrupt(_: libc::c_int) {
+    INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Install a SIGINT/SIGTERM handler once and report whether one arrived, so a command can
+/// clean up (clear the clipboard) instead of dying.
+fn interrupted() -> bool {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: the handler only stores to an atomic.
+        unsafe {
+            let h = on_interrupt as *const () as libc::sighandler_t;
+            libc::signal(libc::SIGINT, h);
+            libc::signal(libc::SIGTERM, h);
+        }
+    });
+    INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Read a value from a file the owner named, byte for byte, without following symlinks.
+fn read_value_file(p: &Path, max: usize) -> Result<SecretValue> {
+    let f = aegis_core::paths::open_nofollow(p)
+        .map_err(|e| aegis_core::error::io_ctx(e, "cannot open", p))?;
+    let mut buf = Zeroizing::new(Vec::new());
+    f.take(max as u64 + 1).read_to_end(&mut buf)?;
+    if buf.len() > max {
+        return Err(Error::invalid(format!(
+            "{} is larger than {} KiB",
+            p.display(),
+            max / 1024
+        )));
+    }
+    Ok(SecretValue::new(buf.to_vec()))
+}
+
+fn read_secret_input(prompt: &str, max: usize, trim_newline: bool) -> Result<SecretValue> {
     if std::io::stdin().is_terminal() {
         let v = rpassword::prompt_password(prompt).map_err(|e| {
             Error::new(Code::Io, format!("cannot read from terminal: {}", e.kind()))
@@ -205,11 +243,16 @@ fn read_secret_input(prompt: &str) -> Result<SecretValue> {
         return Ok(SecretValue::from_str_value(&v));
     }
     let mut buf = Zeroizing::new(Vec::new());
-    std::io::stdin().take(64 * 1024 + 1).read_to_end(&mut buf)?;
-    if buf.len() > 64 * 1024 {
-        return Err(Error::invalid("value larger than 64 KiB"));
+    std::io::stdin()
+        .take(max as u64 + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > max {
+        return Err(Error::invalid(format!(
+            "value larger than {} KiB",
+            max / 1024
+        )));
     }
-    if buf.last() == Some(&b'\n') {
+    if trim_newline && buf.last() == Some(&b'\n') {
         buf.pop();
         if buf.last() == Some(&b'\r') {
             buf.pop();
@@ -747,13 +790,36 @@ fn cmd_secret(ctx: &Ctx, c: SecretCmd) -> Result<i32> {
         SecretCmd::Put {
             reference,
             description,
+            secret_type,
+            from_file,
         } => {
             human_guard("aegis secret put")?;
             let r = aegis_core::manifest::normalize_ref(&reference)?;
+            let ty = match secret_type.as_deref() {
+                Some(t) => Some(SecretType::parse(t).ok_or_else(|| {
+                    Error::invalid(format!("unknown type '{t}'"))
+                        .with_hint("types: generic, api_key, token, password, connection_string, service_account_json, certificate, private_key, file")
+                })?),
+                None => None,
+            };
+            let effective = match ty {
+                Some(t) => t,
+                None => aegis_core::secrets::type_of(&reg, &r)?.unwrap_or_default(),
+            };
             let v = ctx.vault()?;
-            let value = read_secret_input(&format!("Value for {r}: "))?;
+            let (value, source) = match &from_file {
+                Some(p) => (read_value_file(p, effective.max_len())?, "file"),
+                None => (
+                    read_secret_input(
+                        &format!("Value for {r}: "),
+                        effective.max_len(),
+                        !effective.is_file_like(),
+                    )?,
+                    "manual",
+                ),
+            };
             let (view, version) =
-                aegis_core::secrets::put_value(&reg, &v, &r, &value, "manual", None)?;
+                aegis_core::secrets::put_typed(&reg, &v, &r, &value, ty, source, None)?;
             drop(value);
             if let Some(d) = description {
                 aegis_core::secrets::update_metadata(&reg, &r, Some(&d), None, None, None)?;
@@ -765,11 +831,163 @@ fn cmd_secret(ctx: &Ctx, c: SecretCmd) -> Result<i32> {
                 "secret.write",
                 Some(&r),
                 "ok",
-                json!({"version": version}),
+                json!({"version": version, "type": view.secret_type, "source": source}),
             );
             ctx.emit(&json!({"ref": view.reference, "version": version}), |_| {
                 println!("stored {} (version {version})", view.reference)
             })?;
+        }
+        SecretCmd::History { reference } => {
+            let d = aegis_core::secrets::describe(&reg, &reference)?;
+            ctx.emit(
+                &json!({"ref": d.secret.reference, "type": d.secret.secret_type, "current_version": d.secret.current_version, "versions": d.versions}),
+                |_| {
+                    println!("{} ({})", d.secret.reference, d.secret.secret_type);
+                    for v in &d.versions {
+                        let cur = if Some(v.version) == d.secret.current_version { "*" } else { " " };
+                        println!(
+                            "{cur} v{:<4} {}  group {}  {}",
+                            v.version,
+                            v.created_at,
+                            v.value_group.as_deref().unwrap_or("-"),
+                            v.source.as_deref().unwrap_or("-")
+                        );
+                    }
+                },
+            )?;
+        }
+        SecretCmd::Rollback { reference, to, yes } => {
+            human_guard("aegis secret rollback")?;
+            let r = aegis_core::manifest::normalize_ref(&reference)?;
+            confirm(
+                &format!("Make version {to} of {r} current again (stored as a new version)?"),
+                yes,
+            )?;
+            let v = ctx.vault()?;
+            let (view, version) = aegis_core::secrets::rollback(&reg, &v, &r, to)?;
+            reg.rebuild_search_index()?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "secret.rollback",
+                Some(&r),
+                "ok",
+                json!({"from_version": to, "version": version}),
+            );
+            ctx.emit(
+                &json!({"ref": view.reference, "version": version, "restored": to}),
+                |_| {
+                    println!(
+                        "{} is now version {version} (copy of version {to})",
+                        view.reference
+                    )
+                },
+            )?;
+        }
+        SecretCmd::Delete {
+            reference,
+            force,
+            yes,
+        } => {
+            human_guard("aegis secret delete")?;
+            let r = aegis_core::manifest::normalize_ref(&reference)?;
+            let s = aegis_core::secrets::get(&reg, &r)?;
+            let what = if s.provider == aegis_core::secrets::VAULT_PROVIDER {
+                "Every stored version is destroyed. This cannot be undone (a backup can restore it)."
+            } else {
+                "Only the link is removed; the provider item is not touched."
+            };
+            confirm(&format!("Delete {r}? {what}"), yes)?;
+            let vault = if s.provider == aegis_core::secrets::VAULT_PROVIDER {
+                Some(ctx.vault()?)
+            } else {
+                None
+            };
+            let deps = aegis_core::secrets::delete(&reg, vault.as_ref(), &r, force)?;
+            reg.rebuild_search_index()?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "secret.delete",
+                Some(&r),
+                "ok",
+                json!({"forced": force && !deps.is_empty(), "bindings": deps.bindings, "destinations": deps.destinations}),
+            );
+            ctx.emit(
+                &json!({"ref": r, "deleted": true, "dependents": deps}),
+                |_| println!("deleted {r}"),
+            )?;
+        }
+        SecretCmd::Reveal {
+            reference,
+            at_version: version,
+        } => {
+            human_guard("aegis secret reveal")?;
+            if !std::io::stdout().is_terminal() || ctx.json {
+                return Err(Error::denied(
+                    "`secret reveal` prints only to a terminal",
+                )
+                .with_hint("use `aegis secret copy` or `aegis run`; values are never written to pipes, files or --json"));
+            }
+            let r = aegis_core::manifest::normalize_ref(&reference)?;
+            let v = ctx.vault()?;
+            let value = aegis_core::secrets::read_vault_version(&reg, &v, &r, version)?;
+            let text = value
+                .expose_str()
+                .filter(|s| !s.contains('\0'))
+                .ok_or_else(|| {
+                    Error::invalid("binary values are not printed")
+                        .with_hint("inject it with `as: file` in aegis.yaml")
+                })?;
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "secret.reveal",
+                Some(&r),
+                "ok",
+                json!({"version": version}),
+            );
+            let mut out = std::io::stdout().lock();
+            out.write_all(text.as_bytes())?;
+            if !text.ends_with('\n') {
+                out.write_all(b"\n")?;
+            }
+            out.flush()?;
+        }
+        SecretCmd::Copy {
+            reference,
+            at_version: version,
+            clear_after,
+        } => {
+            human_guard("aegis secret copy")?;
+            let r = aegis_core::manifest::normalize_ref(&reference)?;
+            let v = ctx.vault()?;
+            let value = aegis_core::secrets::read_vault_version(&reg, &v, &r, version)?;
+            drop(v);
+            let copied =
+                aegis_core::clipboard::copy(&value, std::time::Duration::from_secs(clear_after))?;
+            drop(value);
+            let _ = audit::record(
+                &reg,
+                &Actor::human(),
+                "secret.copy",
+                Some(&r),
+                "ok",
+                json!({"version": version, "clear_after_s": clear_after}),
+            );
+            eprintln!(
+                "copied {r}; the clipboard is cleared in {clear_after}s (Ctrl-C clears it now)"
+            );
+            let outcome = copied.wait_and_clear(interrupted)?;
+            ctx.emit(
+                &json!({"ref": r, "clipboard": outcome}),
+                |_| match outcome {
+                    aegis_core::clipboard::Outcome::Cleared => println!("clipboard cleared"),
+                    aegis_core::clipboard::Outcome::Replaced => {
+                        println!("clipboard left alone: something else was copied since")
+                    }
+                },
+            )?;
         }
         SecretCmd::List {
             namespace,

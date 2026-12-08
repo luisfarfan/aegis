@@ -13,10 +13,13 @@ default = ["remote"]
 # Network-backed provider adapters (GitHub, Cloudflare, OpenBao, AWS). Studio builds without it.
 remote = ["dep:reqwest", "dep:tokio"]
 testkit = []
+# Owner clipboard (`secret copy`, Studio): concealed, cleared after a timeout.
+clipboard = ["dep:arboard"]
 aws = ["remote", "dep:aws-config", "dep:aws-sdk-ssm", "dep:aws-sdk-secretsmanager"]
 
 [dependencies]
 anyhow.workspace = true
+arboard = { workspace = true, optional = true }
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true

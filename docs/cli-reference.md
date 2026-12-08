@@ -391,16 +391,21 @@ Vault secrets
 Usage: aegis secret [OPTIONS] <COMMAND>
 
 Commands:
-  put      Store a value (read from a TTY without echo, or from stdin)
-  list     
-  link     Link a ref to a value held by a provider (never copies the value). `--id` is the
-           provider's item id (SOPS key, OpenBao `path#key`, SSM parameter name, …) or, for OpenBao
-           dynamic credentials, `lease:<engine path>#<field>`
-  share    Let a project's manifests use refs of another namespace (ADR 0016)
-  unshare  Withdraw a share
-  shares   List namespace shares
-  meta     Update metadata (never the value)
-  help     Print this message or the help of the given subcommand(s)
+  put       Store a value (read from a TTY without echo, from stdin, or from a file)
+  history   List the versions of a ref (fingerprint group, source, time; never values)
+  rollback  Make an earlier version current again (stored as a new version)
+  delete    Delete a ref and destroy its stored versions (provider items are never touched)
+  reveal    Print a value on this terminal (owner only; refused when stdout is not a terminal)
+  copy      Copy a value to the clipboard, hidden from clipboard history, and clear it afterwards
+  list      
+  link      Link a ref to a value held by a provider (never copies the value). `--id` is the
+            provider's item id (SOPS key, OpenBao `path#key`, SSM parameter name, …) or, for OpenBao
+            dynamic credentials, `lease:<engine path>#<field>`
+  share     Let a project's manifests use refs of another namespace (ADR 0016)
+  unshare   Withdraw a share
+  shares    List namespace shares
+  meta      Update metadata (never the value)
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
       --json         Machine-readable JSON output
@@ -413,7 +418,7 @@ Options:
 ### `aegis secret put`
 
 ```text
-Store a value (read from a TTY without echo, or from stdin)
+Store a value (read from a TTY without echo, from stdin, or from a file)
 
 Usage: aegis secret put [OPTIONS] <REF>
 
@@ -423,6 +428,108 @@ Arguments:
 Options:
       --description <DESCRIPTION>  
       --json                       Machine-readable JSON output
+      --home <HOME>                AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                                   ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --type <TYPE>                Value type: generic, api_key, token, password, connection_string,
+                                   service_account_json, certificate, private_key, file (default:
+                                   keep, or generic)
+      --from-file <PATH>           Read the value from this file, byte for byte (the file is not
+                                   modified)
+  -h, --help                       Print help
+  -V, --version                    Print version
+```
+
+### `aegis secret history`
+
+```text
+List the versions of a ref (fingerprint group, source, time; never values)
+
+Usage: aegis secret history [OPTIONS] <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis secret rollback`
+
+```text
+Make an earlier version current again (stored as a new version)
+
+Usage: aegis secret rollback [OPTIONS] --to <VERSION> <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --json          Machine-readable JSON output
+      --to <VERSION>  
+      --home <HOME>   AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                      ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --yes           
+  -h, --help          Print help
+  -V, --version       Print version
+```
+
+### `aegis secret delete`
+
+```text
+Delete a ref and destroy its stored versions (provider items are never touched)
+
+Usage: aegis secret delete [OPTIONS] <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --force        Delete even if bindings, destinations or services still use it
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --yes          
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis secret reveal`
+
+```text
+Print a value on this terminal (owner only; refused when stdout is not a terminal)
+
+Usage: aegis secret reveal [OPTIONS] <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --at-version <N>  
+      --json            Machine-readable JSON output
+      --home <HOME>     AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                        ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help            Print help
+  -V, --version         Print version
+```
+
+### `aegis secret copy`
+
+```text
+Copy a value to the clipboard, hidden from clipboard history, and clear it afterwards
+
+Usage: aegis secret copy [OPTIONS] <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --at-version <N>             
+      --json                       Machine-readable JSON output
+      --clear-after <CLEAR_AFTER>  Seconds before the clipboard is cleared (1-300) [default: 30]
       --home <HOME>                AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                                    ~/.local/share/aegis) [env: AEGIS_HOME=]
   -h, --help                       Print help
