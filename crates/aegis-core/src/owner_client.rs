@@ -251,8 +251,9 @@ pub fn presence_helper(beside: Option<&Path>) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Sign a challenge with the helper. The helper shows `AEGIS: <summary>` in the Touch ID
-/// prompt; exit code 4 means the human did not confirm.
+/// Sign a challenge with the helper. The helper builds its Touch ID prompt from the summary
+/// line inside the signed message (`AEGIS-OWNER-V2`), never from the caller, so `summary` is
+/// only checked against it here; exit code 4 means the human did not confirm.
 pub fn helper_sign(
     helper: &Path,
     key: &Path,
@@ -260,6 +261,9 @@ pub fn helper_sign(
     summary: &str,
 ) -> Result<String, String> {
     use std::process::{Command, Stdio};
+    if message.lines().nth(4) != Some(summary) {
+        return Err("the challenge does not describe the request it signs".into());
+    }
     let mut child = Command::new(helper)
         .arg("sign")
         .arg(key)
@@ -268,7 +272,7 @@ pub fn helper_sign(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run the presence helper: {}", e.kind()))?;
-    let input = serde_json::json!({"message": message, "reason": format!("AEGIS: {summary}")});
+    let input = serde_json::json!({ "message": message });
     child
         .stdin
         .take()

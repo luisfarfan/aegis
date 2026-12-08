@@ -37,17 +37,25 @@ proves that. A process can ask for it, but it cannot fake it.
   the following text with ECDSA P-256 SHA-256, DER-encoded, verified with `ring`:
 
   ```
-  AEGIS-OWNER-V1
+  AEGIS-OWNER-V2
   <purpose>
   <nonce>
   <binding>
+  <summary>
   ```
 
   - A challenge lives 120 s and is consumed before the signature is checked, so a failed
     attempt cannot be retried.
   - Issuance is limited to 12 per minute.
-  - The summary, written by the custodian, is the Touch ID prompt: "AEGIS: Show the value of
-    aegis://…".
+  - The summary, written by the custodian as one line, is the Touch ID prompt: "AEGIS: Show
+    the value of aegis://…".
+    - It is part of the signed text, and the helper builds the prompt from that line alone,
+      refusing anything that is not an `AEGIS-OWNER-V2` challenge.
+    - An agent that shares the owner's UID can run the helper itself, but it cannot show one
+      action and have another signed: the custodian checks the signature against the
+      summary it wrote.
+    - V1 put the prompt text in the caller's hands. The independent 2.0 review found this,
+      and V2 replaced it.
 - **Sessions.** A `session` signature opens a 10-minute owner session.
   - The token has the prefix `aegis_ot_`. It is stored hashed in `owner_sessions`, apart from
     agent sessions, and is never accepted on the agent plane.

@@ -293,8 +293,8 @@ impl Req {
             Req::Link {
                 reference,
                 provider,
-                ..
-            } => format!("Link {reference} to {provider}"),
+                external_id,
+            } => format!("Link {reference} to {provider}:{external_id}"),
             Req::Share { namespace, project } => {
                 format!("Share namespace {namespace} with {project}")
             }
@@ -305,8 +305,13 @@ impl Req {
             Req::ProfileApprove {
                 project, profile, ..
             } => format!("Approve run profile {project}/{profile}"),
-            Req::PolicyApply { .. } | Req::PolicyApplyContent { .. } => "Apply a new policy".into(),
-            Req::BackupCreate { .. } => "Write a backup".into(),
+            Req::PolicyApply { path } => format!("Apply the policy file {path}"),
+            Req::PolicyApplyContent { content } => format!(
+                "Apply a new policy ({} lines, sha256 {})",
+                content.lines().count(),
+                &crate::fingerprint::sha256_hex(content.as_bytes())[..12]
+            ),
+            Req::BackupCreate { directory } => format!("Write a backup to {directory}"),
             Req::DestAdd {
                 reference,
                 provider,

@@ -7,8 +7,9 @@
 //
 //   aegis-presence create <key-file>     create the key, print its public key (base64)
 //   aegis-presence public <key-file>     print the public key
-//   aegis-presence sign <key-file>       read {"message","reason"} JSON on stdin, prompt,
-//                                        print the DER signature (base64)
+//   aegis-presence sign <key-file>       read {"message"} JSON on stdin (an AEGIS-OWNER-V2
+//                                        challenge), prompt with its summary line, print
+//                                        the DER signature (base64)
 //
 // Exit codes: 0 ok, 2 usage, 3 not available, 4 cancelled or failed authentication,
 // 5 other error. Nothing secret is ever printed.
@@ -63,9 +64,17 @@ case "public":
 case "sign":
     let input = FileHandle.standardInput.readData(ofLength: 64 * 1024)
     guard let obj = try? JSONSerialization.jsonObject(with: input) as? [String: Any],
-          let message = obj["message"] as? String, let reason = obj["reason"] as? String,
-          !reason.isEmpty
-    else { fail(2, "stdin must be {\"message\": …, \"reason\": …}") }
+          let message = obj["message"] as? String
+    else { fail(2, "stdin must be {\"message\": …}") }
+    // The prompt comes from the message itself: the custodian's summary of what this
+    // signature authorizes. Anything else is refused, so a caller cannot show one action
+    // and have another signed.
+    let parts = message.split(separator: "\n", omittingEmptySubsequences: false)
+    guard parts.count == 5, parts[0] == "AEGIS-OWNER-V2",
+          parts[1] == "session" || parts[1] == "step_up",
+          !parts[4].trimmingCharacters(in: .whitespaces).isEmpty
+    else { fail(2, "not an AEGIS owner challenge") }
+    let reason = "AEGIS: " + parts[4]
     let ctx = LAContext()
     ctx.localizedReason = reason
     let key = load(ctx)

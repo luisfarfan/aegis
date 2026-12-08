@@ -11,7 +11,10 @@
 //! * A **step-up** challenge is bound to one request (SHA-256 of its canonical JSON). The
 //!   signature authorizes that request once.
 //!
-//! The signed message is `AEGIS-OWNER-V1\n<purpose>\n<nonce>\n<binding>`; the signature is
+//! The signed message is `AEGIS-OWNER-V2\n<purpose>\n<nonce>\n<binding>\n<summary>`. The
+//! summary is the custodian's one-line description of what the signature authorizes; the
+//! presence helper builds its Touch ID prompt from that line and nothing else, so a caller
+//! cannot show one action and have another signed. The signature is
 //! ECDSA P-256 with SHA-256, ASN.1 DER, as CryptoKit's `derRepresentation` produces it.
 
 use crate::error::{Code, Error, Result};
@@ -176,8 +179,21 @@ pub struct Challenge {
     pub expires_at: String,
 }
 
-fn message(purpose: Purpose, nonce: &str, binding: &str) -> String {
-    format!("AEGIS-OWNER-V1\n{}\n{nonce}\n{binding}", purpose.as_str())
+fn message(purpose: Purpose, nonce: &str, binding: &str, summary: &str) -> String {
+    format!(
+        "AEGIS-OWNER-V2\n{}\n{nonce}\n{binding}\n{summary}",
+        purpose.as_str()
+    )
+}
+
+/// One printable line of at most 200 characters: what the Touch ID prompt shows.
+fn one_line(summary: &str) -> String {
+    let s: String = summary
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(200)
+        .collect();
+    s.trim().to_string()
 }
 
 /// Binding of a step-up challenge: SHA-256 of the request's canonical JSON. serde_json
@@ -216,16 +232,17 @@ pub fn issue_challenge(
         rand::rng().fill_bytes(&mut b);
     }
     let nonce = hex::encode(b);
+    let summary = one_line(summary);
     let expires = now + time::Duration::seconds(CHALLENGE_TTL_SECS);
     reg.conn.execute(
         "INSERT INTO owner_challenges(nonce, purpose, binding, summary, created_at, expires_at) VALUES(?1,?2,?3,?4,?5,?6)",
         params![nonce, purpose.as_str(), binding, summary, crate::paths::fmt_ts(now), crate::paths::fmt_ts(expires)],
     )?;
     Ok(Challenge {
-        message: message(purpose, &nonce, binding),
+        message: message(purpose, &nonce, binding, &summary),
         nonce,
         purpose,
-        summary: summary.to_string(),
+        summary,
         expires_at: crate::paths::fmt_ts(expires),
     })
 }
@@ -241,15 +258,15 @@ pub fn verify(
     signature_b64: &str,
 ) -> Result<String> {
     let denied = || Error::denied("presence check failed");
-    let row: Option<(String, String, String, Option<String>)> = reg
+    let row: Option<(String, String, String, Option<String>, String)> = reg
         .conn
         .query_row(
-            "SELECT purpose, binding, expires_at, used_at FROM owner_challenges WHERE nonce=?1",
+            "SELECT purpose, binding, expires_at, used_at, summary FROM owner_challenges WHERE nonce=?1",
             [nonce],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let Some((p, b, exp, used)) = row else {
+    let Some((p, b, exp, used, summary)) = row else {
         return Err(denied());
     };
     // Consume before checking anything else: one attempt per challenge.
@@ -264,7 +281,7 @@ pub fn verify(
         return Err(Error::denied("the presence challenge expired; try again"));
     }
     let sig = B64.decode(signature_b64.trim()).map_err(|_| denied())?;
-    let msg = message(purpose, nonce, binding);
+    let msg = message(purpose, nonce, binding, &summary);
     let mut st = reg
         .conn
         .prepare("SELECT id, public_key FROM owner_keys WHERE revoked_at IS NULL")?;
@@ -450,6 +467,29 @@ mod tests {
         assert_eq!(authenticate(&reg, &s.token).unwrap().1, id);
         end_session(&reg, &s.token).unwrap();
         assert!(authenticate(&reg, &s.token).is_err());
+    }
+
+    /// The prompt line is signed: a signature over the same challenge with another summary
+    /// (what a caller would show to get something else approved) is refused.
+    #[test]
+    fn summary_is_part_of_the_signed_message() {
+        let reg = Registry::in_memory().unwrap();
+        let k = TestKey::new();
+        enroll(&reg, &k.public_b64(), KeyKind::Software, None).unwrap();
+        let c = issue_challenge(
+            &reg,
+            Purpose::StepUp,
+            "b1",
+            "Show the value of aegis://app/production/db\nsecond line",
+        )
+        .unwrap();
+        assert_eq!(c.message.lines().count(), 5);
+        assert_eq!(
+            c.message.lines().nth(4),
+            Some("Show the value of aegis://app/production/db second line")
+        );
+        let forged = c.message.replace("Show the value of", "Open");
+        assert!(verify(&reg, &c.nonce, Purpose::StepUp, "b1", &k.sign(&forged)).is_err());
     }
 
     #[test]
