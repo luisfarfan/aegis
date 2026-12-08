@@ -70,7 +70,7 @@ pub struct McpField {
     pub reference: String,
     /// `credential` (a detector or an Authorization header matched), `literal` (a plain
     /// value no detector recognizes), `interpolated` (`${VAR}`: the value lives elsewhere),
-    /// or `empty`.
+    /// `empty`, or `ambiguous` (another field of the file maps to the same ref; refused).
     pub holds: String,
     pub detector: Option<String>,
 }
@@ -114,14 +114,26 @@ fn mcp_fields(
                     serde_json::Value::Number(n) => n.to_string(),
                     _ => continue,
                 };
+                // A name made only of symbols still gets a stable, distinct ref.
+                let named = |x: &str| {
+                    let s = slug(x);
+                    if s.is_empty() {
+                        format!(
+                            "unnamed-{}",
+                            &crate::fingerprint::sha256_hex(x.as_bytes())[..8]
+                        )
+                    } else {
+                        s
+                    }
+                };
                 let name = if field == "headers" {
-                    format!("header-{}", slug(k))
+                    format!("header-{}", named(k))
                 } else {
-                    slug(k)
+                    named(k)
                 };
                 let reference = parse_ref(&format!(
                     "aegis://{namespace}/{environment}/mcp/{}/{name}",
-                    slug(srv)
+                    named(srv)
                 ))?
                 .to_uri();
                 let detector = classify::detect(&val).map(str::to_string).or_else(|| {
@@ -155,6 +167,18 @@ fn mcp_fields(
             }
         }
     }
+    // Two fields that slug to one ref (API_KEY and api-key, "my server" and "my-server")
+    // would silently become versions of each other: both are refused instead.
+    let mut uses = std::collections::HashMap::<String, usize>::new();
+    for (f, _) in &out {
+        *uses.entry(f.reference.clone()).or_default() += 1;
+    }
+    for (f, v) in out.iter_mut() {
+        if uses[&f.reference] > 1 {
+            f.holds = "ambiguous".into();
+            *v = None;
+        }
+    }
     Ok((out, canon))
 }
 
@@ -185,6 +209,12 @@ pub fn import_mcp(
             .iter()
             .find(|(f, _)| format!("{}:{}", f.server, f.field) == *want)
             .ok_or_else(|| Error::not_found(format!("{want} is not in {canon}")))?;
+        if found.0.holds == "ambiguous" {
+            return Err(Error::conflict(format!(
+                "{want} maps to {}, like another field of the file; rename one of them",
+                found.0.reference
+            )));
+        }
         if found.1.is_none() {
             return Err(Error::invalid(format!(
                 "{want} is {}: there is no value in the file to import",
@@ -362,5 +392,24 @@ mod tests {
         let f = dir.path().join("deep.json");
         std::fs::write(&f, "[".repeat(100_000)).unwrap();
         assert!(preview_mcp(&f, "ns", "development").is_err());
+    }
+
+    #[test]
+    fn mcp_slug_collisions_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("c.json");
+        std::fs::write(
+            &f,
+            r#"{"mcpServers":{"a":{"env":{"API_KEY":"x1","api-key":"x2","%%":"x3"}}}}"#,
+        )
+        .unwrap();
+        let p = preview_mcp(&f, "ns", "development").unwrap();
+        let holds: Vec<_> = p.iter().map(|x| x.holds.as_str()).collect();
+        assert_eq!(
+            holds.iter().filter(|h| **h == "ambiguous").count(),
+            2,
+            "{p:?}"
+        );
+        assert!(p.iter().any(|x| x.reference.contains("/unnamed-")), "{p:?}");
     }
 }
