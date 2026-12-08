@@ -13,6 +13,8 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-07
+
 ### Added
 
 - `aegis isolation setup|remove`: separate-user mode from the binary itself. It runs the
