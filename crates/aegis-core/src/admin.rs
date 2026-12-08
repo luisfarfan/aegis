@@ -655,3 +655,120 @@ pub fn read_secret_for_owner(
     );
     Ok(value)
 }
+
+// ---------------------------------------------------------------- destinations (ADR 0021)
+
+pub fn add_destination(
+    reg: &Registry,
+    reference: &str,
+    provider: &str,
+    item: &str,
+    via: Via,
+) -> Result<crate::destinations::Destination> {
+    require_human("add a destination")?;
+    let d = crate::destinations::add(reg, reference, provider, item, "human")?;
+    let _ = audit::record(
+        reg,
+        &Actor::human(),
+        "destination.add",
+        Some(&d.reference),
+        "ok",
+        json!({"provider": provider, "item": item, "via": via.as_str()}),
+    );
+    Ok(d)
+}
+
+pub fn remove_destination(
+    reg: &Registry,
+    provider: &str,
+    item: &str,
+    via: Via,
+) -> Result<crate::destinations::Destination> {
+    require_human("remove a destination")?;
+    let d = crate::destinations::remove(reg, provider, item)?;
+    let _ = audit::record(
+        reg,
+        &Actor::human(),
+        "destination.remove",
+        Some(&d.reference),
+        "ok",
+        json!({"provider": provider, "item": item, "via": via.as_str()}),
+    );
+    Ok(d)
+}
+
+/// Compare destinations with their sources. It reads values (to fingerprint them), so it
+/// is human-only, but it changes nothing.
+#[cfg(feature = "remote")]
+pub fn sync_plan(
+    reg: &Registry,
+    v: &Vault,
+    reference: Option<&str>,
+    provider: Option<&str>,
+) -> Result<Vec<crate::destinations::PlanItem>> {
+    require_human("compare destinations with their sources")?;
+    let fp = v.fingerprinter()?;
+    crate::destinations::plan(
+        reg,
+        crate::destinations::source(reg, v).as_mut(),
+        &fp,
+        reference,
+        provider,
+    )
+}
+
+/// Push sources to their destinations; every item is audited (`destination.push`).
+#[cfg(feature = "remote")]
+pub fn sync_apply(
+    reg: &Registry,
+    v: &Vault,
+    reference: Option<&str>,
+    provider: Option<&str>,
+    overwrite_conflicts: bool,
+    via: Via,
+) -> Result<Vec<crate::destinations::ApplyItem>> {
+    require_human("push values to destinations")?;
+    let fp = v.fingerprinter()?;
+    let out = crate::destinations::apply(
+        reg,
+        crate::destinations::source(reg, v).as_mut(),
+        &fp,
+        reference,
+        provider,
+        overwrite_conflicts,
+    )?;
+    for o in &out {
+        let _ = audit::record(
+            reg,
+            &Actor::human(),
+            "destination.push",
+            Some(&o.reference),
+            if o.outcome == "error" { "error" } else { "ok" },
+            json!({"provider": o.provider, "item": o.item, "before": o.before, "outcome": o.outcome,
+                "overwrite_conflicts": overwrite_conflicts, "via": via.as_str()}),
+        );
+    }
+    Ok(out)
+}
+
+#[cfg(not(feature = "remote"))]
+pub fn sync_plan(
+    _: &Registry,
+    _: &Vault,
+    _: Option<&str>,
+    _: Option<&str>,
+) -> Result<Vec<crate::destinations::PlanItem>> {
+    Err(without_providers())
+}
+
+#[cfg(not(feature = "remote"))]
+pub fn sync_apply(
+    _: &Registry,
+    _: &Vault,
+    _: Option<&str>,
+    _: Option<&str>,
+    _: bool,
+    _: Via,
+) -> Result<Vec<crate::destinations::ApplyItem>> {
+    Err(without_providers())
+}

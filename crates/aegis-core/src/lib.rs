@@ -7,6 +7,7 @@ pub mod audit;
 pub mod backup;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
+pub mod destinations;
 pub mod devices;
 pub mod discovery;
 pub mod error;

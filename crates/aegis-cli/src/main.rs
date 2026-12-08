@@ -517,6 +517,8 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             argv,
         } => cmd_run(ctx, env, profile, project, manifest, dry_run, connect, argv),
         Command::Providers(c) => cmd_providers(ctx, c),
+        Command::Dest(c) => cmd_dest(ctx, c),
+        Command::Sync(c) => cmd_sync(ctx, c),
         Command::Doctor {
             connect: Some(socket),
         } => {
@@ -1651,6 +1653,138 @@ fn doctor_connect(socket: &Path) -> Vec<aegis_core::ops::Check> {
         _ => v.push(c("session", Some(false), "no answer".into())),
     }
     v
+}
+
+fn cmd_dest(ctx: &Ctx, c: DestCmd) -> Result<i32> {
+    let reg = ctx.reg()?;
+    match c {
+        DestCmd::Add {
+            reference,
+            provider,
+            item,
+        } => {
+            let d = aegis_core::admin::add_destination(&reg, &reference, &provider, &item, VIA)?;
+            ctx.emit(&d, |d| {
+                println!(
+                    "{} will be deployed to {}:{} (run `aegis sync plan`, then `aegis sync apply`)",
+                    d.reference, d.provider, d.item
+                )
+            })?;
+        }
+        DestCmd::List {
+            reference,
+            provider,
+        } => {
+            let ds =
+                aegis_core::destinations::list(&reg, reference.as_deref(), provider.as_deref())?;
+            ctx.emit(&ds, |ds| {
+                if ds.is_empty() {
+                    println!("no destinations");
+                }
+                for d in ds {
+                    println!(
+                        "{}  ->  {}:{}  [{}{}]",
+                        d.reference,
+                        d.provider,
+                        d.item,
+                        d.status,
+                        d.pushed_at
+                            .as_deref()
+                            .map(|t| format!(", last push {t}"))
+                            .unwrap_or_default()
+                    );
+                }
+            })?;
+        }
+        DestCmd::Remove { provider, item } => {
+            let d = aegis_core::admin::remove_destination(&reg, &provider, &item, VIA)?;
+            ctx.emit(&d, |d| {
+                println!(
+                    "{}:{} is no longer tracked; its value stays there",
+                    d.provider, d.item
+                )
+            })?;
+        }
+    }
+    Ok(0)
+}
+
+fn cmd_sync(ctx: &Ctx, c: SyncCmd) -> Result<i32> {
+    let reg = ctx.reg()?;
+    match c {
+        SyncCmd::Plan {
+            reference,
+            provider,
+        } => {
+            human_guard("aegis sync plan")?;
+            let v = ctx.vault()?;
+            let plan =
+                aegis_core::admin::sync_plan(&reg, &v, reference.as_deref(), provider.as_deref())?;
+            ctx.emit(&plan, |p| {
+                if p.is_empty() {
+                    println!("no destinations");
+                }
+                for i in p {
+                    println!(
+                        "{:<9} {}  ->  {}:{}  {}",
+                        serde_json::to_value(i.state)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_string))
+                            .unwrap_or_default(),
+                        i.destination.reference,
+                        i.destination.provider,
+                        i.destination.item,
+                        i.detail
+                    );
+                }
+            })?;
+            Ok(0)
+        }
+        SyncCmd::Apply {
+            reference,
+            provider,
+            overwrite_conflicts,
+            yes,
+        } => {
+            human_guard("aegis sync apply")?;
+            let scope = match (&reference, &provider) {
+                (Some(r), Some(p)) => format!("{p} destinations of {r}"),
+                (Some(r), None) => format!("every destination of {r}"),
+                (None, Some(p)) => format!("every {p} destination"),
+                (None, None) => "every destination".into(),
+            };
+            confirm(
+                &format!(
+                    "Push source values to {scope}{}?",
+                    if overwrite_conflicts {
+                        ", replacing values changed upstream"
+                    } else {
+                        ""
+                    }
+                ),
+                yes,
+            )?;
+            let v = ctx.vault()?;
+            let out = aegis_core::admin::sync_apply(
+                &reg,
+                &v,
+                reference.as_deref(),
+                provider.as_deref(),
+                overwrite_conflicts,
+                VIA,
+            )?;
+            let failed = out.iter().any(|o| o.outcome == "error");
+            ctx.emit(&out, |o| {
+                for i in o {
+                    println!(
+                        "{:<7} {}  ->  {}:{}  {}",
+                        i.outcome, i.reference, i.provider, i.item, i.detail
+                    );
+                }
+            })?;
+            Ok(if failed { 1 } else { 0 })
+        }
+    }
 }
 
 fn cmd_providers(ctx: &Ctx, c: ProvidersCmd) -> Result<i32> {

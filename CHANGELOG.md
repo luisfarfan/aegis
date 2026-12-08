@@ -34,6 +34,15 @@ are the public interface. A breaking change to any of them requires a new major 
   - `aegis owner init|register|keys|revoke|status|reveal|copy|put`.
   - The `aegis-presence` helper on macOS.
   - `aegis isolation setup --owner-user`.
+- Destinations and sync (ADR 0021):
+  - `aegis dest add|list|remove` declares where a ref's value is deployed: SSM, Secrets
+    Manager, GitHub repository or environment secrets (sealed box), Cloudflare Worker
+    secrets.
+  - `aegis sync plan` reports `in_sync`, `drift`, `missing`, `unknown` (write-only) or
+    `conflict` from keyed fingerprints.
+  - `aegis sync apply` pushes values from their one source. Values changed upstream are
+    replaced only with `--overwrite-conflicts`. Nothing is deleted at a destination.
+  - Studio adds a Destinations section to each secret.
 - Studio:
   - works in separate-user mode through the owner plane;
   - new secret, new value, show, copy (clipboard only), restore a version, delete;

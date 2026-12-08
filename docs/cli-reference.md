@@ -28,6 +28,8 @@ Commands:
   example      Generate a .env.example (names and non-secret defaults only)
   run          Run a command with the resolved environment injected
   providers    Provider adapters
+  dest         Where a ref's value is deployed (SSM, Secrets Manager, GitHub, Cloudflare)
+  sync         Compare destinations with their sources, and push values to them
   doctor       Check installation, permissions and isolation
   key          Vault identity management
   backup       Create an encrypted backup (the identity is never included)
@@ -940,6 +942,140 @@ Options:
                      ~/.local/share/aegis) [env: AEGIS_HOME=]
   -h, --help         Print help
   -V, --version      Print version
+```
+
+## `aegis dest`
+
+```text
+Where a ref's value is deployed (SSM, Secrets Manager, GitHub, Cloudflare)
+
+Usage: aegis dest [OPTIONS] <COMMAND>
+
+Commands:
+  add     Deploy a ref's value to a provider item (nothing is pushed until `sync apply`)
+  list    Destinations and the result of their last push
+  remove  Stop tracking a destination (its value stays where it is)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis dest add`
+
+```text
+Deploy a ref's value to a provider item (nothing is pushed until `sync apply`)
+
+Usage: aegis dest add [OPTIONS] --provider <PROVIDER> --item <ITEM> <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --json                 Machine-readable JSON output
+      --provider <PROVIDER>  
+      --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                             ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --item <ITEM>          SSM parameter name, Secrets Manager secret name,
+                             `actions/secrets/NAME`, `environments/ENV/secrets/NAME` (GitHub) or
+                             `SCRIPT/secrets/NAME` (Cloudflare)
+  -h, --help                 Print help
+  -V, --version              Print version
+```
+
+### `aegis dest list`
+
+```text
+Destinations and the result of their last push
+
+Usage: aegis dest list [OPTIONS]
+
+Options:
+      --json                 Machine-readable JSON output
+      --ref <REF>            
+      --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                             ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --provider <PROVIDER>  
+  -h, --help                 Print help
+  -V, --version              Print version
+```
+
+### `aegis dest remove`
+
+```text
+Stop tracking a destination (its value stays where it is)
+
+Usage: aegis dest remove [OPTIONS] --provider <PROVIDER> --item <ITEM>
+
+Options:
+      --json                 Machine-readable JSON output
+      --provider <PROVIDER>  
+      --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                             ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --item <ITEM>          
+  -h, --help                 Print help
+  -V, --version              Print version
+```
+
+## `aegis sync`
+
+```text
+Compare destinations with their sources, and push values to them
+
+Usage: aegis sync [OPTIONS] <COMMAND>
+
+Commands:
+  plan   Read-only: in_sync | drift | missing | unknown (write-only) | conflict, per destination
+  apply  Push the source value to destinations in drift or missing
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis sync plan`
+
+```text
+Read-only: in_sync | drift | missing | unknown (write-only) | conflict, per destination
+
+Usage: aegis sync plan [OPTIONS]
+
+Options:
+      --json                 Machine-readable JSON output
+      --ref <REF>            
+      --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                             ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --provider <PROVIDER>  
+  -h, --help                 Print help
+  -V, --version              Print version
+```
+
+### `aegis sync apply`
+
+```text
+Push the source value to destinations in drift or missing
+
+Usage: aegis sync apply [OPTIONS]
+
+Options:
+      --json                 Machine-readable JSON output
+      --ref <REF>            
+      --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                             ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --provider <PROVIDER>  
+      --overwrite-conflicts  Also replace values changed at the destination after AEGIS pushed, or
+                             there before
+      --yes                  
+  -h, --help                 Print help
+  -V, --version              Print version
 ```
 
 ## `aegis doctor`
