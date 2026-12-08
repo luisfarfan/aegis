@@ -165,6 +165,24 @@ jobs:
         working-directory: studio
         run: npx tauri build --bundles app --ci
 
+  owner-plane:
+    name: owner plane (macOS, presence-signed requests end to end)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain (rust-toolchain.toml)
+        run: |
+          for i in 1 2 3 4 5; do rustup toolchain install && break; echo "retry $i"; sleep $((i * 10)); done
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: the Secure Enclave helper compiles
+        run: swiftc -O -o "$RUNNER_TEMP/aegis-presence" presence/macos/aegis-presence.swift
+      - name: owner plane end to end (software test signer; Touch ID itself needs a person)
+        run: |
+          cargo build --locked -p aegis-cli
+          lab/owner/e2e.sh target/debug/aegis
+
   studio-linux:
     name: studio (linux, UI flows + native WebDriver)
     runs-on: ubuntu-24.04

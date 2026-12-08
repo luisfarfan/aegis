@@ -26,6 +26,12 @@ d="$DIST/$NAME"; rm -rf "$d" "$d.tar.gz"; mkdir -p "$d/completions" "$d/isolatio
 cp "$BIN" "$d/aegis"
 cp LICENSE README.md THIRD_PARTY_NOTICES.md CHANGELOG.md SECURITY.md "$d/"
 cp lab/isolation/setup-macos.sh lab/isolation/setup-linux.sh "$d/isolation/"
+# macOS: the Secure Enclave presence helper of the owner plane (ADR 0019). It must sit next
+# to `aegis` (or in /usr/local/bin) for `aegis owner` and Studio to find it.
+if [ "$(uname -s)" = Darwin ]; then
+  swiftc -O -module-cache-path "${TMPDIR:-/tmp}/aegis-swift-cache" \
+    -o "$d/aegis-presence" presence/macos/aegis-presence.swift
+fi
 # `completions` is a human command: it refuses to run under agent markers.
 MARKERS=(AEGIS_SESSION_TOKEN AEGIS_AGENT AI_AGENT CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID
   CLAUDE_PID CODEX_SANDBOX CODEX_SANDBOX_NETWORK_DISABLED GEMINI_CLI CURSOR_AGENT)
