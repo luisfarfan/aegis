@@ -1,12 +1,13 @@
 # gitleaks configuration for the AEGIS repository.
 # Extends the default ruleset. The allowlist covers ONLY synthetic test data:
 #  * AEGIS-CANARY-* values generated for the certification lab and unit tests, and
-#  * deliberately fake credential shapes used to test the detectors.
+#  * deliberately fake credential shapes used to test the detectors, and
+#  * one dependency-name line in Cargo.lock that the generic rule misreads (below).
 # Build outputs and the generated lab are excluded (they are git-ignored and synthetic).
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "synthetic canaries and detector fixtures"
 regexes = [
   '''AEGIS-CANARY-[A-Za-z0-9]+''',
@@ -21,3 +22,12 @@ paths = [
   '''^studio/dist/''',
   '''^studio/test-results/''',
 ]
+
+# Cargo.lock lists package names, versions and registry checksums, never credentials.
+# The generic-api-key rule reads the `crypto_secretbox` dependency name (a crate used for
+# GitHub's sealed box) as a key and the next package name as its value. This entry covers
+# only that exact line shape (no path rule: a global path entry would skip whole files).
+[[allowlists]]
+description = "crypto_secretbox dependency name in Cargo.lock"
+regexTarget = "match"
+regexes = ['''crypto_secretbox",\s*"''']
