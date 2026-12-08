@@ -204,6 +204,168 @@ pub async fn sm_read(cfg: &ProviderConfig, id: &str) -> Result<SecretValue> {
     Err(Error::not_found("secret has no value"))
 }
 
+// ---------------------------------------------------------------- destinations (ADR 0021)
+
+fn utf8(v: &SecretValue, what: &str) -> Result<String> {
+    v.expose_str().map(str::to_string).ok_or_else(|| {
+        Error::unsupported(format!(
+            "{what} stores text: binary values cannot be pushed there"
+        ))
+    })
+}
+
+/// What an SSM parameter holds now (`None`: it does not exist).
+pub async fn ssm_state(cfg: &ProviderConfig, name: &str) -> Result<Option<(SecretValue, i64)>> {
+    let ProviderConfig::AwsSsm {
+        profile,
+        region,
+        path_prefix,
+        endpoint_url,
+    } = cfg
+    else {
+        unreachable!()
+    };
+    if !name.starts_with(path_prefix.as_str()) {
+        return Err(Error::denied(format!(
+            "{name} is outside the authorized path {path_prefix}"
+        )));
+    }
+    let client = aws_sdk_ssm::Client::new(&sdk_config(profile, region, endpoint_url).await);
+    match client
+        .get_parameter()
+        .name(name)
+        .with_decryption(true)
+        .send()
+        .await
+    {
+        Ok(r) => {
+            let p = r
+                .parameter()
+                .ok_or_else(|| Error::not_found("parameter has no value"))?;
+            Ok(Some((
+                SecretValue::from_str_value(p.value().unwrap_or_default()),
+                p.version(),
+            )))
+        }
+        Err(e)
+            if e.as_service_error()
+                .is_some_and(|s| s.is_parameter_not_found()) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(sdk_err("aws-ssm")(e)),
+    }
+}
+
+/// Write an SSM SecureString (created or overwritten); returns the new version.
+pub async fn ssm_write(cfg: &ProviderConfig, name: &str, value: &SecretValue) -> Result<i64> {
+    let ProviderConfig::AwsSsm {
+        profile,
+        region,
+        path_prefix,
+        endpoint_url,
+    } = cfg
+    else {
+        unreachable!()
+    };
+    if !name.starts_with(path_prefix.as_str()) {
+        return Err(Error::denied(format!(
+            "{name} is outside the authorized path {path_prefix}"
+        )));
+    }
+    let text = zeroize::Zeroizing::new(utf8(value, "SSM")?);
+    let client = aws_sdk_ssm::Client::new(&sdk_config(profile, region, endpoint_url).await);
+    let r = client
+        .put_parameter()
+        .name(name)
+        .value(text.as_str())
+        .r#type(aws_sdk_ssm::types::ParameterType::SecureString)
+        .overwrite(true)
+        .send()
+        .await
+        .map_err(sdk_err("aws-ssm"))?;
+    Ok(r.version())
+}
+
+/// What a Secrets Manager secret holds now (`None`: it does not exist).
+pub async fn sm_state(cfg: &ProviderConfig, id: &str) -> Result<Option<SecretValue>> {
+    match sm_client(cfg, id)
+        .await?
+        .get_secret_value()
+        .secret_id(id)
+        .send()
+        .await
+    {
+        Ok(r) => {
+            if let Some(s) = r.secret_string() {
+                return Ok(Some(SecretValue::from_str_value(s)));
+            }
+            Ok(r.secret_binary()
+                .map(|b| SecretValue::new(b.as_ref().to_vec())))
+        }
+        Err(e)
+            if e.as_service_error()
+                .is_some_and(|s| s.is_resource_not_found_exception()) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(sdk_err("aws-secrets-manager")(e)),
+    }
+}
+
+async fn sm_client(cfg: &ProviderConfig, id: &str) -> Result<aws_sdk_secretsmanager::Client> {
+    let ProviderConfig::AwsSecretsManager {
+        profile,
+        region,
+        name_prefix,
+        endpoint_url,
+    } = cfg
+    else {
+        unreachable!()
+    };
+    if let Some(p) = name_prefix
+        && !id.starts_with(p.as_str())
+    {
+        return Err(Error::denied(format!(
+            "{id} is outside the authorized prefix {p}"
+        )));
+    }
+    Ok(aws_sdk_secretsmanager::Client::new(
+        &sdk_config(profile, region, endpoint_url).await,
+    ))
+}
+
+/// Store a new value in a Secrets Manager secret, creating the secret if it does not exist.
+pub async fn sm_write(cfg: &ProviderConfig, id: &str, value: &SecretValue) -> Result<()> {
+    let c = sm_client(cfg, id).await?;
+    let put = match value.expose_str() {
+        Some(t) => c.put_secret_value().secret_id(id).secret_string(t),
+        None => c.put_secret_value().secret_id(id).secret_binary(
+            aws_sdk_secretsmanager::primitives::Blob::new(value.expose().to_vec()),
+        ),
+    };
+    match put.send().await {
+        Ok(_) => Ok(()),
+        Err(e)
+            if e.as_service_error()
+                .is_some_and(|s| s.is_resource_not_found_exception()) =>
+        {
+            let create = match value.expose_str() {
+                Some(t) => c.create_secret().name(id).secret_string(t),
+                None => c.create_secret().name(id).secret_binary(
+                    aws_sdk_secretsmanager::primitives::Blob::new(value.expose().to_vec()),
+                ),
+            };
+            create
+                .send()
+                .await
+                .map(|_| ())
+                .map_err(sdk_err("aws-secrets-manager"))
+        }
+        Err(e) => Err(sdk_err("aws-secrets-manager")(e)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testkit::{Response, start};

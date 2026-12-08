@@ -1,5 +1,6 @@
-//! HTTP-based adapters: GitHub, Cloudflare, OpenBao. Read-only (metadata + authorized
-//! reads where the platform allows them). Credentials come from environment variables
+//! HTTP-based adapters: GitHub, Cloudflare, OpenBao. Metadata and authorized reads where the
+//! platform allows them, and pushes to declared destinations (ADR 0021): GitHub Actions
+//! secrets and Cloudflare Worker secrets. Credentials come from environment variables
 //! named in the provider config — they are never stored by AEGIS.
 
 use super::{ItemMeta, ProviderConfig, infer_env};
@@ -562,6 +563,254 @@ pub async fn openbao_revoke(cfg: &ProviderConfig, lease_id: &str) -> Result<()> 
         ));
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- destinations (ADR 0021)
+
+/// Send a request; return the status and body (bounded). Never surfaces upstream bodies in
+/// errors.
+async fn send(rb: reqwest::RequestBuilder, what: &str) -> Result<(u16, Vec<u8>)> {
+    let mut resp = rb.send().await.map_err(|e| {
+        Error::new(
+            Code::Provider,
+            format!(
+                "{what}: request failed ({})",
+                if e.is_timeout() {
+                    "timeout"
+                } else if e.is_connect() {
+                    "connect"
+                } else {
+                    "transport"
+                }
+            ),
+        )
+    })?;
+    let status = resp.status().as_u16();
+    let mut body = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| Error::new(Code::Provider, format!("{what}: body read failed")))?
+    {
+        body.extend_from_slice(&chunk);
+        if body.len() > MAX_BODY {
+            return Err(Error::new(
+                Code::Provider,
+                format!("{what}: response too large"),
+            ));
+        }
+    }
+    Ok((status, body))
+}
+
+fn http_err(what: &str, status: u16) -> Error {
+    Error::new(Code::Provider, format!("{what}: HTTP {status}"))
+}
+
+/// Secret names GitHub and Cloudflare accept: letters, digits, underscore.
+fn secret_name(n: &str) -> Result<&str> {
+    if n.is_empty()
+        || n.len() > 200
+        || n.starts_with(|c: char| c.is_ascii_digit())
+        || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(Error::invalid(format!(
+            "invalid secret name '{n}': letters, digits and _ only, not starting with a digit"
+        )));
+    }
+    Ok(n)
+}
+
+/// `actions/secrets/NAME` or `environments/ENV/secrets/NAME` → (collection URL, name).
+/// Repository scope only: organization secrets also carry a visibility list, which AEGIS
+/// does not manage.
+fn gh_secret_url(cfg: &ProviderConfig, item: &str) -> Result<(String, String)> {
+    let (base, owner, repo) = gh(cfg);
+    let repo = repo.ok_or_else(|| {
+        Error::unsupported(
+            "pushing to organization secrets is not supported; add a provider with `repo` set",
+        )
+    })?;
+    let scope = format!("{base}/repos/{}/{}", seg(&owner)?, seg(&repo)?);
+    let parts: Vec<&str> = item.split('/').collect();
+    match parts.as_slice() {
+        ["actions", "secrets", n] => Ok((
+            format!("{scope}/actions/secrets"),
+            secret_name(n)?.to_string(),
+        )),
+        ["environments", env, "secrets", n] => Ok((
+            format!("{scope}/environments/{}/secrets", seg(env)?),
+            secret_name(n)?.to_string(),
+        )),
+        _ => Err(Error::invalid(
+            "GitHub destinations look like actions/secrets/NAME or environments/ENV/secrets/NAME",
+        )),
+    }
+}
+
+fn gh_req(
+    c: &reqwest::Client,
+    m: reqwest::Method,
+    url: String,
+    tok: &str,
+) -> reqwest::RequestBuilder {
+    c.request(m, url)
+        .bearer_auth(tok)
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+}
+
+/// Whether a GitHub Actions secret exists, and when it was last updated. GitHub never
+/// returns its value.
+pub async fn github_secret_state(
+    cfg: &ProviderConfig,
+    item: &str,
+) -> Result<Option<Option<String>>> {
+    let (coll, name) = gh_secret_url(cfg, item)?;
+    let tok = token(cfg)?;
+    let (st, body) = send(
+        gh_req(
+            &client()?,
+            reqwest::Method::GET,
+            format!("{coll}/{name}"),
+            &tok,
+        ),
+        "github",
+    )
+    .await?;
+    match st {
+        200 => Ok(Some(
+            serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v["updated_at"].as_str().map(str::to_string)),
+        )),
+        404 => Ok(None),
+        s => Err(http_err("github", s)),
+    }
+}
+
+/// Encrypt `value` to the repository (or environment) public key with a libsodium sealed
+/// box and store it. GitHub decrypts it only inside Actions runs.
+pub async fn github_secret_write(
+    cfg: &ProviderConfig,
+    item: &str,
+    value: &SecretValue,
+) -> Result<()> {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let text = value.expose_str().ok_or_else(|| {
+        Error::unsupported("GitHub secrets hold text: binary values cannot be pushed there")
+    })?;
+    let (coll, name) = gh_secret_url(cfg, item)?;
+    let tok = token(cfg)?;
+    let c = client()?;
+    let key = get_json(
+        gh_req(&c, reqwest::Method::GET, format!("{coll}/public-key"), &tok),
+        "github",
+    )
+    .await?;
+    let key_id = key["key_id"]
+        .as_str()
+        .ok_or_else(|| Error::new(Code::Provider, "github: no public key id"))?;
+    let raw = key["key"]
+        .as_str()
+        .and_then(|k| b64.decode(k).ok())
+        .and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok())
+        .ok_or_else(|| Error::new(Code::Provider, "github: invalid public key"))?;
+    let sealed = crypto_box::PublicKey::from_bytes(raw)
+        .seal(&mut crypto_box::aead::OsRng, text.as_bytes())
+        .map_err(|_| Error::internal("cannot encrypt for GitHub"))?;
+    let body = serde_json::json!({"encrypted_value": b64.encode(sealed), "key_id": key_id});
+    let (st, _) = send(
+        gh_req(&c, reqwest::Method::PUT, format!("{coll}/{name}"), &tok).json(&body),
+        "github",
+    )
+    .await?;
+    match st {
+        201 | 204 => Ok(()),
+        s => Err(http_err("github", s)),
+    }
+}
+
+/// `SCRIPT/secrets/NAME` → (secrets collection URL, name).
+fn cf_secret_url(cfg: &ProviderConfig, item: &str) -> Result<(String, String)> {
+    let ProviderConfig::Cloudflare {
+        account_id,
+        api_base,
+        ..
+    } = cfg
+    else {
+        unreachable!()
+    };
+    let base = api_base
+        .clone()
+        .unwrap_or_else(|| "https://api.cloudflare.com/client/v4".into())
+        .trim_end_matches('/')
+        .to_string();
+    match item.split('/').collect::<Vec<_>>().as_slice() {
+        [script, "secrets", n] => Ok((
+            format!(
+                "{base}/accounts/{}/workers/scripts/{}/secrets",
+                seg(account_id)?,
+                seg(script)?
+            ),
+            secret_name(n)?.to_string(),
+        )),
+        _ => Err(Error::invalid(
+            "Cloudflare destinations look like SCRIPT/secrets/NAME",
+        )),
+    }
+}
+
+/// Whether a Worker secret exists. Cloudflare never returns its value.
+pub async fn cloudflare_secret_state(
+    cfg: &ProviderConfig,
+    item: &str,
+) -> Result<Option<Option<String>>> {
+    let (coll, name) = cf_secret_url(cfg, item)?;
+    let tok = token(cfg)?;
+    let (st, _) = send(
+        client()?.get(format!("{coll}/{name}")).bearer_auth(&*tok),
+        "cloudflare",
+    )
+    .await?;
+    match st {
+        200 => Ok(Some(None)),
+        404 => Ok(None),
+        s => Err(http_err("cloudflare", s)),
+    }
+}
+
+/// Create or replace a Worker secret (`secret_text`).
+pub async fn cloudflare_secret_write(
+    cfg: &ProviderConfig,
+    item: &str,
+    value: &SecretValue,
+) -> Result<()> {
+    let text = value.expose_str().ok_or_else(|| {
+        Error::unsupported(
+            "Cloudflare Worker secrets hold text: binary values cannot be pushed there",
+        )
+    })?;
+    let (coll, name) = cf_secret_url(cfg, item)?;
+    let tok = token(cfg)?;
+    let body = Zeroizing::new(
+        serde_json::to_vec(&serde_json::json!({"name": name, "text": text, "type": "secret_text"}))
+            .map_err(|_| Error::internal("cannot encode request"))?,
+    );
+    let (st, _) = send(
+        client()?
+            .put(coll)
+            .bearer_auth(&*tok)
+            .header("content-type", "application/json")
+            .body(body.to_vec()),
+        "cloudflare",
+    )
+    .await?;
+    match st {
+        200 | 201 => Ok(()),
+        s => Err(http_err("cloudflare", s)),
+    }
 }
 
 #[cfg(test)]
