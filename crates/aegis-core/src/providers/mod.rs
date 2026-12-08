@@ -18,7 +18,6 @@ pub mod testkit;
 use crate::error::{Error, Result};
 use crate::registry::Registry;
 use crate::registry::model::normalize_env;
-#[cfg(feature = "remote")]
 use crate::secret::SecretValue;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -206,35 +205,50 @@ pub fn capabilities(kind: &str) -> CapabilityReport {
         },
         "aws-ssm" => CapabilityReport {
             kind: "aws-ssm",
-            capabilities: c(true, true, cfg!(feature = "aws"), false, false),
+            capabilities: Capabilities {
+                write: cfg!(feature = "aws"),
+                ..c(true, true, cfg!(feature = "aws"), false, false)
+            },
             notes: vec![
                 "DescribeParameters for metadata (no decryption)",
                 "GetParameter WithDecryption only on authorized read",
-                "write/rotate not implemented in v1",
+                "destinations: PutParameter SecureString (`aegis sync apply`)",
             ],
         },
         "aws-secrets-manager" => CapabilityReport {
             kind: "aws-secrets-manager",
-            capabilities: c(true, true, cfg!(feature = "aws"), false, false),
+            capabilities: Capabilities {
+                write: cfg!(feature = "aws"),
+                ..c(true, true, cfg!(feature = "aws"), false, false)
+            },
             notes: vec![
                 "ListSecrets for metadata",
                 "GetSecretValue only on authorized read",
-                "rotation is AWS-managed; not triggered by AEGIS v1",
+                "destinations: PutSecretValue, CreateSecret when missing (`aegis sync apply`)",
+                "rotation is AWS-managed; AEGIS does not trigger it",
             ],
         },
         "github" => CapabilityReport {
             kind: "github",
-            capabilities: c(true, true, false, false, false),
+            capabilities: Capabilities {
+                write: true,
+                ..c(true, true, false, false, false)
+            },
             notes: vec![
                 "Actions secrets are write-only: GitHub's API never returns secret values",
+                "destinations: repository and environment secrets, sealed to the repository key",
                 "variables are readable but are not secrets",
             ],
         },
         "cloudflare" => CapabilityReport {
             kind: "cloudflare",
-            capabilities: c(true, true, false, false, false),
+            capabilities: Capabilities {
+                write: true,
+                ..c(true, true, false, false, false)
+            },
             notes: vec![
                 "Worker secrets are write-only: names and binding types only",
+                "destinations: Worker secrets (secret_text)",
                 "plain-text vars are readable metadata",
             ],
         },
@@ -605,6 +619,85 @@ pub async fn read(cfg: &ProviderConfig, external_id: &str) -> Result<SecretValue
     }
 }
 
+/// What a destination holds now (ADR 0021).
+pub enum Remote {
+    /// The item does not exist.
+    Missing,
+    /// The provider returned the current value (used only to compare fingerprints).
+    Value {
+        value: SecretValue,
+        version: Option<i64>,
+    },
+    /// The item exists but the provider never returns values (GitHub, Cloudflare).
+    WriteOnly { updated_at: Option<String> },
+}
+
+/// Read the state of a destination item.
+#[cfg(feature = "remote")]
+pub async fn remote_state(cfg: &ProviderConfig, item: &str) -> Result<Remote> {
+    let write_only = |o: Option<Option<String>>| match o {
+        None => Remote::Missing,
+        Some(updated_at) => Remote::WriteOnly { updated_at },
+    };
+    match cfg {
+        ProviderConfig::Github { .. } => http::github_secret_state(cfg, item).await.map(write_only),
+        ProviderConfig::Cloudflare { .. } => http::cloudflare_secret_state(cfg, item)
+            .await
+            .map(write_only),
+        #[cfg(feature = "aws")]
+        ProviderConfig::AwsSsm { .. } => Ok(match aws::ssm_state(cfg, item).await? {
+            None => Remote::Missing,
+            Some((value, v)) => Remote::Value {
+                value,
+                version: Some(v),
+            },
+        }),
+        #[cfg(feature = "aws")]
+        ProviderConfig::AwsSecretsManager { .. } => Ok(match aws::sm_state(cfg, item).await? {
+            None => Remote::Missing,
+            Some(value) => Remote::Value {
+                value,
+                version: None,
+            },
+        }),
+        other => Err(Error::unsupported(format!(
+            "{} cannot be a destination{}",
+            other.kind(),
+            if matches!(
+                other,
+                ProviderConfig::AwsSsm { .. } | ProviderConfig::AwsSecretsManager { .. }
+            ) {
+                " in this build (feature `aws`)"
+            } else {
+                ""
+            }
+        ))),
+    }
+}
+
+/// Push a value to a destination item; returns the provider's new version when it has one.
+#[cfg(feature = "remote")]
+pub async fn push(cfg: &ProviderConfig, item: &str, value: &SecretValue) -> Result<Option<i64>> {
+    match cfg {
+        ProviderConfig::Github { .. } => http::github_secret_write(cfg, item, value)
+            .await
+            .map(|_| None),
+        ProviderConfig::Cloudflare { .. } => http::cloudflare_secret_write(cfg, item, value)
+            .await
+            .map(|_| None),
+        #[cfg(feature = "aws")]
+        ProviderConfig::AwsSsm { .. } => aws::ssm_write(cfg, item, value).await.map(Some),
+        #[cfg(feature = "aws")]
+        ProviderConfig::AwsSecretsManager { .. } => {
+            aws::sm_write(cfg, item, value).await.map(|_| None)
+        }
+        other => Err(Error::unsupported(format!(
+            "{} cannot be a destination",
+            other.kind()
+        ))),
+    }
+}
+
 /// Connectivity check: list with a tiny budget.
 #[cfg(feature = "remote")]
 pub async fn check(cfg: &ProviderConfig) -> Result<usize> {
@@ -640,20 +733,19 @@ mod tests {
     fn capabilities_are_honest() {
         assert!(!capabilities("github").capabilities.read);
         assert!(!capabilities("cloudflare").capabilities.read);
-        for k in [
-            "github",
-            "cloudflare",
-            "aws-ssm",
-            "aws-secrets-manager",
-            "openbao",
-            "dotenv",
-            "sops",
+        // write = can be a sync destination (ADR 0021); nothing rotates
+        for (k, write) in [
+            ("github", true),
+            ("cloudflare", true),
+            ("aws-ssm", cfg!(feature = "aws")),
+            ("aws-secrets-manager", cfg!(feature = "aws")),
+            ("openbao", false),
+            ("dotenv", false),
+            ("sops", false),
         ] {
             let c = capabilities(k).capabilities;
-            assert!(
-                !c.write && !c.rotate,
-                "{k} must not claim write/rotate in v1"
-            );
+            assert_eq!(c.write, write, "{k} write");
+            assert!(!c.rotate, "{k} must not claim rotate");
         }
         assert_eq!(
             infer_env("/proxima/prod/api/key").as_deref(),
