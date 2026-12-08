@@ -186,3 +186,104 @@ impl OwnerClient {
         })
     }
 }
+
+impl OwnerClient {
+    /// Log in when needed, run `req`, and log in again once if the session expired or the
+    /// custodian forgot it (a restart): the long-running client of Studio.
+    pub fn request(&mut self, req: Req, sign: &Signer) -> Result<serde_json::Value, String> {
+        if !self.logged_in() {
+            self.login(sign)?;
+        }
+        match self.call(req.clone(), sign) {
+            Err(m) if is_session_error(&m) => {
+                self.token = None;
+                self.login(sign)?;
+                self.call(req, sign)
+            }
+            r => r,
+        }
+    }
+}
+
+/// Errors after which a new session (one more presence confirmation) may succeed.
+pub fn is_session_error(message: &str) -> bool {
+    message == "not an owner session" || message.starts_with("the owner session expired")
+}
+
+// ------------------------------------------------------------------ presence helper
+
+/// Default owner-plane socket of separate-user installations.
+#[cfg(target_os = "macos")]
+pub const DEFAULT_OWNER_SOCKET: &str = "/var/aegis-run/owner.sock";
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_OWNER_SOCKET: &str = "/run/aegis/owner.sock";
+
+/// `AEGIS_OWNER_SOCKET`, else the default path.
+pub fn owner_socket() -> PathBuf {
+    std::env::var_os("AEGIS_OWNER_SOCKET")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_OWNER_SOCKET))
+}
+
+/// The owner's presence key file: `$XDG_CONFIG_HOME/aegis/owner-presence.key`, else
+/// `~/.config/aegis/owner-presence.key`.
+pub fn key_file() -> Result<PathBuf, String> {
+    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(x) => PathBuf::from(x),
+        None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(".config"),
+    };
+    Ok(base.join("aegis").join("owner-presence.key"))
+}
+
+/// `AEGIS_PRESENCE_HELPER`, else `aegis-presence` next to `beside` (the running binary),
+/// else `/usr/local/bin/aegis-presence`.
+pub fn presence_helper(beside: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("AEGIS_PRESENCE_HELPER").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    beside
+        .map(|b| b.with_file_name("aegis-presence"))
+        .into_iter()
+        .chain(std::iter::once(PathBuf::from(
+            "/usr/local/bin/aegis-presence",
+        )))
+        .find(|p| p.is_file())
+}
+
+/// Sign a challenge with the helper. The helper shows `AEGIS: <summary>` in the Touch ID
+/// prompt; exit code 4 means the human did not confirm.
+pub fn helper_sign(
+    helper: &Path,
+    key: &Path,
+    message: &str,
+    summary: &str,
+) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(helper)
+        .arg("sign")
+        .arg(key)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run the presence helper: {}", e.kind()))?;
+    let input = serde_json::json!({"message": message, "reason": format!("AEGIS: {summary}")});
+    child
+        .stdin
+        .take()
+        .ok_or("presence helper has no stdin")?
+        .write_all(input.to_string().as_bytes())
+        .map_err(|_| "cannot talk to the presence helper".to_string())?;
+    let out = child
+        .wait_with_output()
+        .map_err(|_| "presence helper failed".to_string())?;
+    match out.status.code() {
+        Some(0) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
+        Some(4) => Err("presence not confirmed".into()),
+        _ => Err(format!(
+            "presence helper failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+    }
+}

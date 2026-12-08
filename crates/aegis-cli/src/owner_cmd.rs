@@ -6,7 +6,7 @@
 //! description of the request; the helper asks for Touch ID and returns the signature.
 
 use crate::cli::OwnerCmd;
-use crate::setup::{LAYOUT, config_dir, custodian_command, exe, require_custodian};
+use crate::setup::{custodian_command, exe, require_custodian};
 use aegis_core::Result;
 use aegis_core::audit::{self, Actor};
 use aegis_core::error::{Code, Error};
@@ -18,70 +18,36 @@ use base64::Engine;
 use serde_json::json;
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 fn key_file() -> Result<PathBuf> {
-    Ok(config_dir()?.join("owner-presence.key"))
+    aegis_core::owner_client::key_file().map_err(|m| Error::new(Code::Io, m))
 }
 
 fn owner_socket() -> PathBuf {
-    std::env::var_os("AEGIS_OWNER_SOCKET")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(LAYOUT.owner_socket))
+    aegis_core::owner_client::owner_socket()
 }
 
-/// The helper: `AEGIS_PRESENCE_HELPER`, or `aegis-presence` next to this binary.
+/// The presence helper: `AEGIS_PRESENCE_HELPER`, or `aegis-presence` next to this binary.
 fn helper() -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os("AEGIS_PRESENCE_HELPER").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(p));
-    }
-    let p = exe()?.with_file_name("aegis-presence");
-    if p.is_file() {
-        Ok(p)
-    } else {
-        Err(Error::new(
+    aegis_core::owner_client::presence_helper(exe().ok().as_deref()).ok_or_else(|| {
+        Error::new(
             Code::Unsupported,
             "the presence helper (aegis-presence) is not installed next to aegis",
         )
         .with_hint(
             "the macOS release archive ships it; presence keys need a Mac with a Secure Enclave",
-        ))
-    }
+        )
+    })
 }
 
 /// Sign through the helper, which prompts for Touch ID with `summary` as the reason.
 fn sign(message: &str, summary: &str) -> std::result::Result<String, String> {
     let h = helper().map_err(|e| e.message)?;
     let key = key_file().map_err(|e| e.message)?;
-    let mut child = Command::new(h)
-        .arg("sign")
-        .arg(&key)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run the presence helper: {}", e.kind()))?;
-    let input = json!({"message": message, "reason": format!("AEGIS: {summary}")});
-    child
-        .stdin
-        .take()
-        .ok_or("presence helper has no stdin")?
-        .write_all(input.to_string().as_bytes())
-        .map_err(|_| "cannot talk to the presence helper".to_string())?;
-    let out = child
-        .wait_with_output()
-        .map_err(|_| "presence helper failed".to_string())?;
-    match out.status.code() {
-        Some(0) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
-        Some(4) => Err("presence not confirmed".into()),
-        _ => Err(format!(
-            "presence helper failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )),
-    }
+    aegis_core::owner_client::helper_sign(&h, &key, message, summary)
 }
 
 fn client() -> Result<OwnerClient> {
