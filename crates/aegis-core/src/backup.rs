@@ -375,6 +375,9 @@ pub struct RestoreReport {
     pub expired_requests: usize,
     pub revoked_profiles: usize,
     pub suspended_devices: usize,
+    /// owner presence keys (ADR 0019): bound to the Secure Enclave of the device that made
+    /// them; the owner enrolls again with `aegis owner init`
+    pub revoked_owner_keys: usize,
     /// triggers/views found in the archive's registry and dropped (AEGIS creates none)
     pub dropped_schema_objects: usize,
     /// the policy restored with the registry (review it: it may be older than the current one)
@@ -513,6 +516,16 @@ fn build_home(
         "UPDATE devices SET revoked_at=?1 WHERE revoked_at IS NULL",
         [&now],
     )?;
+    let revoked_owner_keys = reg.conn.execute(
+        "UPDATE owner_keys SET revoked_at=?1 WHERE revoked_at IS NULL",
+        [&now],
+    )?;
+    let revoked_sessions = revoked_sessions
+        + reg.conn.execute(
+            "UPDATE owner_sessions SET revoked_at=?1 WHERE revoked_at IS NULL",
+            [&now],
+        )?;
+    reg.conn.execute("DELETE FROM owner_challenges", [])?;
     let policy_sha256 = crate::policy::active_info(&reg)?.map(|p| p.sha256);
     let _ = crate::audit::record(
         &reg,
@@ -523,7 +536,7 @@ fn build_home(
         serde_json::json!({"backup_created_at": manifest.created_at, "format": manifest.format,
             "revoked_sessions": revoked_sessions, "expired_requests": expired_requests,
             "revoked_profiles": revoked_profiles, "suspended_devices": suspended_devices,
-            "dropped_schema_objects": planted}),
+            "revoked_owner_keys": revoked_owner_keys, "dropped_schema_objects": planted}),
     );
     // ---- verify: the fingerprint key and every version of every vault secret
     let v = Vault::unlock(home)?;
@@ -569,6 +582,7 @@ fn build_home(
         expired_requests,
         revoked_profiles,
         suspended_devices,
+        revoked_owner_keys,
         dropped_schema_objects: planted,
         policy_sha256,
         home: String::new(),
@@ -707,14 +721,38 @@ mod tests {
         )
         .unwrap();
         crate::session::decide(&reg, &req.id, true, "human").unwrap();
+        // an owner presence key and a live owner session (ADR 0019): device-bound
+        let key = crate::owner::testkey::TestKey::new();
+        let ok = crate::owner::enroll(
+            &reg,
+            &key.public_b64(),
+            crate::owner::KeyKind::Software,
+            None,
+        )
+        .unwrap();
+        let owner_session = crate::owner::open_session(&reg, &ok.id).unwrap();
         let out = t.path().join("b.aegisbackup");
         create(&h, &reg, &v, &out, &[]).unwrap();
         crate::session::revoke(&reg, &s.id).unwrap();
         let h2 = AegisHome::at(t.path().join("restored"));
         let rep = restore(&h2, &out, &vault::identity_text(&v), KeyBackend::File).unwrap();
-        assert_eq!((rep.revoked_sessions, rep.expired_requests), (1, 1));
+        assert_eq!(
+            (
+                rep.revoked_sessions,
+                rep.expired_requests,
+                rep.revoked_owner_keys
+            ),
+            (2, 1, 1)
+        );
         let reg2 = Registry::open(&h2).unwrap();
         assert!(crate::session::authenticate(&reg2, &token).is_err());
+        assert!(crate::owner::authenticate(&reg2, &owner_session.token).is_err());
+        assert!(
+            crate::owner::keys(&reg2)
+                .unwrap()
+                .iter()
+                .all(|k| k.revoked_at.is_some())
+        );
         assert_eq!(
             crate::session::get_request(&reg2, &req.id).unwrap().status,
             "expired"

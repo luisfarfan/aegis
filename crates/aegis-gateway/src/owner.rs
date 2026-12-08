@@ -251,7 +251,7 @@ pub fn process(home: &AegisHome, req: OwnerRequest, peer: u32, rid: &str) -> Pla
                 audit_presence(&reg, "ok", &req.summary(), peer);
             }
             drop(reg);
-            match owner_api::dispatch(home, req, Via::Studio) {
+            match owner_api::dispatch(home, req, Via::OwnerPlane) {
                 Ok(v) => PlaneResponse::ok(rid, v),
                 Err(m) => PlaneResponse::err(rid, "error", m),
             }
