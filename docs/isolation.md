@@ -29,35 +29,45 @@ The paths differ by system:
 | `AEGIS_HOME` | `/var/aegis/home` | `/var/lib/aegis/home` |
 | Gateway socket | `/var/aegis-run/gateway.sock` | `/run/aegis/gateway.sock` |
 | Service | LaunchDaemon `dev.aegis.gateway` | systemd unit `aegis-gateway` |
-| Setup script | `setup-macos.sh` | `setup-linux.sh` |
 
 The examples below use the macOS values.
 
-1. **Install** `aegis` system-wide, for example in `/usr/local/bin`. The custodian must be
-   able to execute it.
-2. **Create the custodian and the gateway service** with the setup script for your system.
-   It is in `isolation/` in a release archive and in `lab/isolation/` in the repository.
-   Without `--apply` it only prints its plan; read it, then run it again under `sudo`:
+1. **Install** `aegis` in a directory only root can write, for example `/usr/local/bin`:
+   the gateway runs this binary as the custodian, and setup refuses one an agent could
+   replace.
+2. **Create the custodian and the gateway service.** Without `--apply` the command only
+   prints its plan; read it, then run it again under `sudo`:
    ```bash
-   isolation/setup-macos.sh --agent-user <agent account>
-   sudo isolation/setup-macos.sh --agent-user <agent account> --apply
+   aegis isolation setup
+   sudo aegis isolation setup --apply
    ```
-   Running it again changes nothing that is already in place, and it restarts the gateway
-   with the agent users you give (repeat `--agent-user` for several). `--remove` stops the
-   service and deletes the custodian user; it keeps the custodian's home, which holds the
-   vault, unless you add `--purge`.
-3. **Administer AEGIS as the custodian.** Give the custodian read access to the code you
-   register:
+   The agent account defaults to the user who runs it (repeat `--agent-user` for others).
+   Running it again changes nothing that is already in place and restarts the gateway.
+   `sudo aegis isolation remove --apply` stops the service and deletes the custodian user;
+   it keeps the custodian's home, which holds the vault, unless you add `--purge`. The
+   command runs the script the release ships (`isolation/` in an archive, `lab/isolation/`
+   in the repository), which you can also read and run directly.
+3. **Administer AEGIS as the custodian** with `aegis admin`, which is
+   `sudo -u _aegis env AEGIS_HOME=/var/aegis/home aegis …` spelled once. Give the custodian
+   read access to the code you register:
    ```bash
-   sudo -u _aegis env AEGIS_HOME=/var/aegis/home aegis roots add /path/to/code
-   sudo -u _aegis env AEGIS_HOME=/var/aegis/home aegis scan
-   sudo -u _aegis env AEGIS_HOME=/var/aegis/home aegis policy apply policy.yaml
-   sudo -u _aegis env AEGIS_HOME=/var/aegis/home aegis session create --agent claude-code --env development
+   aegis admin roots add /path/to/code
+   aegis admin scan
+   aegis admin policy apply /path/the/custodian/can/read/policy.yaml
    ```
-   Put `require_isolation: true` at the top of the policy.
-4. **Configure the agent**, running as the agent user. Point its MCP config at
-   `aegis mcp --connect /var/aegis-run/gateway.sock` and give it the session token
-   (`AEGIS_SESSION_TOKEN` or `--token-file`, mode 0600). For runs, set
+   Put `require_isolation: true` at the top of the policy. sudo drops your environment, so
+   a provider credential the custodian needs for one command has to be passed on purpose
+   (`sudo --preserve-env=NAME -u _aegis …`).
+4. **Connect each agent client**, as the agent user:
+   ```bash
+   aegis client add claude-code        # also: codex
+   aegis client renew                  # when the sessions expire (12h by default)
+   ```
+   `add` creates a session as the custodian (sudo asks for your password: a process without
+   it cannot mint one), writes the token to `~/.config/aegis/<client>.token` (0600) and
+   registers `aegis mcp --connect /var/aegis-run/gateway.sock --token-file …` in the client.
+   The token is never printed. For any other client, `aegis client add <name>
+   --no-register` and point its MCP config at that command yourself; for runs, set
    `AEGIS_GATEWAY_SOCKET=/var/aegis-run/gateway.sock`.
 5. **Check the agent's view:**
    ```bash

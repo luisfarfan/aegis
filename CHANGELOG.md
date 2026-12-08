@@ -13,6 +13,15 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+### Added
+
+- `aegis isolation setup|remove`: separate-user mode from the binary itself. It runs the
+  setup script the release already ships; without `--apply` it prints the plan.
+- `aegis admin <command>`: run a command as the custodian without spelling
+  `sudo -u … env AEGIS_HOME=… aegis`.
+- `aegis client add|renew|remove`: one live session per agent client, its token in a 0600
+  file that is never printed, and the MCP server registered in Claude Code and Codex.
+
 ## [1.1.1] - 2026-12-07
 
 ### Fixed

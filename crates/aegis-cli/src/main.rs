@@ -6,6 +6,7 @@
 
 mod cli;
 mod human;
+mod setup;
 
 use aegis_core::Result;
 use aegis_core::audit::{self, Actor};
@@ -26,6 +27,8 @@ use zeroize::Zeroizing;
 pub struct Ctx {
     pub json: bool,
     pub home: AegisHome,
+    /// The home came from --home / AEGIS_HOME, not from the default location.
+    pub explicit_home: bool,
 }
 
 impl Ctx {
@@ -78,10 +81,15 @@ fn main() {
             .try_init();
     }
     let json = args.json;
+    let explicit_home = args.home.is_some();
     let code = match AegisHome::resolve(args.home.as_deref()) {
         Err(e) => report(json, &e),
         Ok(home) => {
-            let ctx = Ctx { json, home };
+            let ctx = Ctx {
+                json,
+                home,
+                explicit_home,
+            };
             match run(&ctx, args.command) {
                 Ok(code) => code,
                 Err(e) => report(json, &e),
@@ -625,6 +633,9 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             Ok(0)
         }
         Command::Audit(c) => cmd_audit(ctx, c),
+        Command::Isolation(c) => setup::cmd_isolation(c),
+        Command::Admin { args } => setup::cmd_admin(ctx.json, args),
+        Command::Client(c) => setup::cmd_client(ctx.json, ctx.home.root(), ctx.explicit_home, c),
         Command::Version => {
             let v = json!({"name": "aegis", "version": aegis_core::VERSION, "mcp_protocols": aegis_mcp::supported_versions()});
             ctx.emit(&v, |_| println!("aegis {}", aegis_core::VERSION))?;

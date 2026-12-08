@@ -875,3 +875,147 @@ fn p1_provider_values_are_reachable_only_through_an_explicit_link() {
     assert_eq!(out.status.code(), Some(11));
     assert!(String::from_utf8_lossy(&out.stderr).contains("Alternatives"));
 }
+
+/// `aegis client`: one live session per client, the token only in a 0600 file, and the
+/// client's own CLI told where the MCP server is. `claude` here is a stub that logs its
+/// arguments.
+#[test]
+fn client_add_renew_remove() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = lab();
+    ok_json(aegis(&l).args(["init", "--backend", "file"]));
+    let conf = l.root.join("xdg");
+    let bin = l.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = l.root.join("claude.log");
+    let stub = bin.join("claude");
+    std::fs::write(
+        &stub,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let client = |args: &[&str]| {
+        let out = aegis(&l)
+            .env("XDG_CONFIG_HOME", &conf)
+            .env("PATH", &path)
+            .arg("--json")
+            .arg("client")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let so = String::from_utf8_lossy(&out.stdout).to_string();
+        let se = String::from_utf8_lossy(&out.stderr).to_string();
+        (serde_json::from_str::<Value>(&so).unwrap(), so, se)
+    };
+    let active = || {
+        let v = ok_json(aegis(&l).args(["session", "list"]));
+        v.as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["status"] == "active")
+            .map(|s| {
+                (
+                    s["principal"].as_str().unwrap().to_string(),
+                    s["id"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let (v, so, se) = client(&["add", "claude-code", "--ttl", "1h"]);
+    let file = conf.join("aegis/claude-code.token");
+    let token = std::fs::read_to_string(&file).unwrap();
+    assert!(token.starts_with("aegis_st_"));
+    assert!(
+        !so.contains(&token) && !se.contains(&token),
+        "the token is never printed"
+    );
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(conf.join("aegis"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(v[0]["mcp"], "registered");
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(logged.contains("mcp remove aegis -s user"));
+    let add = logged.lines().find(|l| l.starts_with("mcp add")).unwrap();
+    assert!(add.contains("--scope user aegis -- "));
+    assert!(add.contains(&format!(
+        "--home {} mcp --token-file {}",
+        l.home.display(),
+        file.display()
+    )));
+    assert!(!logged.contains(&token));
+    let first = active();
+    assert_eq!(first.len(), 1);
+
+    // a second client without a known CLI: token only
+    let (v, _, _) = client(&["add", "nightly", "--no-register"]);
+    assert!(v[0].get("mcp").is_none());
+    assert_eq!(active().len(), 2);
+
+    // renew: same clients, new sessions, the old tokens stop working
+    let (v, _, _) = client(&["renew"]);
+    assert_eq!(v.as_array().unwrap().len(), 2);
+    let renewed = active();
+    assert_eq!(renewed.len(), 2);
+    assert!(renewed.iter().all(|(_, id)| first[0].1 != *id));
+    assert_ne!(std::fs::read_to_string(&file).unwrap(), token);
+
+    client(&["remove", "claude-code"]);
+    assert!(!file.exists());
+    assert_eq!(active().len(), 1);
+    assert_eq!(active()[0].0, "nightly");
+
+    // an agent cannot mint itself a session, and a name cannot leave the directory
+    aegis(&l)
+        .env("XDG_CONFIG_HOME", &conf)
+        .env("CLAUDECODE", "1")
+        .args(["client", "add", "codex"])
+        .assert()
+        .code(5);
+    aegis(&l)
+        .env("XDG_CONFIG_HOME", &conf)
+        .args(["client", "add", "../evil"])
+        .assert()
+        .code(2);
+}
+
+/// `aegis isolation` without --apply only prints the plan of the script the release ships,
+/// and --apply is refused without root before anything runs.
+#[test]
+fn isolation_plan_changes_nothing() {
+    let l = lab();
+    let out = aegis(&l).args(["isolation", "remove"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing was changed"));
+    if unsafe { libc::geteuid() } != 0 {
+        aegis(&l)
+            .args(["isolation", "setup", "--agent-user", "nobody", "--apply"])
+            .assert()
+            .code(5);
+    }
+    aegis(&l)
+        .env("CLAUDECODE", "1")
+        .args(["isolation", "remove"])
+        .assert()
+        .code(5);
+}
