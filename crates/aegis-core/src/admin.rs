@@ -550,3 +550,104 @@ pub fn verify_backup(reg: &Registry, v: &Vault, path: &Path, via: Via) -> Result
     );
     Ok(c)
 }
+
+// ------------------------------------------------------------------ values (2.0)
+
+/// Store a value (new ref or new version), audited `secret.write` without the value.
+pub fn put_secret(
+    reg: &Registry,
+    v: &Vault,
+    reference: &str,
+    value: &crate::secret::SecretValue,
+    ty: Option<crate::secret_type::SecretType>,
+    description: Option<&str>,
+    via: Via,
+) -> Result<(crate::registry::model::SecretView, u32)> {
+    require_human("store a secret value")?;
+    let r = crate::manifest::normalize_ref(reference)?;
+    let (view, version) = crate::secrets::put_typed(reg, v, &r, value, ty, "manual", None)?;
+    if let Some(d) = description {
+        crate::secrets::update_metadata(reg, &r, Some(d), None, None, None)?;
+    }
+    reg.rebuild_search_index()?;
+    let _ = audit::record(
+        reg,
+        &Actor::human(),
+        "secret.write",
+        Some(&r),
+        "ok",
+        json!({"version": version, "type": view.secret_type, "via": via.as_str()}),
+    );
+    Ok((view, version))
+}
+
+pub fn rollback_secret(
+    reg: &Registry,
+    v: &Vault,
+    reference: &str,
+    to: u32,
+    via: Via,
+) -> Result<(crate::registry::model::SecretView, u32)> {
+    require_human("roll back a secret")?;
+    let r = crate::manifest::normalize_ref(reference)?;
+    let out = crate::secrets::rollback(reg, v, &r, to)?;
+    reg.rebuild_search_index()?;
+    let _ = audit::record(
+        reg,
+        &Actor::human(),
+        "secret.rollback",
+        Some(&r),
+        "ok",
+        json!({"from_version": to, "version": out.1, "via": via.as_str()}),
+    );
+    Ok(out)
+}
+
+pub fn delete_secret(
+    reg: &Registry,
+    v: Option<&Vault>,
+    reference: &str,
+    force: bool,
+    via: Via,
+) -> Result<crate::secrets::Dependents> {
+    require_human("delete a secret")?;
+    let r = crate::manifest::normalize_ref(reference)?;
+    let deps = crate::secrets::delete(reg, v, &r, force)?;
+    reg.rebuild_search_index()?;
+    let _ = audit::record(
+        reg,
+        &Actor::human(),
+        "secret.delete",
+        Some(&r),
+        "ok",
+        json!({"forced": force && !deps.is_empty(), "bindings": deps.bindings, "destinations": deps.destinations, "via": via.as_str()}),
+    );
+    Ok(deps)
+}
+
+/// Read a value for the owner (reveal or copy), audited `secret.reveal` / `secret.copy`.
+pub fn read_secret_for_owner(
+    reg: &Registry,
+    v: &Vault,
+    reference: &str,
+    version: Option<u32>,
+    purpose: crate::owner_api::ValuePurpose,
+    via: Via,
+) -> Result<crate::secret::SecretValue> {
+    require_human("read a secret value")?;
+    let r = crate::manifest::normalize_ref(reference)?;
+    let value = crate::secrets::read_vault_version(reg, v, &r, version)?;
+    let action = match purpose {
+        crate::owner_api::ValuePurpose::Reveal => "secret.reveal",
+        crate::owner_api::ValuePurpose::Copy => "secret.copy",
+    };
+    let _ = audit::record(
+        reg,
+        &Actor::human(),
+        action,
+        Some(&r),
+        "ok",
+        json!({"version": version, "via": via.as_str()}),
+    );
+    Ok(value)
+}

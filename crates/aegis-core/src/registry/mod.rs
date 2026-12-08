@@ -68,8 +68,11 @@ CREATE TABLE owner_keys(
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, public_key TEXT NOT NULL, label TEXT,
   enrolled_at TEXT NOT NULL, revoked_at TEXT);
 CREATE TABLE owner_challenges(
-  nonce TEXT PRIMARY KEY, purpose TEXT NOT NULL, binding TEXT NOT NULL,
+  nonce TEXT PRIMARY KEY, purpose TEXT NOT NULL, binding TEXT NOT NULL, summary TEXT NOT NULL,
   created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);
+CREATE TABLE owner_sessions(
+  id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, key_id TEXT NOT NULL,
+  created_at TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT);
 "#;
 
 pub const SCHEMA_VERSION: i64 = 4;

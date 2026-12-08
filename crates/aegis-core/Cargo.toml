@@ -34,6 +34,7 @@ regex.workspace = true
 sha2.workspace = true
 hmac.workspace = true
 hex.workspace = true
+ring.workspace = true
 rand.workspace = true
 zeroize.workspace = true
 uuid.workspace = true
