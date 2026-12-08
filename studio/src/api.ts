@@ -71,6 +71,11 @@ export type Req =
   | { cmd: "secret_rollback"; reference: string; to: number }
   | { cmd: "secret_delete"; reference: string; force: boolean }
   | { cmd: "secret_value"; reference: string; version?: number; purpose: "reveal" }
+  | { cmd: "destinations"; reference?: string; provider?: string }
+  | { cmd: "dest_add"; reference: string; provider: string; item: string }
+  | { cmd: "dest_remove"; provider: string; item: string }
+  | { cmd: "sync_plan"; reference?: string; provider?: string }
+  | { cmd: "sync_apply"; reference?: string; provider?: string; overwrite_conflicts?: boolean }
   | { cmd: "backup_create"; directory: string };
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
