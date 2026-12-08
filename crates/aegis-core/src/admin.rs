@@ -28,6 +28,9 @@ use std::path::{Path, PathBuf};
 pub enum Via {
     Cli,
     Studio,
+    /// The custodian's owner plane (ADR 0019): Studio or `aegis owner` in separate-user mode,
+    /// after a presence signature.
+    OwnerPlane,
 }
 
 impl Via {
@@ -35,6 +38,7 @@ impl Via {
         match self {
             Via::Cli => "cli",
             Via::Studio => "studio",
+            Via::OwnerPlane => "owner-plane",
         }
     }
 }
