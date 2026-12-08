@@ -59,6 +59,7 @@ dependencies = [
  "rand 0.9.5",
  "regex",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
@@ -93,6 +94,8 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

@@ -165,10 +165,131 @@ pub enum Req {
     PolicyApply {
         path: String,
     },
+    /// The policy text itself: over the owner plane the custodian cannot read files in the
+    /// owner's home, so the client reads the file the human picked and sends its content.
+    PolicyApplyContent {
+        content: String,
+    },
+    // --- values (2.0)
+    SecretHistory {
+        reference: String,
+    },
+    /// Store a new version. `value_b64` is the value, base64-encoded (any bytes).
+    SecretPut {
+        reference: String,
+        secret_type: Option<String>,
+        value_b64: String,
+        description: Option<String>,
+    },
+    SecretRollback {
+        reference: String,
+        to: u32,
+    },
+    SecretDelete {
+        reference: String,
+        force: bool,
+    },
+    /// Return a value to the owner. `purpose` is `reveal` (shown) or `copy` (put on the
+    /// clipboard by the client); it is recorded in the audit log.
+    SecretValue {
+        reference: String,
+        version: Option<u32>,
+        purpose: ValuePurpose,
+    },
     // --- backup
     BackupCreate {
         directory: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValuePurpose {
+    Reveal,
+    Copy,
+}
+
+/// How much presence a request needs on the owner plane (ADR 0019).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Presence {
+    /// Any live owner session.
+    Session,
+    /// A fresh signature bound to this exact request.
+    StepUp,
+}
+
+impl Req {
+    /// Requests that return a value or widen access need a signature of their own.
+    pub fn presence(&self) -> Presence {
+        match self {
+            Req::SecretValue { .. }
+            | Req::SecretPut { .. }
+            | Req::SecretRollback { .. }
+            | Req::SecretDelete { .. }
+            | Req::Import { .. }
+            | Req::Link { .. }
+            | Req::Share { .. }
+            | Req::ProviderAdd { .. }
+            | Req::RequestApprove { .. }
+            | Req::ProfileApprove { .. }
+            | Req::PolicyApply { .. }
+            | Req::PolicyApplyContent { .. }
+            | Req::BackupCreate { .. }
+            | Req::Init { .. } => Presence::StepUp,
+            _ => Presence::Session,
+        }
+    }
+
+    /// What a step-up signature authorizes, in the custodian's words, for the prompt.
+    pub fn summary(&self) -> String {
+        match self {
+            Req::SecretValue {
+                reference,
+                purpose: ValuePurpose::Reveal,
+                ..
+            } => format!("Show the value of {reference}"),
+            Req::SecretValue {
+                reference,
+                purpose: ValuePurpose::Copy,
+                ..
+            } => format!("Copy the value of {reference}"),
+            Req::SecretPut { reference, .. } => format!("Store a new value for {reference}"),
+            Req::SecretRollback { reference, to } => format!("Restore version {to} of {reference}"),
+            Req::SecretDelete { reference, .. } => format!("Delete {reference}"),
+            Req::Import {
+                file,
+                namespace,
+                environment,
+                ..
+            } => format!("Import {file} into {namespace}/{environment}"),
+            Req::Link {
+                reference,
+                provider,
+                ..
+            } => format!("Link {reference} to {provider}"),
+            Req::Share { namespace, project } => {
+                format!("Share namespace {namespace} with {project}")
+            }
+            Req::ProviderAdd { name, .. } => format!("Add provider {name}"),
+            Req::RequestApprove { id, ttl_secs } => {
+                format!("Approve access request {id} for {}s", ttl_secs)
+            }
+            Req::ProfileApprove {
+                project, profile, ..
+            } => format!("Approve run profile {project}/{profile}"),
+            Req::PolicyApply { .. } | Req::PolicyApplyContent { .. } => "Apply a new policy".into(),
+            Req::BackupCreate { .. } => "Write a backup".into(),
+            Req::Init { .. } => "Initialize AEGIS".into(),
+            other => format!(
+                "{} (owner session)",
+                serde_json::to_value(other)
+                    .ok()
+                    .and_then(|v| v["cmd"].as_str().map(str::to_string))
+                    .unwrap_or_default()
+            ),
+        }
+    }
 }
 
 fn scan_progress() -> &'static ScanProgress {
@@ -386,6 +507,42 @@ pub fn dispatch(home: &AegisHome, req: Req, via: Via) -> R {
         Req::PolicyApply { path } => {
             let content = read_small(&abs(&path)?)?;
             to(admin::apply_policy(r, &content, via))
+        }
+        Req::PolicyApplyContent { content } => {
+            if content.len() > 1024 * 1024 {
+                return Err("the policy is larger than 1 MiB".into());
+            }
+            to(admin::apply_policy(r, &content, via))
+        }
+        Req::SecretHistory { reference } => to(crate::secrets::describe(r, &reference).map(|d| {
+            json!({"ref": d.secret.reference, "type": d.secret.secret_type, "current_version": d.secret.current_version, "versions": d.versions})
+        })),
+        Req::SecretPut { reference, secret_type, value_b64, description } => {
+            let ty = match secret_type.as_deref().filter(|t| !t.is_empty()) {
+                Some(t) => Some(crate::secret_type::SecretType::parse(t).ok_or_else(|| format!("unknown type '{t}'"))?),
+                None => None,
+            };
+            let bytes = zeroize::Zeroizing::new(
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, value_b64.as_bytes())
+                    .map_err(|_| "the value is not valid base64".to_string())?,
+            );
+            let value = crate::secret::SecretValue::new(bytes.to_vec());
+            to(admin::put_secret(r, &Vault::unlock(home).map_err(|e| e.message)?, &reference, &value, ty, description.as_deref(), via)
+                .map(|(view, version)| json!({"ref": view.reference, "version": version, "type": view.secret_type})))
+        }
+        Req::SecretRollback { reference, to: n } => {
+            let v = Vault::unlock(home).map_err(|e| e.message)?;
+            to(admin::rollback_secret(r, &v, &reference, n, via).map(|(view, version)| json!({"ref": view.reference, "version": version, "restored": n})))
+        }
+        Req::SecretDelete { reference, force } => {
+            let s = crate::secrets::get(r, &reference).map_err(|e| e.message)?;
+            let v = if s.provider == crate::secrets::VAULT_PROVIDER { Some(Vault::unlock(home).map_err(|e| e.message)?) } else { None };
+            to(admin::delete_secret(r, v.as_ref(), &reference, force, via).map(|d| json!({"ref": s.reference, "deleted": true, "dependents": d})))
+        }
+        Req::SecretValue { reference, version, purpose } => {
+            let v = Vault::unlock(home).map_err(|e| e.message)?;
+            let value = admin::read_secret_for_owner(r, &v, &reference, version, purpose, via).map_err(|e| e.message)?;
+            Ok(json!({"ref": crate::manifest::normalize_ref(&reference).unwrap_or(reference), "value_b64": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, value.expose())}))
         }
         Req::BackupCreate { directory } => {
             let dir = abs(&directory)?;

@@ -1,0 +1,380 @@
+//! The owner plane (ADR 0019) end to end: a real gateway, a real socket, the presence key
+//! simulated with a software P-256 key that signs exactly like the Secure Enclave helper.
+
+use aegis_core::owner::testkey::TestKey;
+use aegis_core::owner::{self, KeyKind};
+use aegis_core::owner_api::{Req, ValuePurpose};
+use aegis_core::paths::AegisHome;
+use aegis_core::registry::Registry;
+use aegis_core::registry::model::PrincipalKind;
+use aegis_core::secret::SecretValue;
+use aegis_core::session::{self, Scope};
+use aegis_core::vault::{KeyBackend, Vault};
+use aegis_gateway::client::{self, OwnerClient};
+use aegis_gateway::owner::{OwnerRequest, Signed};
+use aegis_gateway::server::{Gateway, GatewayConfig};
+use base64::Engine;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const CANARY: &str = "AEGIS-CANARY-owner5Tz8Qw";
+const REF: &str = "aegis://acme/production/payments/key";
+
+struct Env {
+    _dir: tempfile::TempDir,
+    home: AegisHome,
+    owner_socket: PathBuf,
+    key: TestKey,
+    agent_token: String,
+    _rt: tokio::runtime::Runtime,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        if let Some(t) = self.stop.take() {
+            let _ = t.send(());
+        }
+    }
+}
+
+fn env() -> Env {
+    // The custodian's gateway runs under launchd/systemd, never inside an agent session;
+    // these tests may be run from one.
+    for k in aegis_core::runtime::AGENT_MARKERS {
+        // SAFETY: only this test binary's own environment; every test clears the same set.
+        unsafe { std::env::remove_var(k) };
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("aown")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let home = AegisHome::at(dir.path().join("h"));
+    Vault::init(&home, KeyBackend::File).unwrap();
+    let vault = Vault::unlock(&home).unwrap();
+    let reg = Registry::open(&home).unwrap();
+    aegis_core::secrets::put_value(
+        &reg,
+        &vault,
+        REF,
+        &SecretValue::from_str_value(CANARY),
+        "test",
+        None,
+    )
+    .unwrap();
+    let key = TestKey::new();
+    owner::enroll(&reg, &key.public_b64(), KeyKind::Software, Some("test")).unwrap();
+    let agent_token = session::create(
+        &reg,
+        PrincipalKind::Agent,
+        "agent",
+        3600,
+        Scope::default(),
+        "admin",
+        None,
+    )
+    .unwrap()
+    .token
+    .to_string();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    let owner_socket = dir.path().join("run/owner.sock");
+    let gw = Gateway::new(GatewayConfig {
+        home: home.clone(),
+        allow_weak_isolation: true,
+        allowed_uids: vec![],
+        max_connections: 16,
+        shared_socket: false,
+    })
+    .unwrap()
+    .with_owner_plane(owner_socket.clone(), vec![]);
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let sock = home.socket_path();
+    rt.spawn(async move {
+        gw.serve(&sock, async {
+            let _ = rx.await;
+        })
+        .await
+        .unwrap();
+    });
+    for _ in 0..200 {
+        if owner_socket.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Env {
+        _dir: dir,
+        home,
+        owner_socket,
+        key,
+        agent_token,
+        _rt: rt,
+        stop: Some(tx),
+    }
+}
+
+fn audit_actions(home: &AegisHome) -> Vec<(String, String)> {
+    let reg = Registry::open(home).unwrap();
+    aegis_core::audit::query(
+        &reg,
+        &aegis_core::audit::AuditQuery {
+            limit: Some(500),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .into_iter()
+    .map(|e| (e.action, e.outcome))
+    .collect()
+}
+
+#[test]
+fn owner_reads_and_reveals_with_presence() {
+    let e = env();
+    let prompts = Arc::new(Mutex::new(vec![]));
+    let p2 = prompts.clone();
+    let sign = |m: &str, s: &str| -> Result<String, String> {
+        p2.lock().unwrap().push(s.to_string());
+        Ok(e.key.sign(m))
+    };
+    let mut c = OwnerClient::new(&e.owner_socket);
+    assert_eq!(c.hello().unwrap()["presence_keys"][0], "software");
+    c.login(&sign).unwrap();
+    // A read needs only the session: no extra prompt.
+    let secrets = c.call(Req::Secrets { provider: None }, &sign).unwrap();
+    assert!(secrets.to_string().contains("payments/key"));
+    assert!(!secrets.to_string().contains(CANARY));
+    assert_eq!(prompts.lock().unwrap().len(), 1);
+    // Reveal needs a step-up whose prompt names the ref.
+    let v = c
+        .call(
+            Req::SecretValue {
+                reference: REF.into(),
+                version: None,
+                purpose: ValuePurpose::Reveal,
+            },
+            &sign,
+        )
+        .unwrap();
+    let got = base64::engine::general_purpose::STANDARD
+        .decode(v["value_b64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(got, CANARY.as_bytes());
+    assert_eq!(
+        prompts.lock().unwrap()[1],
+        format!("Show the value of {REF}")
+    );
+    // Store a new value, then roll back, each with its own presence.
+    let put = Req::SecretPut {
+        reference: REF.into(),
+        secret_type: None,
+        value_b64: base64::engine::general_purpose::STANDARD.encode(format!("{CANARY}-v2")),
+        description: None,
+    };
+    assert_eq!(c.call(put, &sign).unwrap()["version"], 2);
+    assert_eq!(
+        c.call(
+            Req::SecretRollback {
+                reference: REF.into(),
+                to: 1
+            },
+            &sign
+        )
+        .unwrap()["version"],
+        3
+    );
+    assert_eq!(prompts.lock().unwrap().len(), 4);
+    c.logout();
+    assert!(c.call(Req::Secrets { provider: None }, &sign).is_err());
+    let actions = audit_actions(&e.home);
+    for want in [
+        "secret.reveal",
+        "secret.write",
+        "secret.rollback",
+        "owner.presence",
+    ] {
+        assert!(
+            actions.iter().any(|(a, o)| a == want && o == "ok"),
+            "missing {want}"
+        );
+    }
+    // Nothing on disk outside the vault holds the value.
+    let db = std::fs::read(e.home.db_path()).unwrap();
+    assert!(!db.windows(CANARY.len()).any(|w| w == CANARY.as_bytes()));
+}
+
+#[test]
+fn step_up_cannot_be_skipped_replayed_or_reused() {
+    let e = env();
+    let sign = |m: &str, _: &str| -> Result<String, String> { Ok(e.key.sign(m)) };
+    let mut c = OwnerClient::new(&e.owner_socket);
+    c.login(&sign).unwrap();
+    let token = {
+        // A second login to get a raw token for hand-made requests.
+        let ch: owner::Challenge = serde_json::from_value(
+            client::owner(
+                &e.owner_socket,
+                &OwnerRequest::Challenge {
+                    purpose: owner::Purpose::Session,
+                    token: None,
+                    req: None,
+                },
+                Duration::from_secs(5),
+            )
+            .unwrap()
+            .result
+            .unwrap(),
+        )
+        .unwrap();
+        let r = client::owner(
+            &e.owner_socket,
+            &OwnerRequest::Login {
+                nonce: ch.nonce,
+                signature: e.key.sign(&ch.message),
+            },
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        r.result.unwrap()["token"].as_str().unwrap().to_string()
+    };
+    let reveal = Req::SecretValue {
+        reference: REF.into(),
+        version: None,
+        purpose: ValuePurpose::Reveal,
+    };
+    let send =
+        |req: OwnerRequest| client::owner(&e.owner_socket, &req, Duration::from_secs(5)).unwrap();
+    // No presence: refused, and nothing is returned.
+    let r = send(OwnerRequest::Api {
+        token: token.clone(),
+        req: reveal.clone(),
+        presence: None,
+    });
+    assert!(!r.ok);
+    assert_eq!(r.error.unwrap().code, "presence_required");
+    // A step-up signed for a harmless request does not authorize a reveal.
+    let other = Req::SecretValue {
+        reference: "aegis://acme/production/other".into(),
+        version: None,
+        purpose: ValuePurpose::Reveal,
+    };
+    let ch: owner::Challenge = serde_json::from_value(
+        send(OwnerRequest::Challenge {
+            purpose: owner::Purpose::StepUp,
+            token: Some(token.clone()),
+            req: Some(other),
+        })
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    let signed = Signed {
+        nonce: ch.nonce.clone(),
+        signature: e.key.sign(&ch.message),
+    };
+    let r = send(OwnerRequest::Api {
+        token: token.clone(),
+        req: reveal.clone(),
+        presence: Some(signed.clone()),
+    });
+    assert!(!r.ok, "a signature bound to another request must not work");
+    // A valid step-up works once only.
+    let ch: owner::Challenge = serde_json::from_value(
+        send(OwnerRequest::Challenge {
+            purpose: owner::Purpose::StepUp,
+            token: Some(token.clone()),
+            req: Some(reveal.clone()),
+        })
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    let signed = Signed {
+        nonce: ch.nonce,
+        signature: e.key.sign(&ch.message),
+    };
+    assert!(
+        send(OwnerRequest::Api {
+            token: token.clone(),
+            req: reveal.clone(),
+            presence: Some(signed.clone())
+        })
+        .ok
+    );
+    let r = send(OwnerRequest::Api {
+        token: token.clone(),
+        req: reveal.clone(),
+        presence: Some(signed),
+    });
+    assert!(!r.ok, "replay refused");
+    assert!(!format!("{r:?}").contains(CANARY));
+    // A step-up challenge needs a session.
+    let r = send(OwnerRequest::Challenge {
+        purpose: owner::Purpose::StepUp,
+        token: None,
+        req: Some(reveal),
+    });
+    assert!(!r.ok);
+}
+
+#[test]
+fn agent_tokens_and_unenrolled_keys_get_nothing() {
+    let e = env();
+    // An agent session token is not an owner session.
+    let r = client::owner(
+        &e.owner_socket,
+        &OwnerRequest::Api {
+            token: e.agent_token.clone(),
+            req: Req::Secrets { provider: None },
+            presence: None,
+        },
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(!r.ok);
+    // A key that is not enrolled cannot open a session.
+    let stranger = TestKey::new();
+    let mut c = OwnerClient::new(&e.owner_socket);
+    assert!(c.login(&|m: &str, _: &str| Ok(stranger.sign(m))).is_err());
+    // A signer the human refuses (Touch ID cancelled) opens nothing.
+    assert!(
+        c.login(&|_: &str, _: &str| Err("cancelled".into()))
+            .is_err()
+    );
+    assert!(!c.logged_in());
+    // Garbage is refused without echoing it.
+    use std::io::{BufRead, Write};
+    let mut s = std::os::unix::net::UnixStream::connect(&e.owner_socket).unwrap();
+    s.write_all(format!("{{\"kind\":\"api\",\"token\":\"{CANARY}\"\n").as_bytes())
+        .unwrap();
+    let mut out = String::new();
+    std::io::BufReader::new(s).read_line(&mut out).unwrap();
+    assert!(out.contains("invalid_request") && !out.contains(CANARY));
+    // The agent plane does not accept owner requests (its own `hello` is a different,
+    // unauthenticated diagnostic, so try a login and an api call).
+    for req in [
+        OwnerRequest::Login {
+            nonce: "00".into(),
+            signature: "AA==".into(),
+        },
+        OwnerRequest::Api {
+            token: e.agent_token.clone(),
+            req: Req::Secrets { provider: None },
+            presence: None,
+        },
+    ] {
+        let r: Result<aegis_gateway::PlaneResponse, _> =
+            client::owner(&e.home.socket_path(), &req, Duration::from_secs(5));
+        assert!(r.map(|r| !r.ok).unwrap_or(true));
+    }
+    let denied = audit_actions(&e.home)
+        .into_iter()
+        .filter(|(a, o)| a == "owner.presence" && o == "denied")
+        .count();
+    assert!(denied >= 1);
+}

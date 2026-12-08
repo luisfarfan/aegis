@@ -31,6 +31,7 @@ regex = "1"
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
+ring = "0.17"
 rand = "0.9"
 zeroize = { version = "1", features = ["derive"] }
 uuid = { version = "1", features = ["v4", "serde"] }

@@ -8,6 +8,7 @@
 
 pub mod client;
 pub mod net;
+pub mod owner;
 pub mod protocol;
 pub mod server;
 

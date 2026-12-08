@@ -62,6 +62,8 @@ struct State {
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
     clients: Mutex<HashMap<(bool, bool), reqwest::Client>>,
     tool_handler: Option<ToolHandler>,
+    /// The owner plane (ADR 0019): its socket and the UIDs allowed to reach it.
+    owner: Option<(std::path::PathBuf, Vec<u32>)>,
     /// Idle registry connections, tagged with the database file they were opened on.
     registries: Mutex<Vec<(Registry, (u64, u64))>>,
 }
@@ -116,6 +118,7 @@ impl Gateway {
                 buckets: Mutex::new(HashMap::new()),
                 clients: Mutex::new(HashMap::new()),
                 tool_handler: None,
+                owner: None,
                 registries: Mutex::new(Vec::new()),
             }),
         })
@@ -125,6 +128,16 @@ impl Gateway {
     pub fn with_tool_handler(mut self, h: ToolHandler) -> Self {
         if let Some(st) = Arc::get_mut(&mut self.state) {
             st.tool_handler = Some(h);
+        }
+        self
+    }
+
+    /// Also serve the owner plane (ADR 0019) on `socket`, for these UIDs only. Every request
+    /// there needs an owner session opened with a presence signature, and value-returning
+    /// or widening requests need a signature of their own.
+    pub fn with_owner_plane(mut self, socket: std::path::PathBuf, uids: Vec<u32>) -> Self {
+        if let Some(st) = Arc::get_mut(&mut self.state) {
+            st.owner = Some((socket, uids));
         }
         self
     }
@@ -166,6 +179,17 @@ impl Gateway {
         } else {
             aegis_core::paths::set_private_file(socket)?;
         }
+        let owner_task = match &self.state.owner {
+            Some((path, uids)) => {
+                let l = crate::owner::bind(path, self.state.cfg.shared_socket).await?;
+                let st = self.state.clone();
+                let uids = uids.clone();
+                Some(tokio::spawn(async move {
+                    crate::owner::serve(st.cfg.home.clone(), uids, l, st.conn_limit.clone()).await
+                }))
+            }
+            None => None,
+        };
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
@@ -186,13 +210,19 @@ impl Gateway {
             }
         }
         let _ = std::fs::remove_file(socket);
+        if let Some(t) = owner_task {
+            t.abort();
+            if let Some((p, _)) = &self.state.owner {
+                let _ = std::fs::remove_file(p);
+            }
+        }
         Ok(())
     }
 }
 
 /// A shared socket's directory must belong to the gateway user and must not be writable by
 /// anyone else, or another user could replace the socket with their own.
-fn check_shared_dir(dir: &std::path::Path) -> aegis_core::Result<()> {
+pub(crate) fn check_shared_dir(dir: &std::path::Path) -> aegis_core::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let md = std::fs::symlink_metadata(dir)
         .map_err(|e| aegis_core::error::io_ctx(e, "cannot use socket directory", dir))?;
