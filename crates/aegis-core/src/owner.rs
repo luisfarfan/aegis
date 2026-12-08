@@ -272,16 +272,21 @@ pub fn verify(
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (id, pk) in keys {
-        let Ok(point) = B64.decode(&pk) else { continue };
-        let key = ring::signature::UnparsedPublicKey::new(
-            &ring::signature::ECDSA_P256_SHA256_ASN1,
-            point,
-        );
-        if key.verify(msg.as_bytes(), &sig).is_ok() {
+        if signature_valid(&pk, &msg, &sig) {
             return Ok(id);
         }
     }
     Err(denied())
+}
+
+/// ECDSA P-256 / SHA-256 / DER over `message` with a base64 uncompressed public point.
+fn signature_valid(point_b64: &str, message: &str, der: &[u8]) -> bool {
+    let Ok(point) = B64.decode(point_b64) else {
+        return false;
+    };
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, point)
+        .verify(message.as_bytes(), der)
+        .is_ok()
 }
 
 pub struct OwnerSession {
@@ -394,6 +399,22 @@ pub mod testkey {
 mod tests {
     use super::testkey::TestKey;
     use super::*;
+
+    /// A signature made by CryptoKit (`P256.Signing`, `derRepresentation`) with the public
+    /// key as `x963Representation`: the formats the macOS presence helper produces.
+    #[test]
+    fn verifies_cryptokit_signatures() {
+        let public = "BBxMyBY0MKf97sNow74R+LwCZRNkFS9+i14b3Nco3PiaA129cEDsX0ap1WITwq1mUL9+oO8g8Mv9ORn7xhtEBQ8=";
+        let sig = B64.decode("MEYCIQD+1g5X72BG0WlGqtPS2ucTsyL52LuhMtDaxZK7b55OwAIhAN9907rkzNMMieB01Lhbw06oQ01Xa0PPY7yuVzVLznT+").unwrap();
+        let msg = "AEGIS-OWNER-V1\nsession\nabc\nsession";
+        assert!(signature_valid(public, msg, &sig));
+        assert!(!signature_valid(
+            public,
+            "AEGIS-OWNER-V1\nsession\nabd\nsession",
+            &sig
+        ));
+        assert_eq!(parse_public_key(public).unwrap().len(), 65);
+    }
 
     #[test]
     fn session_challenge_round_trip() {

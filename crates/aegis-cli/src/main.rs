@@ -6,6 +6,7 @@
 
 mod cli;
 mod human;
+mod owner_cmd;
 mod setup;
 
 use aegis_core::Result;
@@ -202,7 +203,7 @@ extern "C" fn on_interrupt(_: libc::c_int) {
 
 /// Install a SIGINT/SIGTERM handler once and report whether one arrived, so a command can
 /// clean up (clear the clipboard) instead of dying.
-fn interrupted() -> bool {
+pub(crate) fn interrupted() -> bool {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // SAFETY: the handler only stores to an atomic.
@@ -679,6 +680,7 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
         Command::Isolation(c) => setup::cmd_isolation(c),
         Command::Admin { args } => setup::cmd_admin(ctx.json, args),
         Command::Client(c) => setup::cmd_client(ctx.json, ctx.home.root(), ctx.explicit_home, c),
+        Command::Owner(c) => owner_cmd::cmd_owner(ctx.json, c),
         Command::Version => {
             let v = json!({"name": "aegis", "version": aegis_core::VERSION, "mcp_protocols": aegis_mcp::supported_versions()});
             ctx.emit(&v, |_| println!("aegis {}", aegis_core::VERSION))?;
@@ -2321,6 +2323,8 @@ fn cmd_gateway(ctx: &Ctx, c: GatewayCmd) -> Result<i32> {
             socket,
             allow_user,
             allow_uid,
+            owner_socket,
+            owner_user,
         } => {
             human_guard("aegis gateway serve")?;
             ctx.reg()?;
@@ -2342,6 +2346,28 @@ fn cmd_gateway(ctx: &Ctx, c: GatewayCmd) -> Result<i32> {
                 max_connections: 64,
                 shared_socket: shared,
             })?;
+            let gw = match &owner_socket {
+                Some(p) => {
+                    if p.starts_with(ctx.home.root()) {
+                        return Err(Error::invalid("--owner-socket must be outside AEGIS_HOME"));
+                    }
+                    let mut owners = vec![];
+                    for u in &owner_user {
+                        owners.push(uid_of(u)?);
+                    }
+                    eprintln!(
+                        "aegis owner plane on {} (owner uids: {}; every request needs presence)",
+                        p.display(),
+                        owners
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    gw.with_owner_plane(p.clone(), owners)
+                }
+                None => gw,
+            };
             let (home, sock) = (ctx.home.clone(), socket.clone());
             let gw = gw.with_tool_handler(std::sync::Arc::new(move |token, tool, args| {
                 aegis_mcp::execute_tool(home.clone(), sock.clone(), token, tool, args)

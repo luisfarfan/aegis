@@ -245,6 +245,9 @@ pub enum Command {
     /// Agent clients on this machine: session, token file and MCP registration
     #[command(subcommand)]
     Client(ClientCmd),
+    /// The owner plane: presence key, and values through the custodian (ADR 0019)
+    #[command(subcommand)]
+    Owner(OwnerCmd),
     /// Print version information
     Version,
     /// Shell completions
@@ -648,6 +651,12 @@ pub enum GatewayCmd {
         allow_user: Vec<String>,
         #[arg(long)]
         allow_uid: Vec<u32>,
+        /// Also serve the owner plane on this socket (ADR 0019)
+        #[arg(long, value_name = "PATH", requires = "owner_user")]
+        owner_socket: Option<PathBuf>,
+        /// Users allowed on the owner socket (their requests still need presence)
+        #[arg(long, requires = "owner_socket")]
+        owner_user: Vec<String>,
     },
     /// Invoke a service operation (session token from AEGIS_SESSION_TOKEN)
     Invoke {
@@ -689,6 +698,13 @@ pub enum IsolationCmd {
         /// The account your agents run as (repeatable). Default: the invoking user
         #[arg(long)]
         agent_user: Vec<String>,
+        /// The account Studio and `aegis owner` run as (repeatable). Default: the invoking
+        /// user. Its requests still need a presence signature (ADR 0019)
+        #[arg(long)]
+        owner_user: Vec<String>,
+        /// Do not serve the owner plane
+        #[arg(long, conflicts_with = "owner_user")]
+        no_owner_plane: bool,
         #[arg(long)]
         apply: bool,
     },
@@ -698,6 +714,58 @@ pub enum IsolationCmd {
         purge: bool,
         #[arg(long)]
         apply: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum OwnerCmd {
+    /// Create your presence key (Touch ID) and enroll it with the custodian (uses sudo)
+    Init {
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// [custodian] Enroll a presence public key (base64 P-256)
+    Register {
+        #[arg(long)]
+        public_key: String,
+        /// secure_enclave, or software (no presence guarantee; tests only)
+        #[arg(long, default_value = "secure_enclave")]
+        kind: String,
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// [custodian] List enrolled presence keys
+    Keys,
+    /// [custodian] Revoke a presence key and the owner sessions it opened
+    Revoke { id: String },
+    /// What the owner plane offers on this machine
+    Status,
+    /// Show a value on this terminal (Touch ID)
+    Reveal {
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long = "at-version", value_name = "N")]
+        at_version: Option<u32>,
+    },
+    /// Copy a value to the clipboard, hidden from history, cleared afterwards (Touch ID)
+    Copy {
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long = "at-version", value_name = "N")]
+        at_version: Option<u32>,
+        #[arg(long, default_value_t = 30)]
+        clear_after: u64,
+    },
+    /// Store a value through the custodian (Touch ID)
+    Put {
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long = "type", value_name = "TYPE")]
+        secret_type: Option<String>,
+        #[arg(long, value_name = "PATH")]
+        from_file: Option<PathBuf>,
+        #[arg(long)]
+        description: Option<String>,
     },
 }
 

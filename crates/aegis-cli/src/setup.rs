@@ -22,6 +22,8 @@ pub struct Layout {
     pub custodian: &'static str,
     pub home: &'static str,
     pub socket: &'static str,
+    /// The owner plane (ADR 0019).
+    pub owner_socket: &'static str,
     script: &'static str,
 }
 
@@ -30,6 +32,7 @@ pub const LAYOUT: Layout = Layout {
     custodian: "_aegis",
     home: "/var/aegis/home",
     socket: "/var/aegis-run/gateway.sock",
+    owner_socket: "/var/aegis-run/owner.sock",
     script: include_str!("../../../lab/isolation/setup-macos.sh"),
 };
 
@@ -38,12 +41,13 @@ pub const LAYOUT: Layout = Layout {
     custodian: "aegis",
     home: "/var/lib/aegis/home",
     socket: "/run/aegis/gateway.sock",
+    owner_socket: "/run/aegis/owner.sock",
     script: include_str!("../../../lab/isolation/setup-linux.sh"),
 };
 
 const MCP_NAME: &str = "aegis";
 
-fn exe() -> Result<PathBuf> {
+pub(crate) fn exe() -> Result<PathBuf> {
     std::env::current_exe()
         .and_then(|p| p.canonicalize())
         .map_err(|e| Error::new(Code::Io, format!("cannot locate the aegis binary: {e}")))
@@ -72,7 +76,23 @@ fn isolation_args(
 ) -> Result<Vec<OsString>> {
     let mut a: Vec<OsString> = Vec::new();
     let apply = match c {
-        IsolationCmd::Setup { agent_user, apply } => {
+        IsolationCmd::Setup {
+            agent_user,
+            owner_user,
+            no_owner_plane,
+            apply,
+        } => {
+            let owners = if *no_owner_plane {
+                vec![]
+            } else if owner_user.is_empty() {
+                invoking_user.clone().into_iter().collect()
+            } else {
+                owner_user.clone()
+            };
+            for u in owners {
+                a.push("--owner-user".into());
+                a.push(u.into());
+            }
             let users = if agent_user.is_empty() {
                 vec![invoking_user.ok_or_else(|| {
                     Error::invalid(
@@ -151,7 +171,7 @@ pub fn cmd_isolation(c: IsolationCmd) -> Result<i32> {
 
 /// `sudo -u <custodian> env AEGIS_HOME=<home> <aegis>`: sudo drops the caller's environment,
 /// so no agent marker and no credential of the caller reaches the custodian.
-fn custodian_command(bin: &Path) -> Command {
+pub(crate) fn custodian_command(bin: &Path) -> Command {
     let mut c = Command::new("sudo");
     c.arg("-u")
         .arg(LAYOUT.custodian)
@@ -161,7 +181,7 @@ fn custodian_command(bin: &Path) -> Command {
     c
 }
 
-fn require_custodian() -> Result<()> {
+pub(crate) fn require_custodian() -> Result<()> {
     if user_exists(LAYOUT.custodian) {
         return Ok(());
     }
@@ -212,7 +232,7 @@ fn mode(home: &Path, explicit_home: bool) -> Mode {
     }
 }
 
-fn config_dir() -> Result<PathBuf> {
+pub(crate) fn config_dir() -> Result<PathBuf> {
     let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         Some(x) => PathBuf::from(x),
         None => PathBuf::from(
@@ -534,14 +554,46 @@ mod tests {
     fn isolation_setup_defaults_to_the_invoking_user_and_this_binary() {
         let c = IsolationCmd::Setup {
             agent_user: vec![],
+            owner_user: vec![],
+            no_owner_plane: false,
             apply: false,
         };
         let a = isolation_args(&c, Path::new("/usr/local/bin/aegis"), Some("dev".into())).unwrap();
         assert_eq!(
             strs(&a),
-            ["--agent-user", "dev", "--bin", "/usr/local/bin/aegis"]
+            [
+                "--owner-user",
+                "dev",
+                "--agent-user",
+                "dev",
+                "--bin",
+                "/usr/local/bin/aegis"
+            ]
         );
         assert!(isolation_args(&c, Path::new("/x"), None).is_err());
+    }
+
+    #[test]
+    fn the_owner_plane_can_be_left_out_or_given_to_another_user() {
+        let mut c = IsolationCmd::Setup {
+            agent_user: vec!["agent".into()],
+            owner_user: vec![],
+            no_owner_plane: true,
+            apply: false,
+        };
+        let a = strs(&isolation_args(&c, Path::new("/x"), Some("dev".into())).unwrap());
+        assert!(!a.contains(&"--owner-user".to_string()));
+        if let IsolationCmd::Setup {
+            owner_user,
+            no_owner_plane,
+            ..
+        } = &mut c
+        {
+            *owner_user = vec!["luis".into()];
+            *no_owner_plane = false;
+        }
+        let a = strs(&isolation_args(&c, Path::new("/x"), Some("dev".into())).unwrap());
+        assert_eq!(a[..4], ["--owner-user", "luis", "--agent-user", "agent"]);
     }
 
     #[test]
