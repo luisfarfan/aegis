@@ -326,6 +326,13 @@ fn ipc_surface_acl_and_operational_flows() {
     )
     .unwrap();
     assert!(String::from_utf8(raw).unwrap().contains(CANARY));
+    // a copy is never answered through the webview IPC
+    let e = call(
+        &main,
+        json!({"cmd": "secret_value", "reference": "aegis://shop/development/stripe-secret-key", "version": null, "purpose": "copy"}),
+    )
+    .unwrap_err();
+    assert!(e.contains("copy_secret"), "{e}");
 
     // --- in an agent environment, widening operations are refused through the IPC too
     unsafe { std::env::set_var("CLAUDECODE", "1") };
