@@ -112,6 +112,30 @@ fn item_environment(cfg: &ProviderConfig, item: &str) -> Option<String> {
     }
 }
 
+/// The one spelling of an item, so that `UNIQUE(provider, item)` means one place. GitHub
+/// secret names are case-insensitive (GitHub stores them upper-case) and may not start with
+/// `GITHUB_`; path segments are never `.` or `..`.
+fn canonical_item(cfg: &ProviderConfig, item: &str) -> Result<String> {
+    if item.split('/').any(|seg| seg == "." || seg == "..") {
+        return Err(Error::invalid("an item cannot contain . or .. segments"));
+    }
+    match cfg {
+        ProviderConfig::Github { .. } => {
+            let Some((scope, name)) = item.rsplit_once("/secrets/") else {
+                return Ok(item.to_string());
+            };
+            let name = name.to_ascii_uppercase();
+            if name.starts_with("GITHUB_") {
+                return Err(Error::invalid(
+                    "GitHub secret names cannot start with GITHUB_",
+                ));
+            }
+            Ok(format!("{scope}/secrets/{name}"))
+        }
+        _ => Ok(item.to_string()),
+    }
+}
+
 /// Declare that `reference`'s value is deployed to `item` of `provider`.
 pub fn add(
     reg: &Registry,
@@ -136,6 +160,8 @@ pub fn add(
     if item.is_empty() || item.len() > 512 || item.chars().any(|c| c.is_control()) {
         return Err(Error::invalid("invalid item"));
     }
+    let item = canonical_item(&cfg, item)?;
+    let item = item.as_str();
     if let Some(e) = item_environment(&cfg, item)
         && e != s.environment
     {
@@ -289,7 +315,23 @@ fn classify(
         }
         Remote::WriteOnly { updated_at } => {
             let when = d.pushed_at.as_deref().unwrap_or("never");
-            if d.pushed_fingerprint.as_deref() == Some(source_fp) {
+            // Changed at the provider after AEGIS's last push (two minutes of clock slack).
+            let changed_after = match (updated_at.as_deref(), d.pushed_at.as_deref()) {
+                (Some(u), Some(p)) => matches!(
+                    (crate::paths::parse_ts(u), crate::paths::parse_ts(p)),
+                    (Some(u), Some(p)) if u > p + time::Duration::seconds(120)
+                ),
+                _ => false,
+            };
+            if d.pushed_fingerprint.is_some() && changed_after {
+                (
+                    State::Conflict,
+                    format!(
+                        "write-only: changed at the provider ({}) after AEGIS pushed it at {when}",
+                        updated_at.as_deref().unwrap_or_default()
+                    ),
+                )
+            } else if d.pushed_fingerprint.as_deref() == Some(source_fp) {
                 (
                     State::Unknown,
                     format!(
@@ -492,6 +534,17 @@ mod tests {
         assert_eq!(c(&dest(Some(&f("a"))), &wo, "a"), State::Unknown);
         assert_eq!(c(&dest(Some(&f("old"))), &wo, "a"), State::Drift);
         assert_eq!(c(&dest(None), &wo, "a"), State::Conflict);
+        // changed at the provider after the last push: a conflict, not "in sync"
+        let mut pushed = dest(Some(&f("a")));
+        pushed.pushed_at = Some("2026-01-01T00:00:00Z".into());
+        let later = Remote::WriteOnly {
+            updated_at: Some("2026-01-02T00:00:00Z".into()),
+        };
+        let same = Remote::WriteOnly {
+            updated_at: Some("2026-01-01T00:00:01Z".into()),
+        };
+        assert_eq!(c(&pushed, &later, "a"), State::Conflict);
+        assert_eq!(c(&pushed, &same, "a"), State::Unknown);
         // details never carry values
         let (_, m) = classify(&dest(None), &val("visible-value"), &f("a"), &fp);
         assert!(!m.contains("visible-value"));

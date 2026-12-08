@@ -98,7 +98,7 @@ pub async fn ssm_read(cfg: &ProviderConfig, name: &str) -> Result<SecretValue> {
     else {
         unreachable!()
     };
-    if !name.starts_with(path_prefix.as_str()) {
+    if !within_path(name, path_prefix) {
         return Err(Error::denied(format!(
             "{name} is outside the authorized path {path_prefix}"
         )));
@@ -225,7 +225,7 @@ pub async fn ssm_state(cfg: &ProviderConfig, name: &str) -> Result<Option<(Secre
     else {
         unreachable!()
     };
-    if !name.starts_with(path_prefix.as_str()) {
+    if !within_path(name, path_prefix) {
         return Err(Error::denied(format!(
             "{name} is outside the authorized path {path_prefix}"
         )));
@@ -268,7 +268,7 @@ pub async fn ssm_write(cfg: &ProviderConfig, name: &str, value: &SecretValue) ->
     else {
         unreachable!()
     };
-    if !name.starts_with(path_prefix.as_str()) {
+    if !within_path(name, path_prefix) {
         return Err(Error::denied(format!(
             "{name} is outside the authorized path {path_prefix}"
         )));
@@ -364,6 +364,17 @@ pub async fn sm_write(cfg: &ProviderConfig, id: &str, value: &SecretValue) -> Re
         }
         Err(e) => Err(sdk_err("aws-secrets-manager")(e)),
     }
+}
+
+/// `name` is the authorized SSM path itself or below it, compared by path segment:
+/// `/app/prod` covers `/app/prod/key`, not `/app/production-x`.
+fn within_path(name: &str, prefix: &str) -> bool {
+    let p = prefix.trim_end_matches('/');
+    p.is_empty()
+        || name == p
+        || name
+            .strip_prefix(p)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 #[cfg(test)]
