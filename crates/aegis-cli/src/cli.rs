@@ -160,6 +160,12 @@ pub enum Command {
     /// Provider adapters
     #[command(subcommand)]
     Providers(ProvidersCmd),
+    /// Controlled .env files for tools that only read a file (prefer `aegis run`)
+    #[command(subcommand)]
+    Env(EnvCmd),
+    /// Machine identities for CI pipelines and applications (long-lived, policy-scoped)
+    #[command(subcommand)]
+    Identity(IdentityCmd),
     /// Where a ref's value is deployed (SSM, Secrets Manager, GitHub, Cloudflare)
     #[command(subcommand)]
     Dest(DestCmd),
@@ -427,6 +433,33 @@ pub enum ImportCmd {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Import credentials from an MCP client configuration (JSON, JSONC or TOML; the file is
+    /// never modified). By default, every field a credential detector recognizes.
+    Mcp {
+        file: PathBuf,
+        #[arg(long)]
+        namespace: String,
+        #[arg(long)]
+        env: String,
+        /// Exactly these fields instead: server:env.KEY or server:headers.Name (repeatable)
+        #[arg(long = "field")]
+        fields: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Import a credential file byte for byte (service account JSON, private key,
+    /// certificate, any file); the type is detected from the content unless given
+    File {
+        file: PathBuf,
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long = "type")]
+        secret_type: Option<String>,
+        #[arg(long, short)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -463,6 +496,71 @@ pub enum ProvidersCmd {
     },
     Remove {
         name: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum EnvCmd {
+    /// Write the manifest's values to a 0600 file git would not track, and register it
+    Export {
+        #[arg(long)]
+        env: Option<String>,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        /// Production-tier environments are refused without it
+        #[arg(long)]
+        allow_production: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Generated files: current, drift (a source changed), edited, or missing
+    Status,
+    /// Overwrite and remove generated files (all, or --path)
+    Clean {
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum IdentityCmd {
+    /// Create an identity; its token goes to --token-file (0600) or, on a terminal, is shown once
+    Add {
+        name: String,
+        /// ci or app
+        #[arg(long)]
+        kind: String,
+        /// Up to 90d
+        #[arg(long, default_value = "30d")]
+        ttl: String,
+        #[arg(long)]
+        project: Vec<String>,
+        #[arg(long)]
+        env: Vec<String>,
+        #[arg(long)]
+        service: Vec<String>,
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+    },
+    /// New token, same kind, scope and lifetime; the old token stops working at once
+    Rotate {
+        name: String,
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+    },
+    /// Revoke an identity
+    Remove {
+        name: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    List {
+        #[arg(long)]
+        all: bool,
     },
 }
 

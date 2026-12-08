@@ -102,9 +102,12 @@ pub fn create(
     created_by: &str,
     note: Option<&str>,
 ) -> Result<IssuedSession> {
-    if !matches!(kind, PrincipalKind::Agent | PrincipalKind::Ci) {
+    if !matches!(
+        kind,
+        PrincipalKind::Agent | PrincipalKind::Ci | PrincipalKind::App
+    ) {
         return Err(Error::invalid(
-            "sessions can only be issued to agents or CI pipelines",
+            "sessions can only be issued to agents, CI pipelines or applications",
         ));
     }
     if principal.is_empty()
@@ -117,10 +120,12 @@ pub fn create(
             "principal name must be 1-64 chars of [A-Za-z0-9._-]",
         ));
     }
-    if !(60..=30 * 86400).contains(&ttl_secs) {
-        return Err(Error::invalid(
-            "session TTL must be between 1 minute and 30 days",
-        ));
+    // Machine identities (ci, app) may live up to 90 days; agent sessions up to 30.
+    let max_days = if kind == PrincipalKind::Agent { 30 } else { 90 };
+    if !(60..=max_days * 86400).contains(&ttl_secs) {
+        return Err(Error::invalid(format!(
+            "session TTL must be between 1 minute and {max_days} days"
+        )));
     }
     let token = new_token();
     let id = format!("ses_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);

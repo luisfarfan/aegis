@@ -43,6 +43,26 @@ are the public interface. A breaking change to any of them requires a new major 
   - `aegis sync apply` pushes values from their one source. Values changed upstream are
     replaced only with `--overwrite-conflicts`. Nothing is deleted at a destination.
   - Studio adds a Destinations section to each secret.
+- `aegis env export|status|clean`: controlled `.env` files for tools that only read a
+  file.
+  - Human-only. Production environments are refused without `--allow-production`, and so
+    is any path git would track.
+  - Mode 0600, written without following symlinks. A file AEGIS did not write is never
+    overwritten.
+  - Registered with a keyed fingerprint and the source ref per key. `status` reports
+    `current`, `drift`, `edited` or `missing`; `clean` overwrites and removes the file.
+- `aegis identity add|rotate|remove|list`: machine identities for CI pipelines and
+  applications.
+  - They are sessions of kind `ci` or `app`, live up to 90 days, and are authorized by the
+    same policy as agents (`principal_kind`).
+  - The token goes to a 0600 file, or to a terminal once.
+  - `rotate` revokes the old token at once.
+- `aegis import mcp`: credentials from MCP client configurations (JSON, JSONC, TOML).
+  Interpolated and empty fields are reported, never imported.
+- `aegis import file`: credential files byte for byte, typed from their content. Originals
+  are never modified.
+- Discovery reports credential files (`credential_file`: private keys, service account
+  JSON, keystores) by type, never their content.
 - Studio:
   - works in separate-user mode through the owner plane;
   - new secret, new value, show, copy (clipboard only), restore a version, delete;

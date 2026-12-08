@@ -134,6 +134,11 @@ pub struct Decision {
 }
 
 pub fn parse_duration(s: &str) -> Result<i64> {
+    parse_duration_up_to(s, 30)
+}
+
+/// A duration of at most `max_days` days (machine identities allow 90).
+pub fn parse_duration_up_to(s: &str, max_days: i64) -> Result<i64> {
     let s = s.trim();
     let (num, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
     let n: i64 = num
@@ -153,8 +158,10 @@ pub fn parse_duration(s: &str) -> Result<i64> {
     let secs = n
         .checked_mul(mult)
         .ok_or_else(|| Error::invalid("duration too large"))?;
-    if secs <= 0 || secs > 30 * 86400 {
-        return Err(Error::invalid("duration must be between 1s and 30d"));
+    if secs <= 0 || secs > max_days * 86400 {
+        return Err(Error::invalid(format!(
+            "duration must be between 1s and {max_days}d"
+        )));
     }
     Ok(secs)
 }
