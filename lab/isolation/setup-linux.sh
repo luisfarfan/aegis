@@ -10,11 +10,12 @@
 # --remove stops the service and deletes the user. It keeps /var/lib/aegis (the vault)
 # unless --purge is given.
 set -euo pipefail
-AGENTS=(); APPLY=0; REMOVE=0; PURGE=0; BIN=${AEGIS_BIN:-/usr/local/bin/aegis}
+AGENTS=(); OWNERS=(); APPLY=0; REMOVE=0; PURGE=0; BIN=${AEGIS_BIN:-/usr/local/bin/aegis}
 HOME_DIR=/var/lib/aegis; UNIT=/etc/systemd/system/aegis-gateway.service
 while [ $# -gt 0 ]; do
   case $1 in
     --agent-user) AGENTS+=("$2"); shift ;;
+    --owner-user) OWNERS+=("$2"); shift ;;
     --bin) BIN=$2; shift ;;
     --apply) APPLY=1 ;;
     --remove) REMOVE=1 ;;
@@ -48,6 +49,14 @@ for a in "${AGENTS[@]}"; do
   id "$a" >/dev/null 2>&1 || { echo "no user $a"; exit 1; }
   ALLOW+=(--allow-user "$a")
 done
+if [ ${#OWNERS[@]} -gt 0 ]; then
+  # the owner plane (ADR 0019): reachable by these users, every request needs presence
+  ALLOW+=(--owner-socket /run/aegis/owner.sock)
+  for o in "${OWNERS[@]}"; do
+    id "$o" >/dev/null 2>&1 || { echo "no user $o"; exit 1; }
+    ALLOW+=(--owner-user "$o")
+  done
+fi
 [ -x "$BIN" ] || { echo "no aegis binary at $BIN (install it first, or pass --bin)"; exit 1; }
 # The gateway runs this binary as the custodian: nobody but root may be able to replace it.
 safe_bin() {
@@ -96,6 +105,7 @@ cat <<T
 
 Administer (as an administrator):
   sudo -u aegis env AEGIS_HOME=$HOME_DIR/home $BIN <command>
+Owner side (aegis owner): aegis owner init, then aegis owner status
 Agent side (as ${AGENTS[*]}):
   aegis doctor --connect /run/aegis/gateway.sock
   MCP config: command "aegis", args ["mcp", "--connect", "/run/aegis/gateway.sock", "--token-file", "<0600 file>"]

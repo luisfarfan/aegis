@@ -4,7 +4,7 @@
 # the system: read it, then run it yourself as an administrator. Without --apply it only
 # prints what it would do.
 #
-#   setup-macos.sh --agent-user <user> [--agent-user <user>…]        # print the plan
+#   setup-macos.sh --agent-user <user> [--owner-user <user>]…       # print the plan
 #   sudo setup-macos.sh --agent-user <user> --apply                  # do it (safe to repeat)
 #   sudo setup-macos.sh --remove [--purge] --apply                   # undo it
 #
@@ -13,12 +13,13 @@
 # --remove stops the service and deletes the user. It keeps /var/aegis (the vault) unless
 # --purge is given.
 set -euo pipefail
-AGENTS=(); APPLY=0; REMOVE=0; PURGE=0; BIN=${AEGIS_BIN:-/usr/local/bin/aegis}
+AGENTS=(); OWNERS=(); APPLY=0; REMOVE=0; PURGE=0; BIN=${AEGIS_BIN:-/usr/local/bin/aegis}
 HOME_DIR=/var/aegis; RUN_DIR=/var/aegis-run; LABEL=dev.aegis.gateway
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 while [ $# -gt 0 ]; do
   case $1 in
     --agent-user) AGENTS+=("$2"); shift ;;
+    --owner-user) OWNERS+=("$2"); shift ;;
     --bin) BIN=$2; shift ;;
     --apply) APPLY=1 ;;
     --remove) REMOVE=1 ;;
@@ -52,6 +53,14 @@ for a in "${AGENTS[@]}"; do
   id "$a" >/dev/null 2>&1 || { echo "no user $a"; exit 1; }
   ALLOW="$ALLOW<string>--allow-user</string><string>$a</string>"
 done
+if [ ${#OWNERS[@]} -gt 0 ]; then
+  # the owner plane (ADR 0019): reachable by these users, every request needs presence
+  ALLOW="$ALLOW<string>--owner-socket</string><string>$RUN_DIR/owner.sock</string>"
+  for o in "${OWNERS[@]}"; do
+    id "$o" >/dev/null 2>&1 || { echo "no user $o"; exit 1; }
+    ALLOW="$ALLOW<string>--owner-user</string><string>$o</string>"
+  done
+fi
 [ -x "$BIN" ] || { echo "no aegis binary at $BIN (install it first, or pass --bin)"; exit 1; }
 # The gateway runs this binary as the custodian: nobody but root may be able to replace it.
 safe_bin() {
@@ -125,6 +134,7 @@ cat <<T
 
 Administer (as an administrator):
   sudo -u _aegis env AEGIS_HOME=$HOME_DIR/home $BIN <command>
+Owner side (Studio, aegis owner): aegis owner init, then aegis owner status
 Agent side (as ${AGENTS[*]}):
   aegis doctor --connect $RUN_DIR/gateway.sock
   MCP config: command "aegis", args ["mcp", "--connect", "$RUN_DIR/gateway.sock", "--token-file", "<0600 file>"]

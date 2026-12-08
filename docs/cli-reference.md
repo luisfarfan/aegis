@@ -44,6 +44,7 @@ Commands:
   isolation    Separate-user mode: the custodian user and its gateway service (docs/isolation.md)
   admin        Run an aegis command as the custodian of separate-user mode (uses sudo)
   client       Agent clients on this machine: session, token file and MCP registration
+  owner        The owner plane: presence key, and values through the custodian (ADR 0019)
   version      Print version information
   completions  Shell completions
   help         Print this message or the help of the given subcommand(s)
@@ -1681,6 +1682,9 @@ Options:
       --allow-user <ALLOW_USER>  Let these local users connect (separate-user mode). Needs --socket
                                  outside AEGIS_HOME, in a directory only the gateway user can write
       --allow-uid <ALLOW_UID>    
+      --owner-socket <PATH>      Also serve the owner plane on this socket (ADR 0019)
+      --owner-user <OWNER_USER>  Users allowed on the owner socket (their requests still need
+                                 presence)
   -h, --help                     Print help
   -V, --version                  Print version
 ```
@@ -1811,9 +1815,13 @@ Options:
       --agent-user <AGENT_USER>  The account your agents run as (repeatable). Default: the invoking
                                  user
       --json                     Machine-readable JSON output
-      --apply                    
       --home <HOME>              AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                                  ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --owner-user <OWNER_USER>  The account Studio and `aegis owner` run as (repeatable). Default:
+                                 the invoking user. Its requests still need a presence signature
+                                 (ADR 0019)
+      --no-owner-plane           Do not serve the owner plane
+      --apply                    
   -h, --help                     Print help
   -V, --version                  Print version
 ```
@@ -1940,6 +1948,175 @@ Options:
                      ~/.local/share/aegis) [env: AEGIS_HOME=]
   -h, --help         Print help
   -V, --version      Print version
+```
+
+## `aegis owner`
+
+```text
+The owner plane: presence key, and values through the custodian (ADR 0019)
+
+Usage: aegis owner [OPTIONS] <COMMAND>
+
+Commands:
+  init      Create your presence key (Touch ID) and enroll it with the custodian (uses sudo)
+  register  [custodian] Enroll a presence public key (base64 P-256)
+  keys      [custodian] List enrolled presence keys
+  revoke    [custodian] Revoke a presence key and the owner sessions it opened
+  status    What the owner plane offers on this machine
+  reveal    Show a value on this terminal (Touch ID)
+  copy      Copy a value to the clipboard, hidden from history, cleared afterwards (Touch ID)
+  put       Store a value through the custodian (Touch ID)
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis owner init`
+
+```text
+Create your presence key (Touch ID) and enroll it with the custodian (uses sudo)
+
+Usage: aegis owner init [OPTIONS]
+
+Options:
+      --json           Machine-readable JSON output
+      --label <LABEL>  
+      --home <HOME>    AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                       ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help           Print help
+  -V, --version        Print version
+```
+
+### `aegis owner register`
+
+```text
+[custodian] Enroll a presence public key (base64 P-256)
+
+Usage: aegis owner register [OPTIONS] --public-key <PUBLIC_KEY>
+
+Options:
+      --json                     Machine-readable JSON output
+      --public-key <PUBLIC_KEY>  
+      --home <HOME>              AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                                 ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --kind <KIND>              secure_enclave, or software (no presence guarantee; tests only)
+                                 [default: secure_enclave]
+      --label <LABEL>            
+  -h, --help                     Print help
+  -V, --version                  Print version
+```
+
+### `aegis owner keys`
+
+```text
+[custodian] List enrolled presence keys
+
+Usage: aegis owner keys [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis owner revoke`
+
+```text
+[custodian] Revoke a presence key and the owner sessions it opened
+
+Usage: aegis owner revoke [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis owner status`
+
+```text
+What the owner plane offers on this machine
+
+Usage: aegis owner status [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis owner reveal`
+
+```text
+Show a value on this terminal (Touch ID)
+
+Usage: aegis owner reveal [OPTIONS] <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --at-version <N>  
+      --json            Machine-readable JSON output
+      --home <HOME>     AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                        ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help            Print help
+  -V, --version         Print version
+```
+
+### `aegis owner copy`
+
+```text
+Copy a value to the clipboard, hidden from history, cleared afterwards (Touch ID)
+
+Usage: aegis owner copy [OPTIONS] <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --at-version <N>             
+      --json                       Machine-readable JSON output
+      --clear-after <CLEAR_AFTER>  [default: 30]
+      --home <HOME>                AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                                   ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help                       Print help
+  -V, --version                    Print version
+```
+
+### `aegis owner put`
+
+```text
+Store a value through the custodian (Touch ID)
+
+Usage: aegis owner put [OPTIONS] <REF>
+
+Arguments:
+  <REF>  
+
+Options:
+      --json                       Machine-readable JSON output
+      --type <TYPE>                
+      --from-file <PATH>           
+      --home <HOME>                AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                                   ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --description <DESCRIPTION>  
+  -h, --help                       Print help
+  -V, --version                    Print version
 ```
 
 ## `aegis version`
