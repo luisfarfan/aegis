@@ -134,9 +134,29 @@ Legend: **M** = mitigated (control + test), **P** = partially mitigated, **O** =
   because upstream access logs may record them.
 * **Owner-plane prompt spoofing (ADR 0019).** In separate-user mode an agent running as
   the owner's UID can start the presence helper and make the owner see a genuine Touch ID
-  prompt. The custodian writes the prompt text and binds the signature to one exact request,
-  so the agent cannot change what the owner approves, only ask. Every check is audited. The
-  owner must refuse prompts they did not trigger.
+  prompt.
+  - The custodian writes the prompt text. It is part of the signed message
+    (`AEGIS-OWNER-V2`), and the helper builds the prompt from it alone.
+  - The signature is bound to one exact request.
+  - So the agent cannot change what the owner approves, only ask.
+  - Every check is audited. The owner must refuse prompts they did not trigger, including
+    "Open an AEGIS owner session" when they did not just open Studio or run `aegis owner`.
+* **Owner-plane challenge exhaustion.** Challenges are limited to 12 per minute, all
+  purposes together, and session challenges need no authentication. A process running as
+  the owner's UID can keep the owner from logging in for as long as it runs. It cannot
+  obtain anything this way, and the audit log shows the challenges.
+* **Destinations without an environment in their name.** A production ref can be
+  deployed to an item whose id names no environment, such as a repository-level GitHub
+  secret or an SSM path without `prod`/`dev`. The environment check cannot apply there.
+  `dest add` is human-only, and with step-up on the owner plane; the summary names the
+  item.
+* **Step-up binds a path, not its content, for `Import` and `PolicyApply`.** The file can
+  change between the signature and the custodian reading it. Studio sends policy content
+  (`PolicyApplyContent`, bound to its hash), so this applies only to clients that send a
+  path.
+* **Compare-then-write in `sync apply`.** Providers offer no compare-and-set. A change at
+  the destination between `plan` and `push` is overwritten; the audit log records the
+  push.
 * **Revealed values are on screen.** Studio's Show puts a value in the webview for 30 s
   because the owner asked to see it. Copy never does: the value goes from the custodian to
   the clipboard, concealed from history and cleared after 1–300 s if still there. Screen

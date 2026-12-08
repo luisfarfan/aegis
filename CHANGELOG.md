@@ -76,6 +76,30 @@ are the public interface. A breaking change to any of them requires a new major 
 - The MCP `describe` tool adds `type`. It does not expose DEV/PROD notices, because they
   would reveal to a development-scoped agent that a production value exists.
 
+
+### Security
+
+These changes come from the independent review of 2.0 before release.
+
+- Owner presence: the Touch ID prompt is part of the signed message (`AEGIS-OWNER-V2`).
+  The helper builds the prompt from the message alone, so a caller can no longer show one
+  action and have another signed.
+- `env export` and `env clean` touch only files that still hold what AEGIS wrote.
+  - Edited or replaced files are refused; `clean --force` removes them anyway.
+  - Hard-linked files and symbolic links are never touched.
+  - Restore forgets generated files.
+- One source of truth in both directions: `secret link` refuses an item that is already a
+  destination.
+- GitHub secret names are canonicalized to upper case. Write-only items changed at the
+  provider after a push are conflicts.
+- SSM path authorization compares by path segment.
+- Machine identities:
+  - the token is delivered before anything is final, and a failed delivery keeps the
+    old token working;
+  - an identity needs a scope, or the explicit `--unscoped`.
+- Studio refuses `secret_value` with `purpose: copy` over the webview IPC.
+- MCP import refuses fields that map to the same ref.
+
 ## [1.2.0] - 2026-12-07
 
 ### Added
