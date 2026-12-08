@@ -69,6 +69,17 @@ pub fn run(req: Req) -> R {
 
 #[tauri::command]
 pub async fn api(req: Req) -> R {
+    // A copy never passes through the webview: that is `copy_secret`'s job. Only an explicit
+    // reveal (the human asked to see the value, audited as secret.reveal) returns one here.
+    if matches!(
+        req,
+        Req::SecretValue {
+            purpose: ValuePurpose::Copy,
+            ..
+        }
+    ) {
+        return Err("copy with copy_secret: a copied value never reaches the webview".into());
+    }
     tauri::async_runtime::spawn_blocking(move || run(req))
         .await
         .map_err(|_| "internal error".to_string())?

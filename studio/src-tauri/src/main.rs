@@ -6,7 +6,10 @@
 //! the enum below.
 //!
 //! Invariants (ADR 0008, ADR 0017):
-//! * No response carries a secret value, a session token or a provider credential.
+//! * No response carries a session token or a provider credential. A secret value appears
+//!   only in the response to an explicit reveal (`secret_value` with `purpose: reveal`),
+//!   which needs presence on the owner plane, is refused in an agent environment and is
+//!   audited as `secret.reveal`. A copy goes through `copy_secret`, never the webview.
 //! * Operations that widen access go through `aegis_core::admin`, which refuses them in an
 //!   agent environment and records them in the audit log with `via: studio`.
 //! * Files are imported only if a scan indexed them under an authorized directory.
