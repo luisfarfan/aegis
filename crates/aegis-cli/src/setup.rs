@@ -1,0 +1,636 @@
+//! Machine setup without wrapper scripts: `aegis isolation`, `aegis admin`, `aegis client`
+//! (docs/isolation.md, docs/agent-integration.md).
+//!
+//! None of this adds a privilege. `isolation` runs the setup script the release already
+//! ships, `admin` is `sudo -u <custodian> aegis …` spelled once, and `client` creates a
+//! session the way `aegis session create` does and points the agent client at it.
+
+use crate::cli::{ClientCmd, IsolationCmd};
+use aegis_core::Result;
+use aegis_core::error::{Code, Error};
+use serde_json::{Value, json};
+use std::ffi::OsString;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use zeroize::Zeroizing;
+
+/// Where separate-user mode lives on this platform (the setup scripts are the source).
+pub struct Layout {
+    pub custodian: &'static str,
+    pub home: &'static str,
+    pub socket: &'static str,
+    script: &'static str,
+}
+
+#[cfg(target_os = "macos")]
+pub const LAYOUT: Layout = Layout {
+    custodian: "_aegis",
+    home: "/var/aegis/home",
+    socket: "/var/aegis-run/gateway.sock",
+    script: include_str!("../../../lab/isolation/setup-macos.sh"),
+};
+
+#[cfg(not(target_os = "macos"))]
+pub const LAYOUT: Layout = Layout {
+    custodian: "aegis",
+    home: "/var/lib/aegis/home",
+    socket: "/run/aegis/gateway.sock",
+    script: include_str!("../../../lab/isolation/setup-linux.sh"),
+};
+
+const MCP_NAME: &str = "aegis";
+
+fn exe() -> Result<PathBuf> {
+    std::env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .map_err(|e| Error::new(Code::Io, format!("cannot locate the aegis binary: {e}")))
+}
+
+fn user_exists(name: &str) -> bool {
+    let Ok(c) = std::ffi::CString::new(name) else {
+        return false;
+    };
+    // SAFETY: getpwnam takes a NUL-terminated string; only the pointer is tested.
+    !unsafe { libc::getpwnam(c.as_ptr()) }.is_null()
+}
+
+fn is_root() -> bool {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() == 0 }
+}
+
+// ------------------------------------------------------------------------- isolation
+
+/// The setup script's arguments for one `aegis isolation` invocation.
+fn isolation_args(
+    c: &IsolationCmd,
+    bin: &Path,
+    invoking_user: Option<String>,
+) -> Result<Vec<OsString>> {
+    let mut a: Vec<OsString> = Vec::new();
+    let apply = match c {
+        IsolationCmd::Setup { agent_user, apply } => {
+            let users = if agent_user.is_empty() {
+                vec![invoking_user.ok_or_else(|| {
+                    Error::invalid(
+                        "cannot tell which user your agents run as: pass --agent-user <name>",
+                    )
+                })?]
+            } else {
+                agent_user.clone()
+            };
+            for u in users {
+                a.push("--agent-user".into());
+                a.push(u.into());
+            }
+            a.push("--bin".into());
+            a.push(bin.into());
+            *apply
+        }
+        IsolationCmd::Remove { purge, apply } => {
+            a.push("--remove".into());
+            if *purge {
+                a.push("--purge".into());
+            }
+            *apply
+        }
+    };
+    if apply {
+        a.push("--apply".into());
+    }
+    Ok(a)
+}
+
+pub fn cmd_isolation(c: IsolationCmd) -> Result<i32> {
+    aegis_core::admin::require_human("aegis isolation")?;
+    let apply = matches!(
+        c,
+        IsolationCmd::Setup { apply: true, .. } | IsolationCmd::Remove { apply: true, .. }
+    );
+    if apply && !is_root() {
+        return Err(Error::denied("--apply changes the system and needs root")
+            .with_hint("read the plan (run it without --apply), then repeat it under sudo"));
+    }
+    // Under sudo the agents' account is the one that invoked it, not root.
+    let invoking = std::env::var("SUDO_USER")
+        .ok()
+        .or_else(|| std::env::var("USER").ok())
+        .filter(|u| !u.is_empty() && u != "root");
+    let args = isolation_args(&c, &exe()?, invoking)?;
+    let mut child = Command::new("bash")
+        .arg("-s")
+        .arg("--")
+        .args(&args)
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| Error::new(Code::Io, format!("cannot run bash: {e}")))?;
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(LAYOUT.script.as_bytes())
+        .map_err(|e| {
+            Error::new(
+                Code::Io,
+                format!("cannot hand the setup script to bash: {e}"),
+            )
+        })?;
+    let status = child
+        .wait()
+        .map_err(|e| Error::new(Code::Io, format!("setup did not finish: {e}")))?;
+    if status.success() && !apply {
+        eprintln!("\nnothing was changed: this was the plan. Apply it with sudo and --apply.");
+    }
+    Ok(status.code().unwrap_or(1))
+}
+
+// ----------------------------------------------------------------------------- admin
+
+/// `sudo -u <custodian> env AEGIS_HOME=<home> <aegis>`: sudo drops the caller's environment,
+/// so no agent marker and no credential of the caller reaches the custodian.
+fn custodian_command(bin: &Path) -> Command {
+    let mut c = Command::new("sudo");
+    c.arg("-u")
+        .arg(LAYOUT.custodian)
+        .arg("env")
+        .arg(format!("AEGIS_HOME={}", LAYOUT.home))
+        .arg(bin);
+    c
+}
+
+fn require_custodian() -> Result<()> {
+    if user_exists(LAYOUT.custodian) {
+        return Ok(());
+    }
+    Err(Error::new(
+        Code::NotInitialized,
+        format!(
+            "separate-user mode is not set up (no user '{}')",
+            LAYOUT.custodian
+        ),
+    )
+    .with_hint("sudo aegis isolation setup --apply"))
+}
+
+pub fn cmd_admin(json: bool, args: Vec<OsString>) -> Result<i32> {
+    require_custodian()?;
+    if args.is_empty() {
+        return Err(Error::invalid("give the command to run as the custodian")
+            .with_hint("for example: aegis admin status"));
+    }
+    let mut c = custodian_command(&exe()?);
+    if json {
+        c.arg("--json");
+    }
+    // exec: the password prompt, the terminal and the exit code are sudo's own.
+    let e = c.args(args).exec();
+    Err(Error::new(Code::Io, format!("cannot run sudo: {e}")))
+}
+
+// ---------------------------------------------------------------------------- client
+
+/// Which vault a `client` command talks to.
+enum Mode {
+    /// Separate-user mode: sessions are created as the custodian, the client connects to
+    /// the gateway socket.
+    Isolated,
+    /// Same-user mode on this home; `explicit` when it came from --home / AEGIS_HOME.
+    Local { home: PathBuf, explicit: bool },
+}
+
+fn mode(home: &Path, explicit_home: bool) -> Mode {
+    if !explicit_home && Path::new(LAYOUT.socket).exists() {
+        Mode::Isolated
+    } else {
+        Mode::Local {
+            home: home.to_path_buf(),
+            explicit: explicit_home,
+        }
+    }
+}
+
+fn config_dir() -> Result<PathBuf> {
+    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(x) => PathBuf::from(x),
+        None => PathBuf::from(
+            std::env::var_os("HOME").ok_or_else(|| Error::invalid("HOME is not set"))?,
+        )
+        .join(".config"),
+    };
+    Ok(base.join("aegis"))
+}
+
+fn valid_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            "a client name is 1-64 characters of a-z, 0-9, '-' and '_'",
+        ))
+    }
+}
+
+/// The agent CLI that registers MCP servers for a client name, if AEGIS knows one.
+fn client_program(name: &str) -> Option<&'static str> {
+    match name {
+        "claude-code" => Some("claude"),
+        "codex" => Some("codex"),
+        _ => None,
+    }
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+        .unwrap_or(false)
+}
+
+/// The command a client runs to reach AEGIS: `aegis mcp …`. It carries a path to the token
+/// file, never the token.
+fn mcp_command(bin: &Path, m: &Mode, token_file: &Path) -> Vec<OsString> {
+    let mut a: Vec<OsString> = vec![bin.into()];
+    match m {
+        Mode::Isolated => {
+            a.extend(["mcp".into(), "--connect".into(), LAYOUT.socket.into()]);
+        }
+        Mode::Local { home, explicit } => {
+            if *explicit {
+                a.extend(["--home".into(), home.into()]);
+            }
+            a.push("mcp".into());
+        }
+    }
+    a.extend(["--token-file".into(), token_file.into()]);
+    a
+}
+
+/// The two argument lists that replace a client's registration: remove, then add.
+fn registration(program: &str, mcp: &[OsString]) -> (Vec<OsString>, Vec<OsString>) {
+    let s = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+    let (remove, mut add) = if program == "claude" {
+        (
+            s(&["mcp", "remove", MCP_NAME, "-s", "user"]),
+            s(&["mcp", "add", "--scope", "user", MCP_NAME, "--"]),
+        )
+    } else {
+        (
+            s(&["mcp", "remove", MCP_NAME]),
+            s(&["mcp", "add", MCP_NAME, "--"]),
+        )
+    };
+    add.extend(mcp.iter().cloned());
+    (remove, add)
+}
+
+struct Admin {
+    bin: PathBuf,
+    mode: Mode,
+}
+
+impl Admin {
+    /// Run `aegis --json <args>` against the vault and parse its output. Stdout is
+    /// captured (it may carry a session token); stderr and the terminal stay the user's.
+    fn json(&self, args: &[&str]) -> Result<Value> {
+        let mut c = match &self.mode {
+            Mode::Isolated => custodian_command(&self.bin),
+            Mode::Local { home, .. } => {
+                let mut c = Command::new(&self.bin);
+                c.arg("--home").arg(home);
+                c
+            }
+        };
+        let out = c
+            .arg("--json")
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|e| Error::new(Code::Io, format!("cannot run aegis {}: {e}", args[0])))?;
+        let stdout = Zeroizing::new(out.stdout);
+        if !out.status.success() {
+            return Err(Error::new(
+                Code::Internal,
+                format!("`aegis {}` failed", args[..2.min(args.len())].join(" ")),
+            ));
+        }
+        serde_json::from_slice(&stdout)
+            .map_err(|_| Error::internal(format!("`aegis {}` did not print JSON", args[0])))
+    }
+
+    fn revoke_active(&self, name: &str) -> Result<usize> {
+        let list = self.json(&["session", "list"])?;
+        let mut n = 0;
+        for s in list.as_array().into_iter().flatten() {
+            if s["principal"] == name
+                && s["status"] == "active"
+                && let Some(id) = s["id"].as_str()
+            {
+                self.json(&["session", "revoke", id])?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+}
+
+/// Write the token where only this user can read it, replacing the old one atomically.
+fn write_token(dir: &Path, name: &str, token: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir).map_err(|e| aegis_core::error::io_ctx(e, "create", dir))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| aegis_core::error::io_ctx(e, "restrict", dir))?;
+    let path = dir.join(format!("{name}.token"));
+    let tmp = dir.join(format!(".{name}.token.{}", std::process::id()));
+    let res = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(token.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &path)
+    })();
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(aegis_core::error::io_ctx(e, "write", &path));
+    }
+    Ok(path)
+}
+
+/// A new session for `name`, its token in the client's token file. Earlier sessions of the
+/// same client are revoked first: one live session per client.
+fn issue(admin: &Admin, dir: &Path, name: &str, ttl: &str) -> Result<Value> {
+    admin.revoke_active(name)?;
+    let created = admin.json(&[
+        "session",
+        "create",
+        "--agent",
+        name,
+        "--ttl",
+        ttl,
+        "--note",
+        "aegis client",
+    ])?;
+    let token = Zeroizing::new(
+        created["token"]
+            .as_str()
+            .ok_or_else(|| Error::internal("no token in the new session"))?
+            .to_string(),
+    );
+    let file = write_token(dir, name, &token)?;
+    Ok(json!({
+        "client": name,
+        "session": created["session"]["id"],
+        "expires_at": created["session"]["expires_at"],
+        "token_file": file,
+    }))
+}
+
+fn register(name: &str, mcp: &[OsString]) -> &'static str {
+    let Some(program) = client_program(name) else {
+        return "not registered: AEGIS does not know this client's CLI; point it at the MCP command yourself";
+    };
+    if !on_path(program) {
+        return "not registered: the client's CLI is not on PATH";
+    }
+    let (remove, add) = registration(program, mcp);
+    let quiet = |args: &[OsString]| {
+        Command::new(program)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    quiet(&remove);
+    if quiet(&add) {
+        "registered"
+    } else {
+        "not registered: the client's CLI refused the MCP server"
+    }
+}
+
+fn token_clients(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|f| f.strip_suffix(".token").map(str::to_string))
+        .filter(|n| valid_name(n).is_ok())
+        .collect();
+    names.sort();
+    names
+}
+
+fn show(json: bool, v: &Value) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(v)?);
+        return Ok(());
+    }
+    for c in v.as_array().into_iter().flatten() {
+        let text = |k: &str| c[k].as_str().unwrap_or("-").to_string();
+        match c.get("removed") {
+            Some(_) => println!("{}: sessions revoked, token deleted", text("client")),
+            None => println!(
+                "{}: session until {}, token in {}{}",
+                text("client"),
+                text("expires_at"),
+                text("token_file"),
+                c["mcp"]
+                    .as_str()
+                    .map(|m| format!(" ({m})"))
+                    .unwrap_or_default()
+            ),
+        }
+    }
+    Ok(())
+}
+
+pub fn cmd_client(json: bool, home: &Path, explicit_home: bool, c: ClientCmd) -> Result<i32> {
+    aegis_core::admin::require_human("aegis client")?;
+    let m = mode(home, explicit_home);
+    if matches!(m, Mode::Isolated) {
+        require_custodian()?;
+    }
+    let admin = Admin {
+        bin: exe()?,
+        mode: m,
+    };
+    let dir = config_dir()?;
+    let mut done = Vec::new();
+    match c {
+        ClientCmd::Add {
+            name,
+            ttl,
+            no_register,
+        } => {
+            valid_name(&name)?;
+            let mut v = issue(&admin, &dir, &name, &ttl)?;
+            if !no_register {
+                let file = dir.join(format!("{name}.token"));
+                v["mcp"] = json!(register(
+                    &name,
+                    &mcp_command(&admin.bin, &admin.mode, &file)
+                ));
+            }
+            done.push(v);
+        }
+        ClientCmd::Renew { ttl } => {
+            let names = token_clients(&dir);
+            if names.is_empty() {
+                return Err(
+                    Error::not_found(format!("no client tokens in {}", dir.display()))
+                        .with_hint("aegis client add claude-code"),
+                );
+            }
+            for name in names {
+                done.push(issue(&admin, &dir, &name, &ttl)?);
+            }
+        }
+        ClientCmd::Remove { name } => {
+            valid_name(&name)?;
+            admin.revoke_active(&name)?;
+            let file = dir.join(format!("{name}.token"));
+            match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(aegis_core::error::io_ctx(e, "delete", &file));
+                }
+                _ => {}
+            }
+            if let Some(p) = client_program(&name).filter(|p| on_path(p)) {
+                let (remove, _) = registration(p, &[]);
+                let _ = Command::new(p)
+                    .args(remove)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            done.push(json!({"client": name, "removed": true}));
+        }
+    }
+    show(json, &Value::Array(done))?;
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strs(v: &[OsString]) -> Vec<String> {
+        v.iter().map(|s| s.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn isolation_setup_defaults_to_the_invoking_user_and_this_binary() {
+        let c = IsolationCmd::Setup {
+            agent_user: vec![],
+            apply: false,
+        };
+        let a = isolation_args(&c, Path::new("/usr/local/bin/aegis"), Some("dev".into())).unwrap();
+        assert_eq!(
+            strs(&a),
+            ["--agent-user", "dev", "--bin", "/usr/local/bin/aegis"]
+        );
+        assert!(isolation_args(&c, Path::new("/x"), None).is_err());
+    }
+
+    #[test]
+    fn isolation_only_applies_when_asked() {
+        let c = IsolationCmd::Remove {
+            purge: true,
+            apply: true,
+        };
+        let a = isolation_args(&c, Path::new("/x"), None).unwrap();
+        assert_eq!(strs(&a), ["--remove", "--purge", "--apply"]);
+        let c = IsolationCmd::Remove {
+            purge: false,
+            apply: false,
+        };
+        assert_eq!(
+            strs(&isolation_args(&c, Path::new("/x"), None).unwrap()),
+            ["--remove"]
+        );
+    }
+
+    #[test]
+    fn the_custodian_never_inherits_the_callers_environment() {
+        let c = custodian_command(Path::new("/usr/local/bin/aegis"));
+        let args: Vec<_> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(c.get_program(), "sudo");
+        assert_eq!(args[..2], ["-u".to_string(), LAYOUT.custodian.to_string()]);
+        assert_eq!(args[2], "env");
+        assert_eq!(args[3], format!("AEGIS_HOME={}", LAYOUT.home));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "-E" || a.starts_with("--preserve-env"))
+        );
+    }
+
+    #[test]
+    fn the_mcp_command_carries_a_token_path_and_the_right_vault() {
+        let bin = Path::new("/usr/local/bin/aegis");
+        let tok = Path::new("/home/dev/.config/aegis/codex.token");
+        let iso = strs(&mcp_command(bin, &Mode::Isolated, tok));
+        assert_eq!(
+            iso,
+            [
+                "/usr/local/bin/aegis",
+                "mcp",
+                "--connect",
+                LAYOUT.socket,
+                "--token-file",
+                "/home/dev/.config/aegis/codex.token"
+            ]
+        );
+        let local = |explicit| {
+            strs(&mcp_command(
+                bin,
+                &Mode::Local {
+                    home: "/data/aegis".into(),
+                    explicit,
+                },
+                tok,
+            ))
+        };
+        assert_eq!(local(false)[1], "mcp");
+        assert_eq!(local(true)[1..4], ["--home", "/data/aegis", "mcp"]);
+    }
+
+    #[test]
+    fn registration_is_user_scoped_in_claude_code() {
+        let mcp = vec![OsString::from("aegis"), OsString::from("mcp")];
+        let (remove, add) = registration("claude", &mcp);
+        assert_eq!(strs(&remove), ["mcp", "remove", "aegis", "-s", "user"]);
+        assert_eq!(
+            strs(&add),
+            [
+                "mcp", "add", "--scope", "user", "aegis", "--", "aegis", "mcp"
+            ]
+        );
+        let (remove, add) = registration("codex", &mcp);
+        assert_eq!(strs(&remove), ["mcp", "remove", "aegis"]);
+        assert_eq!(strs(&add), ["mcp", "add", "aegis", "--", "aegis", "mcp"]);
+    }
+
+    #[test]
+    fn client_names_cannot_escape_the_token_directory() {
+        for bad in ["", "../x", "a/b", "A", "a b", &"x".repeat(65)] {
+            assert!(valid_name(bad).is_err(), "{bad}");
+        }
+        assert!(valid_name("claude-code").is_ok());
+    }
+}

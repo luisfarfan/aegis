@@ -229,6 +229,22 @@ pub enum Command {
     /// Audit log
     #[command(subcommand)]
     Audit(AuditCmd),
+    /// Separate-user mode: the custodian user and its gateway service (docs/isolation.md)
+    #[command(subcommand)]
+    Isolation(IsolationCmd),
+    /// Run an aegis command as the custodian of separate-user mode (uses sudo)
+    Admin {
+        /// The command and its arguments, e.g. `aegis admin access list`
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "COMMAND"
+        )]
+        args: Vec<std::ffi::OsString>,
+    },
+    /// Agent clients on this machine: session, token file and MCP registration
+    #[command(subcommand)]
+    Client(ClientCmd),
     /// Print version information
     Version,
     /// Shell completions
@@ -615,4 +631,45 @@ pub enum AuditCmd {
         limit: usize,
     },
     Verify,
+}
+
+#[derive(Subcommand)]
+pub enum IsolationCmd {
+    /// Create the custodian user and the gateway service. Prints the plan; changes the
+    /// system only with --apply, under sudo. Safe to repeat
+    Setup {
+        /// The account your agents run as (repeatable). Default: the invoking user
+        #[arg(long)]
+        agent_user: Vec<String>,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Stop the service and delete the custodian user. Keeps the vault unless --purge
+    Remove {
+        #[arg(long)]
+        purge: bool,
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ClientCmd {
+    /// New session for a client; its token goes to ~/.config/aegis/<name>.token (0600) and
+    /// the MCP server is registered in the client (claude-code, codex)
+    Add {
+        name: String,
+        #[arg(long, default_value = "12h")]
+        ttl: String,
+        /// Only create the session and the token file
+        #[arg(long)]
+        no_register: bool,
+    },
+    /// New sessions for every client that has a token file (the old ones are revoked)
+    Renew {
+        #[arg(long, default_value = "12h")]
+        ttl: String,
+    },
+    /// Revoke a client's sessions, delete its token file and its MCP registration
+    Remove { name: String },
 }

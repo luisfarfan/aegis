@@ -41,6 +41,9 @@ Commands:
   gateway      Agent gateway (credential broker)
   mcp          Serve MCP over stdio (session token from AEGIS_SESSION_TOKEN)
   audit        Audit log
+  isolation    Separate-user mode: the custodian user and its gateway service (docs/isolation.md)
+  admin        Run an aegis command as the custodian of separate-user mode (uses sudo)
+  client       Agent clients on this machine: session, token file and MCP registration
   version      Print version information
   completions  Shell completions
   help         Print this message or the help of the given subcommand(s)
@@ -1659,6 +1662,170 @@ Options:
 
 ```text
 Usage: aegis audit verify [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis isolation`
+
+```text
+Separate-user mode: the custodian user and its gateway service (docs/isolation.md)
+
+Usage: aegis isolation [OPTIONS] <COMMAND>
+
+Commands:
+  setup   Create the custodian user and the gateway service. Prints the plan; changes the system
+          only with --apply, under sudo. Safe to repeat
+  remove  Stop the service and delete the custodian user. Keeps the vault unless --purge
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis isolation setup`
+
+```text
+Create the custodian user and the gateway service. Prints the plan; changes the system only with
+--apply, under sudo. Safe to repeat
+
+Usage: aegis isolation setup [OPTIONS]
+
+Options:
+      --agent-user <AGENT_USER>  The account your agents run as (repeatable). Default: the invoking
+                                 user
+      --json                     Machine-readable JSON output
+      --apply                    
+      --home <HOME>              AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                                 ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help                     Print help
+  -V, --version                  Print version
+```
+
+### `aegis isolation only`
+
+```text
+
+```
+
+### `aegis isolation remove`
+
+```text
+Stop the service and delete the custodian user. Keeps the vault unless --purge
+
+Usage: aegis isolation remove [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --purge        
+      --apply        
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis admin`
+
+```text
+Run an aegis command as the custodian of separate-user mode (uses sudo)
+
+Usage: aegis admin [OPTIONS] [COMMAND]...
+
+Arguments:
+  [COMMAND]...  The command and its arguments, e.g. `aegis admin access list`
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis client`
+
+```text
+Agent clients on this machine: session, token file and MCP registration
+
+Usage: aegis client [OPTIONS] <COMMAND>
+
+Commands:
+  add     New session for a client; its token goes to ~/.config/aegis/<name>.token (0600) and the
+          MCP server is registered in the client (claude-code, codex)
+  renew   New sessions for every client that has a token file (the old ones are revoked)
+  remove  Revoke a client's sessions, delete its token file and its MCP registration
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis client add`
+
+```text
+New session for a client; its token goes to ~/.config/aegis/<name>.token (0600) and the MCP server
+is registered in the client (claude-code, codex)
+
+Usage: aegis client add [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --json         Machine-readable JSON output
+      --ttl <TTL>    [default: 12h]
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --no-register  Only create the session and the token file
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis client MCP`
+
+```text
+
+```
+
+### `aegis client renew`
+
+```text
+New sessions for every client that has a token file (the old ones are revoked)
+
+Usage: aegis client renew [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --ttl <TTL>    [default: 12h]
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis client remove`
+
+```text
+Revoke a client's sessions, delete its token file and its MCP registration
+
+Usage: aegis client remove [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
 
 Options:
       --json         Machine-readable JSON output

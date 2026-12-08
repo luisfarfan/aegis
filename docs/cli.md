@@ -15,7 +15,8 @@ The complete, generated reference for every command and flag is
   `session create`, `secret put|link|share|unshare|meta`, `import` (except `--dry-run`),
   `access approve`, `profile approve`, `policy apply`, `service apply|remove`,
   `providers add|remove`, `providers leases --revoke`, `key *`, `backup`, `restore`,
-  `device card|add|grant|export|import`, `findings --triage`, `gateway serve`. Markers are a speed bump against agents that follow instructions or act by
+  `device card|add|grant|export|import`, `findings --triage`, `gateway serve`,
+  `isolation`, `client`. Markers are a speed bump against agents that follow instructions or act by
   accident, **not a security boundary**: a same-user process can unset them. Separate-user
   isolation is the boundary (docs/isolation.md). The refusal does not name the markers it
   found.
@@ -57,7 +58,7 @@ The complete, generated reference for every command and flag is
 | Wire a project | `aegis bind KEY aegis://…`, `aegis validate`, `aegis example -o .env.example` |
 | Run | `aegis run -- cmd`, `aegis run --env staging --profile migrate`, `aegis run --dry-run` |
 | Providers | `aegis providers add NAME --config file.yaml`, `aegis providers sync`, `aegis providers caps` |
-| Agents | `aegis session create --agent NAME --ttl 2h --env development`, `aegis access list`, `aegis access approve ID`, `aegis session revoke ID` |
+| Agents | `aegis client add claude-code`, `aegis client renew`, `aegis session create --agent NAME --ttl 2h --env development`, `aegis access list`, `aegis access approve ID`, `aegis session revoke ID` |
 | Policy | `aegis policy test suite.yaml --policy p.yaml`, `aegis policy apply p.yaml`, `aegis policy show` |
 | Services | `aegis service apply svc.yaml`, `aegis gateway serve`, `aegis gateway invoke SERVICE OP` |
 | Audit | `aegis audit list --session ID`, `aegis audit verify` |

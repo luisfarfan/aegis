@@ -80,6 +80,14 @@ aegis roots add ~/code
 aegis scan
 ```
 
+Connect an agent client with `aegis client add claude-code` (or `codex`): it creates the
+session, keeps the token in a 0600 file and registers the MCP server in the client
+([agent integration](agent-integration.md)).
+
+If AI agents run on this machine as your user, put the vault out of their reach instead:
+`sudo aegis isolation setup --apply` creates a custodian user and its gateway service, and
+`aegis admin <command>` administers it ([isolation.md](isolation.md)).
+
 `AEGIS_HOME` defaults to `$XDG_DATA_HOME/aegis` or `~/.local/share/aegis`. Override it with
 `--home` or `AEGIS_HOME`. AEGIS refuses to use `/` or your home directory as a discovery root
 unless you pass `--force`.

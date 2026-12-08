@@ -34,11 +34,21 @@ aegis gateway serve                               # keep running in its own term
 ## Per agent run
 
 ```bash
+aegis client add claude-code --ttl 4h      # session, 0600 token file, MCP registration
+```
+
+That is the short form of the two steps below, which you still use for a session scoped to
+projects or environments:
+
+```bash
 umask 077
 aegis session create --agent claude-code --ttl 4h --env development --project payments-api \
   > ~/.config/aegis/claude-code.token
 claude mcp add aegis -- aegis mcp --token-file ~/.config/aegis/claude-code.token
 ```
+
+`aegis client renew` replaces the sessions of every client that has a token file, and
+`aegis client remove <name>` revokes them and unregisters the client.
 
 Inside the agent:
 
