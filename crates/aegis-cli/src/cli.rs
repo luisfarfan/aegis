@@ -160,6 +160,12 @@ pub enum Command {
     /// Provider adapters
     #[command(subcommand)]
     Providers(ProvidersCmd),
+    /// Where a ref's value is deployed (SSM, Secrets Manager, GitHub, Cloudflare)
+    #[command(subcommand)]
+    Dest(DestCmd),
+    /// Compare destinations with their sources, and push values to them
+    #[command(subcommand)]
+    Sync(SyncCmd),
     /// Check installation, permissions and isolation
     Doctor {
         /// Check an agent's view of a gateway instead (separate-user mode)
@@ -457,6 +463,58 @@ pub enum ProvidersCmd {
     },
     Remove {
         name: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DestCmd {
+    /// Deploy a ref's value to a provider item (nothing is pushed until `sync apply`)
+    Add {
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long)]
+        provider: String,
+        /// SSM parameter name, Secrets Manager secret name, `actions/secrets/NAME`,
+        /// `environments/ENV/secrets/NAME` (GitHub) or `SCRIPT/secrets/NAME` (Cloudflare)
+        #[arg(long)]
+        item: String,
+    },
+    /// Destinations and the result of their last push
+    List {
+        #[arg(long = "ref", value_name = "REF")]
+        reference: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+    },
+    /// Stop tracking a destination (its value stays where it is)
+    Remove {
+        #[arg(long)]
+        provider: String,
+        #[arg(long)]
+        item: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SyncCmd {
+    /// Read-only: in_sync | drift | missing | unknown (write-only) | conflict, per destination
+    Plan {
+        #[arg(long = "ref", value_name = "REF")]
+        reference: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+    },
+    /// Push the source value to destinations in drift or missing
+    Apply {
+        #[arg(long = "ref", value_name = "REF")]
+        reference: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+        /// Also replace values changed at the destination after AEGIS pushed, or there before
+        #[arg(long)]
+        overwrite_conflicts: bool,
+        #[arg(long)]
+        yes: bool,
     },
 }
 

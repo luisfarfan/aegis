@@ -196,6 +196,31 @@ pub enum Req {
         version: Option<u32>,
         purpose: ValuePurpose,
     },
+    // --- destinations and sync (ADR 0021)
+    Destinations {
+        reference: Option<String>,
+        provider: Option<String>,
+    },
+    DestAdd {
+        reference: String,
+        provider: String,
+        item: String,
+    },
+    DestRemove {
+        provider: String,
+        item: String,
+    },
+    /// Compare destinations with their sources (no value leaves the custodian).
+    SyncPlan {
+        reference: Option<String>,
+        provider: Option<String>,
+    },
+    SyncApply {
+        reference: Option<String>,
+        provider: Option<String>,
+        #[serde(default)]
+        overwrite_conflicts: bool,
+    },
     // --- backup
     BackupCreate {
         directory: String,
@@ -236,6 +261,8 @@ impl Req {
             | Req::PolicyApply { .. }
             | Req::PolicyApplyContent { .. }
             | Req::BackupCreate { .. }
+            | Req::DestAdd { .. }
+            | Req::SyncApply { .. }
             | Req::Init { .. } => Presence::StepUp,
             _ => Presence::Session,
         }
@@ -280,6 +307,33 @@ impl Req {
             } => format!("Approve run profile {project}/{profile}"),
             Req::PolicyApply { .. } | Req::PolicyApplyContent { .. } => "Apply a new policy".into(),
             Req::BackupCreate { .. } => "Write a backup".into(),
+            Req::DestAdd {
+                reference,
+                provider,
+                item,
+            } => {
+                format!("Deploy {reference} to {provider}:{item}")
+            }
+            Req::SyncApply {
+                reference,
+                provider,
+                overwrite_conflicts,
+            } => format!(
+                "Push values to {}{}{}",
+                provider
+                    .as_deref()
+                    .map(|p| format!("{p} destinations"))
+                    .unwrap_or_else(|| "every destination".into()),
+                reference
+                    .as_deref()
+                    .map(|r| format!(" of {r}"))
+                    .unwrap_or_default(),
+                if *overwrite_conflicts {
+                    ", replacing values changed upstream"
+                } else {
+                    ""
+                }
+            ),
             Req::Init { .. } => "Initialize AEGIS".into(),
             other => format!(
                 "{} (owner session)",
@@ -404,7 +458,10 @@ pub fn dispatch(home: &AegisHome, req: Req, via: Via) -> R {
             &crate::manifest::normalize_ref(&reference).map_err(|e| e.message)?,
         )),
         Req::Providers {} => to(crate::providers::list(r)),
+        #[cfg(feature = "remote")]
         Req::Leases {} => to(crate::providers::leases::list(r, false)),
+        #[cfg(not(feature = "remote"))]
+        Req::Leases {} => Ok(json!([])),
         Req::Sessions {} => to(crate::session::list(r, true)),
         Req::Requests {} => to(crate::session::list_requests(r, None, None)),
         Req::Profiles {} => to(crate::profiles::list(r)),
@@ -543,6 +600,17 @@ pub fn dispatch(home: &AegisHome, req: Req, via: Via) -> R {
             let v = Vault::unlock(home).map_err(|e| e.message)?;
             let value = admin::read_secret_for_owner(r, &v, &reference, version, purpose, via).map_err(|e| e.message)?;
             Ok(json!({"ref": crate::manifest::normalize_ref(&reference).unwrap_or(reference), "value_b64": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, value.expose())}))
+        }
+        Req::Destinations { reference, provider } => to(crate::destinations::list(r, reference.as_deref(), provider.as_deref())),
+        Req::DestAdd { reference, provider, item } => to(admin::add_destination(r, &reference, &provider, &item, via)),
+        Req::DestRemove { provider, item } => to(admin::remove_destination(r, &provider, &item, via)),
+        Req::SyncPlan { reference, provider } => {
+            let v = Vault::unlock(home).map_err(|e| e.message)?;
+            to(admin::sync_plan(r, &v, reference.as_deref(), provider.as_deref()))
+        }
+        Req::SyncApply { reference, provider, overwrite_conflicts } => {
+            let v = Vault::unlock(home).map_err(|e| e.message)?;
+            to(admin::sync_apply(r, &v, reference.as_deref(), provider.as_deref(), overwrite_conflicts, via))
         }
         Req::BackupCreate { directory } => {
             let dir = abs(&directory)?;

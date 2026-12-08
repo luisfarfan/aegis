@@ -19,6 +19,7 @@ C_SOPS="AEGIS-CANARY-sops$(rnd)"
 C_BAO="AEGIS-CANARY-baokv$(rnd)"
 C_SSM="AEGIS-CANARY-ssm$(rnd)"
 C_SM="AEGIS-CANARY-sm$(rnd)"
+C_DEST="AEGIS-CANARY-dest$(rnd)"
 export AEGIS_HOME=/lab/home
 export BAO_TOKEN="$LAB_BAO_TOKEN"                     # provider credential, from the env only
 export AWS_ACCESS_KEY_ID=lab-access AWS_SECRET_ACCESS_KEY=lab-secret AWS_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true
@@ -214,13 +215,39 @@ aegis run --manifest /lab/code/app-db/aegis.yaml --env development --dry-run >/d
 AFTER=$(aegis providers leases --all 2>/dev/null | grep -c "^- lease_id" || true)
 [ "$BEFORE" = "$AFTER" ] && pass "dry run: no lease ($AFTER leases recorded before and after)" || fail "dry run obtained a lease"
 
+log "== destinations and sync (ADR 0021): vault -> moto SSM and Secrets Manager"
+printf %s "$C_DEST" | aegis secret put aegis://app/production/deploy-key --type token >/dev/null
+expect_ok "dest add SSM" aegis dest add aegis://app/production/deploy-key --provider ssm --item /app/production/deploy-key
+expect_ok "dest add Secrets Manager" aegis dest add aegis://app/production/deploy-key --provider sm --item app/production/deploy-key
+if out=$(aegis dest add aegis://app/development/ssm-key --provider ssm --item /app/development/api-key 2>&1); then fail "a ref's source became a destination"; else
+  printf %s "$out" | grep -q "is the source of" && pass "a ref's source cannot be a destination -> ${out:0:160}" || fail "source rule: unexpected error ${out:0:200}"; fi
+expect_denied "a production value cannot go to a development item" aegis dest add aegis://app/production/deploy-key --provider ssm --item /app/development/x
+states() { aegis --json sync plan --ref aegis://app/production/deploy-key | jq -r '[.[].state] | sort | join(",")'; }
+[ "$(states)" = "missing,missing" ] && pass "sync plan: both destinations missing" || fail "sync plan before push: $(states)"
+expect_ok "sync apply" aegis sync apply --ref aegis://app/production/deploy-key --yes
+remote_ssm() { aws AmazonSSM.GetParameter '{"Name":"/app/production/deploy-key","WithDecryption":true}' ssm | jq -r .Parameter.Value; }
+remote_sm() { aws secretsmanager.GetSecretValue '{"SecretId":"app/production/deploy-key"}' secretsmanager | jq -r .SecretString; }
+[ "$(sha "$(remote_ssm)")" = "$(sha "$C_DEST")" ] && [ "$(sha "$(remote_sm)")" = "$(sha "$C_DEST")" ] \
+  && pass "moto holds the vault value in SSM (SecureString) and Secrets Manager (compared by hash)" || fail "pushed values differ"
+[ "$(states)" = "in_sync,in_sync" ] && pass "sync plan after push: in_sync" || fail "sync plan after push: $(states)"
+aws AmazonSSM.PutParameter '{"Name":"/app/production/deploy-key","Value":"edited-by-hand","Type":"SecureString","Overwrite":true}' ssm >/dev/null
+[ "$(states)" = "conflict,in_sync" ] && pass "a hand edit in SSM is a conflict" || fail "after hand edit: $(states)"
+aegis sync apply --ref aegis://app/production/deploy-key --provider ssm --yes >/dev/null 2>&1
+[ "$(remote_ssm)" = "edited-by-hand" ] && pass "apply skips the conflict without --overwrite-conflicts" || fail "conflict overwritten silently"
+expect_ok "apply --overwrite-conflicts" aegis sync apply --ref aegis://app/production/deploy-key --provider ssm --overwrite-conflicts --yes
+[ "$(sha "$(remote_ssm)")" = "$(sha "$C_DEST")" ] && [ "$(states)" = "in_sync,in_sync" ] && pass "conflict replaced on request; both in_sync" || fail "after overwrite: $(states)"
+printf %s "$C_DEST-v2" | aegis secret put aegis://app/production/deploy-key >/dev/null
+[ "$(states)" = "drift,drift" ] && pass "a new vault version puts both destinations in drift" || fail "after new version: $(states)"
+expect_ok "sync apply after a new version" aegis sync apply --ref aegis://app/production/deploy-key --yes
+aegis --json audit list --action destination.push | jq -e 'length >= 5' >/dev/null && pass "every push is audited (destination.push)" || fail "destination.push audit missing"
+
 log "== no value in evidence, registry, audit log or vault files"
 LEASE_PASS=$(cat /tmp/lease-pass)
 LEAKS=0
-for c in "$C_SOPS" "$C_BAO" "$C_SSM" "$C_SM" "$LEASE_PASS"; do
+for c in "$C_SOPS" "$C_BAO" "$C_SSM" "$C_SM" "$C_DEST" "$LEASE_PASS"; do
   if grep -rqaF -- "$c" "$AEGIS_HOME" "$EV"; then LEAKS=$((LEAKS+1)); fi
 done
-[ "$LEAKS" = 0 ] && pass "0 of 5 values (4 canaries + 1 leased password) found in evidence, registry, audit or vault" || fail "$LEAKS values found at rest"
+[ "$LEAKS" = 0 ] && pass "0 of 6 values (5 canaries + 1 leased password) found in evidence, registry, audit or vault" || fail "$LEAKS values found at rest"
 rm -f /tmp/lease-pass
 expect_ok "audit chain verifies" aegis audit verify
 log "audit actions: $(aegis audit list --json 2>/dev/null | jq -r '[.[].action] | group_by(.) | map("\(.[0])=\(length)") | join(", ")' 2>/dev/null)"
