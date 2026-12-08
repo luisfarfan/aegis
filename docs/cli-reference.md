@@ -1075,6 +1075,7 @@ Usage: aegis env clean [OPTIONS]
 Options:
       --json         Machine-readable JSON output
       --path <PATH>  
+      --force        Also remove files that changed since AEGIS wrote them
       --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                      ~/.local/share/aegis) [env: AEGIS_HOME=]
       --yes          
