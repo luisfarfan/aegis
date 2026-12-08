@@ -194,4 +194,11 @@ pub struct SecretView {
     /// Provider item id (remote items and linked refs); never a value
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_id: Option<String>,
+    /// Value type (ADR 0020): `generic`, `api_key`, `password`, `certificate`, `file`, …
+    #[serde(default = "default_secret_type")]
+    pub secret_type: String,
+}
+
+fn default_secret_type() -> String {
+    "generic".into()
 }

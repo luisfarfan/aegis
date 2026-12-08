@@ -22,6 +22,7 @@ pub mod redact;
 pub mod registry;
 pub mod runtime;
 pub mod secret;
+pub mod secret_type;
 pub mod secrets;
 pub mod services;
 pub mod session;

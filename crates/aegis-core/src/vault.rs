@@ -574,6 +574,32 @@ impl Vault {
         Ok(SecretValue::new(pt.to_vec()))
     }
 
+    /// Remove every stored version of a secret. Each file is overwritten with zeros before
+    /// it is unlinked (best effort: copy-on-write filesystems and SSDs may keep old blocks;
+    /// the blobs are encrypted either way).
+    pub fn destroy(&self, vault_id: &str) -> Result<()> {
+        let dir = self.secret_dir(vault_id)?;
+        let _l = lock_home(&self.home)?;
+        for v in Self::versions(&dir) {
+            let p = dir.join(format!("{v}.age"));
+            if let Ok(meta) = std::fs::symlink_metadata(&p)
+                && meta.is_file()
+            {
+                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&p) {
+                    use std::io::Write;
+                    let _ = f.write_all(&vec![0u8; meta.len() as usize]);
+                    let _ = f.sync_all();
+                }
+                std::fs::remove_file(&p).map_err(|e| io_ctx(e, "cannot remove", &p))?;
+            }
+        }
+        match std::fs::remove_dir(&dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_ctx(e, "cannot remove", &dir)),
+        }
+    }
+
     pub fn list_versions(&self, vault_id: &str) -> Result<Vec<u32>> {
         Ok(Self::versions(&self.secret_dir(vault_id)?))
     }
