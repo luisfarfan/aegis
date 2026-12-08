@@ -309,6 +309,23 @@ pub fn file_kind(rel: &Path) -> Option<FileKind> {
     if lower.ends_with(".tf") || lower.ends_with(".tfvars") {
         return Some(FileKind::Terraform);
     }
+    // Credential files: keys, keystores, service accounts. Only findings are recorded
+    // (type and path), never content.
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    if matches!(
+        ext,
+        "pem" | "key" | "p8" | "p12" | "pfx" | "jks" | "keystore"
+    ) || (ext == "json"
+        && (lower.contains("service-account")
+            || lower.contains("service_account")
+            || lower.contains("serviceaccount")
+            || lower.ends_with("-sa.json")
+            || lower == "credentials.json"
+            || lower.starts_with("gcp-")
+            || lower.starts_with("firebase-adminsdk")))
+    {
+        return Some(FileKind::CredentialFile);
+    }
     if (lower.ends_with(".yml") || lower.ends_with(".yaml"))
         && in_dir("workflows")
         && in_dir(".github")
@@ -846,7 +863,7 @@ fn scan_root(
             report.skipped_symlinks += 1;
             continue;
         }
-        if content.contains(&0u8) {
+        if content.contains(&0u8) && *kind != FileKind::CredentialFile {
             report.skipped_binary += 1;
             continue;
         }
@@ -870,7 +887,7 @@ fn scan_root(
         let analysis = parsers::analyze(*kind, &file_name, &text);
         let final_kind = analysis.kind_override.unwrap_or(*kind);
         // Config files with nothing to report are not worth indexing.
-        if final_kind == FileKind::Config
+        if matches!(final_kind, FileKind::Config | FileKind::CredentialFile)
             && analysis.items.is_empty()
             && analysis.findings.is_empty()
             && existing.is_none()

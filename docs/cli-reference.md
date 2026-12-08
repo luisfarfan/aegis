@@ -28,6 +28,8 @@ Commands:
   example      Generate a .env.example (names and non-secret defaults only)
   run          Run a command with the resolved environment injected
   providers    Provider adapters
+  env          Controlled .env files for tools that only read a file (prefer `aegis run`)
+  identity     Machine identities for CI pipelines and applications (long-lived, policy-scoped)
   dest         Where a ref's value is deployed (SSM, Secrets Manager, GitHub, Cloudflare)
   sync         Compare destinations with their sources, and push values to them
   doctor       Check installation, permissions and isolation
@@ -682,6 +684,10 @@ Usage: aegis import [OPTIONS] <COMMAND>
 
 Commands:
   dotenv  Import keys from a dotenv file (the file is never modified)
+  mcp     Import credentials from an MCP client configuration (JSON, JSONC or TOML; the file is
+          never modified). By default, every field a credential detector recognizes
+  file    Import a credential file byte for byte (service account JSON, private key, certificate,
+          any file); the type is detected from the content unless given
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -715,6 +721,65 @@ Options:
   -y, --yes                    
   -h, --help                   Print help
   -V, --version                Print version
+```
+
+### `aegis import mcp`
+
+```text
+Import credentials from an MCP client configuration (JSON, JSONC or TOML; the file is never
+modified). By default, every field a credential detector recognizes
+
+Usage: aegis import mcp [OPTIONS] --namespace <NAMESPACE> --env <ENV> <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --json                   Machine-readable JSON output
+      --namespace <NAMESPACE>  
+      --env <ENV>              
+      --home <HOME>            AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                               ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --field <FIELDS>         Exactly these fields instead: server:env.KEY or server:headers.Name
+                               (repeatable)
+      --dry-run                
+  -y, --yes                    
+  -h, --help                   Print help
+  -V, --version                Print version
+```
+
+### `aegis import never`
+
+```text
+
+```
+
+### `aegis import file`
+
+```text
+Import a credential file byte for byte (service account JSON, private key, certificate, any file);
+the type is detected from the content unless given
+
+Usage: aegis import file [OPTIONS] <FILE> <REF>
+
+Arguments:
+  <FILE>  
+  <REF>   
+
+Options:
+      --json                Machine-readable JSON output
+      --type <SECRET_TYPE>  
+      --home <HOME>         AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                            ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -y, --yes                 
+  -h, --help                Print help
+  -V, --version             Print version
+```
+
+### `aegis import any`
+
+```text
+
 ```
 
 ## `aegis bind`
@@ -937,6 +1002,177 @@ Arguments:
   <NAME>  
 
 Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis env`
+
+```text
+Controlled .env files for tools that only read a file (prefer `aegis run`)
+
+Usage: aegis env [OPTIONS] <COMMAND>
+
+Commands:
+  export  Write the manifest's values to a 0600 file git would not track, and register it
+  status  Generated files: current, drift (a source changed), edited, or missing
+  clean   Overwrite and remove generated files (all, or --path)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis env export`
+
+```text
+Write the manifest's values to a 0600 file git would not track, and register it
+
+Usage: aegis env export [OPTIONS] --out <OUT>
+
+Options:
+      --env <ENV>            
+      --json                 Machine-readable JSON output
+      --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                             ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --manifest <MANIFEST>  
+      --out <OUT>            
+      --allow-production     Production-tier environments are refused without it
+      --yes                  
+  -h, --help                 Print help
+  -V, --version              Print version
+```
+
+### `aegis env status`
+
+```text
+Generated files: current, drift (a source changed), edited, or missing
+
+Usage: aegis env status [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis env clean`
+
+```text
+Overwrite and remove generated files (all, or --path)
+
+Usage: aegis env clean [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --path <PATH>  
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --yes          
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis identity`
+
+```text
+Machine identities for CI pipelines and applications (long-lived, policy-scoped)
+
+Usage: aegis identity [OPTIONS] <COMMAND>
+
+Commands:
+  add     Create an identity; its token goes to --token-file (0600) or, on a terminal, is shown once
+  rotate  New token, same kind, scope and lifetime; the old token stops working at once
+  remove  Revoke an identity
+  list    
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis identity add`
+
+```text
+Create an identity; its token goes to --token-file (0600) or, on a terminal, is shown once
+
+Usage: aegis identity add [OPTIONS] --kind <KIND> <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --json                     Machine-readable JSON output
+      --kind <KIND>              ci or app
+      --home <HOME>              AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                                 ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --ttl <TTL>                Up to 90d [default: 30d]
+      --project <PROJECT>        
+      --env <ENV>                
+      --service <SERVICE>        
+      --token-file <TOKEN_FILE>  
+  -h, --help                     Print help
+  -V, --version                  Print version
+```
+
+### `aegis identity rotate`
+
+```text
+New token, same kind, scope and lifetime; the old token stops working at once
+
+Usage: aegis identity rotate [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --json                     Machine-readable JSON output
+      --token-file <TOKEN_FILE>  
+      --home <HOME>              AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                                 ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help                     Print help
+  -V, --version                  Print version
+```
+
+### `aegis identity remove`
+
+```text
+Revoke an identity
+
+Usage: aegis identity remove [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --json         Machine-readable JSON output
+      --yes          
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis identity list`
+
+```text
+Usage: aegis identity list [OPTIONS]
+
+Options:
+      --all          
       --json         Machine-readable JSON output
       --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                      ~/.local/share/aegis) [env: AEGIS_HOME=]

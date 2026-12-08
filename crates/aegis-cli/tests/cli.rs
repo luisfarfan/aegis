@@ -1099,3 +1099,390 @@ fn typed_values_history_rollback_and_delete() {
     }
     sweep(&l);
 }
+
+#[test]
+fn env_export_status_clean() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = lab();
+    ok_json(aegis(&l).args(["init", "--backend", "file"]));
+    let app = l.root.join("shop-api");
+    let put = |v: &str| {
+        let out = aegis(&l)
+            .args(["secret", "put", "aegis://shop/development/payments/key"])
+            .write_stdin(v.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    put(CANARY);
+    ok_json(
+        aegis(&l)
+            .args([
+                "bind",
+                "PAYMENTS_KEY",
+                "aegis://shop/development/payments/key",
+                "--dir",
+            ])
+            .arg(&app),
+    );
+    let manifest = app.join("aegis.yaml");
+    let export = |out: &Path| {
+        let mut c = aegis(&l);
+        c.args([
+            "env",
+            "export",
+            "--env",
+            "development",
+            "--yes",
+            "--manifest",
+        ])
+        .arg(&manifest)
+        .arg("--out")
+        .arg(out);
+        c
+    };
+
+    // inside a git work tree and not ignored: refused; ignored: written
+    let repo = l.root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let tracked = repo.join(".env.local");
+    let out = export(&tracked).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("git would track"));
+    assert!(!tracked.exists());
+    std::fs::write(repo.join(".gitignore"), ".env.local\n").unwrap();
+    let r = ok_json(&mut export(&tracked));
+    assert_eq!(r["keys"], serde_json::json!(["PAYMENTS_KEY"]));
+    let meta = std::fs::metadata(&tracked).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let text = std::fs::read_to_string(&tracked).unwrap();
+    assert!(
+        text.contains(&format!("PAYMENTS_KEY=\"{CANARY}\"")),
+        "{text}"
+    );
+
+    // a file AEGIS did not write is never overwritten
+    let foreign = l.root.join("foreign.env");
+    std::fs::write(&foreign, "X=1\n").unwrap();
+    let out = export(&foreign).output().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read_to_string(&foreign).unwrap(), "X=1\n");
+
+    // agents cannot export
+    let out = export(&l.root.join("agent.env"))
+        .env("CLAUDECODE", "1")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!l.root.join("agent.env").exists());
+
+    // status: current, then drift after a new value, then edited after a hand change
+    let st = |l: &Lab| -> Value {
+        let out = aegis(l).args(["env", "status", "--json"]).output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    assert_eq!(st(&l)[0]["state"], "current");
+    put(&format!("{CANARY}-v2"));
+    let s = st(&l);
+    assert_eq!(s[0]["state"], "drift");
+    assert_eq!(s[0]["changed"], serde_json::json!(["PAYMENTS_KEY"]));
+    ok_json(&mut export(&tracked));
+    assert_eq!(st(&l)[0]["state"], "current");
+    std::fs::write(&tracked, "PAYMENTS_KEY=\"something else\"\n").unwrap();
+    assert_eq!(st(&l)[0]["state"], "edited");
+
+    // clean removes it and forgets it; nothing at rest in AEGIS_HOME carries the value
+    ok_json(aegis(&l).args(["env", "clean", "--yes"]));
+    assert!(!tracked.exists());
+    assert_eq!(st(&l), serde_json::json!([]));
+    sweep(&l);
+}
+
+#[test]
+fn machine_identities_add_rotate_remove() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = lab();
+    ok_json(aegis(&l).args(["init", "--backend", "file"]));
+    // no terminal and no --token-file: refused, nothing created
+    let out = aegis(&l)
+        .args(["identity", "add", "deploy", "--kind", "ci"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        ok_json(aegis(&l).args(["identity", "list"])),
+        serde_json::json!([])
+    );
+    let tf = l.root.join("deploy.token");
+    let a = ok_json(
+        aegis(&l)
+            .args([
+                "identity",
+                "add",
+                "deploy",
+                "--kind",
+                "ci",
+                "--ttl",
+                "90d",
+                "--project",
+                "web",
+                "--env",
+                "production",
+                "--token-file",
+            ])
+            .arg(&tf),
+    );
+    assert_eq!(a["kind"], "ci");
+    assert!(
+        !a.to_string().contains("aegis_st_"),
+        "no token in JSON output"
+    );
+    assert_eq!(
+        std::fs::metadata(&tf).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let t1 = std::fs::read_to_string(&tf).unwrap();
+    assert!(
+        aegis(&l)
+            .args(["identity", "add", "deploy", "--kind", "ci", "--token-file"])
+            .arg(&tf)
+            .output()
+            .unwrap()
+            .status
+            .code()
+            != Some(0)
+    );
+    assert!(
+        aegis(&l)
+            .args([
+                "identity",
+                "add",
+                "x",
+                "--kind",
+                "ci",
+                "--ttl",
+                "120d",
+                "--token-file"
+            ])
+            .arg(l.root.join("x"))
+            .output()
+            .unwrap()
+            .status
+            .code()
+            != Some(0)
+    );
+    ok_json(
+        aegis(&l)
+            .args(["identity", "rotate", "deploy", "--token-file"])
+            .arg(&tf),
+    );
+    let t2 = std::fs::read_to_string(&tf).unwrap();
+    assert_ne!(t1, t2);
+    let list = ok_json(aegis(&l).args(["identity", "list", "--all"]));
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["status"] == "active")
+            .count(),
+        1
+    );
+    // agents cannot mint identities
+    assert!(
+        !aegis(&l)
+            .env("CLAUDECODE", "1")
+            .args(["identity", "rotate", "deploy", "--token-file"])
+            .arg(&tf)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    ok_json(aegis(&l).args(["identity", "remove", "deploy", "--yes"]));
+    assert_eq!(
+        ok_json(aegis(&l).args(["identity", "list"])),
+        serde_json::json!([])
+    );
+    let audit = ok_json(aegis(&l).args(["audit", "list", "--action", "identity.rotate"]));
+    assert!(!audit.to_string().contains(t2.trim()));
+}
+
+#[test]
+fn import_mcp_config_and_credential_files() {
+    let l = lab();
+    ok_json(aegis(&l).args(["init", "--backend", "file"]));
+    let cfg = l.root.join("mcp.json");
+    let gh_token = format!("{}_{}", "ghp", "a1B2".repeat(9));
+    let original = format!(
+        r#"{{
+  // a JSONC comment
+  "mcpServers": {{
+    "github": {{"command": "gh-mcp", "env": {{"GITHUB_TOKEN": "{gh_token}", "LOG_LEVEL": "debug"}}}},
+    "linear": {{"url": "https://mcp.example", "headers": {{"Authorization": "Bearer {CANARY}-linear-0001"}}}},
+    "db": {{"command": "pg-mcp", "env": {{"PGPASSWORD": "${{PGPASSWORD}}", "EMPTY": ""}}}}
+  }}
+}}"#
+    );
+    std::fs::write(&cfg, &original).unwrap();
+    let preview = ok_json(aegis(&l).args(["import", "mcp"]).arg(&cfg).args([
+        "--namespace",
+        "tools",
+        "--env",
+        "development",
+        "--dry-run",
+    ]));
+    let holds = |f: &str| {
+        preview
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| {
+                format!(
+                    "{}:{}",
+                    x["server"].as_str().unwrap(),
+                    x["field"].as_str().unwrap()
+                ) == f
+            })
+            .unwrap()["holds"]
+            .clone()
+    };
+    assert_eq!(holds("github:env.GITHUB_TOKEN"), "credential");
+    assert_eq!(holds("github:env.LOG_LEVEL"), "literal");
+    assert_eq!(holds("linear:headers.Authorization"), "credential");
+    assert_eq!(holds("db:env.PGPASSWORD"), "interpolated");
+    assert_eq!(holds("db:env.EMPTY"), "empty");
+
+    // nothing pretends to import what the file does not hold
+    let out = aegis(&l)
+        .args(["import", "mcp"])
+        .arg(&cfg)
+        .args([
+            "--namespace",
+            "tools",
+            "--env",
+            "development",
+            "--field",
+            "db:env.PGPASSWORD",
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("interpolated"));
+
+    let r = ok_json(aegis(&l).args(["import", "mcp"]).arg(&cfg).args([
+        "--namespace",
+        "tools",
+        "--env",
+        "development",
+        "--yes",
+    ]));
+    let refs: Vec<&str> = r["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        refs,
+        vec![
+            "aegis://tools/development/mcp/github/github-token",
+            "aegis://tools/development/mcp/linear/header-authorization"
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&cfg).unwrap(),
+        original,
+        "the configuration is untouched"
+    );
+
+    // credential files: type from content, byte for byte
+    let sa = l.root.join("sa.json");
+    std::fs::write(&sa, format!(r#"{{"type":"service_account","private_key":"{CANARY}","client_email":"a@example.iam"}}"#)).unwrap();
+    let f = ok_json(
+        aegis(&l)
+            .args(["import", "file"])
+            .arg(&sa)
+            .args(["aegis://gcp/production/deployer", "--yes"]),
+    );
+    assert_eq!(f["type"], "service_account_json");
+    let bin = l.root.join("keystore.p12");
+    std::fs::write(&bin, [0u8, 159, 146, 150, 1, 2, 3]).unwrap();
+    let f = ok_json(
+        aegis(&l)
+            .args(["import", "file"])
+            .arg(&bin)
+            .args(["aegis://mobile/production/keystore", "--yes"]),
+    );
+    assert_eq!(f["type"], "file");
+    assert!(sa.exists() && bin.exists());
+    assert!(
+        !aegis(&l)
+            .env("CLAUDECODE", "1")
+            .args(["import", "file"])
+            .arg(&sa)
+            .args(["aegis://gcp/production/x", "--yes"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    // discovery reports credential files by type, never their content
+    let keys = l.root.join("shop-api/keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    std::fs::write(
+        keys.join("AuthKey_TEST.p8"),
+        format!("-----BEGIN {label}-----\n{CANARY}\n-----END {label}-----\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        keys.join("deployer-service-account.json"),
+        format!(r#"{{"type":"service_account","private_key":"{CANARY}"}}"#),
+    )
+    .unwrap();
+    std::fs::write(keys.join("upload.jks"), [0u8, 1, 2, 3, 0, 9]).unwrap();
+    std::fs::write(
+        keys.join("ca.pem"),
+        "-----BEGIN CERTIFICATE-----\nAA\n-----END CERTIFICATE-----\n",
+    )
+    .unwrap();
+    ok_json(aegis(&l).args(["roots", "add"]).arg(&l.root));
+    ok_json(aegis(&l).arg("scan"));
+    let f = ok_json(aegis(&l).arg("findings"));
+    let det: Vec<String> = f
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["kind"] == "credential_file")
+        .map(|x| x["detector"].as_str().unwrap().to_string())
+        .collect();
+    let mut det = det;
+    det.sort();
+    // upload.jks and the keystore.p12 imported above; ca.pem (a certificate) is not a finding
+    assert_eq!(
+        det,
+        vec![
+            "keystore",
+            "keystore",
+            "private-key",
+            "service-account-json"
+        ]
+    );
+    sweep(&l);
+}

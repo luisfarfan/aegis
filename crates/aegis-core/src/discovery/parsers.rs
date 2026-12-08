@@ -81,6 +81,7 @@ pub fn analyze(kind: FileKind, file_name: &str, content: &str) -> Analysis {
         FileKind::Source | FileKind::Cdk => analyze_source(file_name, content),
         FileKind::Config | FileKind::Sops => analyze_config(file_name, content),
         FileKind::Manifest => Analysis::default(), // handled by the resolver
+        FileKind::CredentialFile => analyze_credential_file(file_name, content),
     }
 }
 
@@ -288,6 +289,33 @@ fn analyze_dockerfile(content: &str) -> Analysis {
                 .push(item(&k, Some(i + 1), role, v, Some("dockerfile")));
         }
     }
+    a
+}
+
+/// A credential file: report what it is (from its content), never what it holds.
+fn analyze_credential_file(file_name: &str, content: &str) -> Analysis {
+    use crate::secret_type::SecretType;
+    let mut a = Analysis::default();
+    let lower = file_name.to_ascii_lowercase();
+    let keystore = [".p12", ".pfx", ".jks", ".keystore"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    let (detector, what) = match crate::importers::detect_file_type(content.as_bytes()) {
+        SecretType::PrivateKey => ("private-key", "a private key"),
+        SecretType::ServiceAccountJson => ("service-account-json", "service account credentials"),
+        _ if keystore => ("keystore", "a keystore"),
+        _ => return a,
+    };
+    a.findings.push(FindingDraft {
+        kind: "credential_file",
+        severity: "high",
+        line: None,
+        detector: Some(detector.into()),
+        name: Some(file_name.to_string()),
+        message: format!(
+            "{file_name} holds {what}; store it with `aegis import file` and give it to processes with `as: file`"
+        ),
+    });
     a
 }
 

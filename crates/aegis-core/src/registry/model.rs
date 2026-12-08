@@ -105,6 +105,7 @@ str_enum!(
         Wrangler => "wrangler",
         Sops => "sops",
         Config => "config",
+        CredentialFile => "credential_file",
     }
 );
 

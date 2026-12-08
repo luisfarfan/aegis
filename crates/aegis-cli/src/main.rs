@@ -517,6 +517,8 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             argv,
         } => cmd_run(ctx, env, profile, project, manifest, dry_run, connect, argv),
         Command::Providers(c) => cmd_providers(ctx, c),
+        Command::Env(c) => cmd_env(ctx, c),
+        Command::Identity(c) => cmd_identity(ctx, c),
         Command::Dest(c) => cmd_dest(ctx, c),
         Command::Sync(c) => cmd_sync(ctx, c),
         Command::Doctor {
@@ -1089,6 +1091,90 @@ fn cmd_secret(ctx: &Ctx, c: SecretCmd) -> Result<i32> {
 
 fn cmd_import(ctx: &Ctx, c: ImportCmd) -> Result<i32> {
     match c {
+        ImportCmd::Mcp {
+            file,
+            namespace,
+            env,
+            fields,
+            dry_run,
+            yes,
+        } => {
+            human_guard("aegis import mcp")?;
+            let preview = aegis_core::importers::preview_mcp(&file, &namespace, &env)?;
+            if dry_run {
+                ctx.emit(&preview, |p| {
+                    for f in p {
+                        println!(
+                            "{:<12} {}:{}  ->  {}{}",
+                            f.holds,
+                            f.server,
+                            f.field,
+                            f.reference,
+                            f.detector
+                                .as_deref()
+                                .map(|d| format!("  ({d})"))
+                                .unwrap_or_default()
+                        );
+                    }
+                })?;
+                return Ok(0);
+            }
+            let n = if fields.is_empty() {
+                preview.iter().filter(|f| f.holds == "credential").count()
+            } else {
+                fields.len()
+            };
+            confirm(
+                &format!(
+                    "Import {n} value(s) from {} into the vault (the file stays as it is)?",
+                    file.display()
+                ),
+                yes,
+            )?;
+            let reg = ctx.reg()?;
+            let v = ctx.vault()?;
+            let items =
+                aegis_core::importers::import_mcp(&reg, &v, &file, &namespace, &env, &fields)?;
+            reg.rebuild_search_index()?;
+            ctx.emit(&json!({"items": items}), |_| {
+                for i in &items {
+                    println!("{}  ->  {} (version {})", i.key, i.reference, i.version);
+                }
+                println!("the configuration still holds the values: replace them, e.g. by running the server through `aegis run`");
+            })?;
+            Ok(0)
+        }
+        ImportCmd::File {
+            file,
+            reference,
+            secret_type,
+            yes,
+        } => {
+            human_guard("aegis import file")?;
+            let ty = secret_type
+                .as_deref()
+                .map(|t| {
+                    aegis_core::secret_type::SecretType::parse(t)
+                        .ok_or_else(|| Error::invalid(format!("unknown type '{t}'")))
+                })
+                .transpose()?;
+            confirm(
+                &format!(
+                    "Store {} as a new version of {reference} (the file stays as it is)?",
+                    file.display()
+                ),
+                yes,
+            )?;
+            let reg = ctx.reg()?;
+            let v = ctx.vault()?;
+            let item = aegis_core::importers::import_file(&reg, &v, &file, &reference, ty)?;
+            reg.rebuild_search_index()?;
+            let ty = aegis_core::secrets::get(&reg, &item.reference)?.secret_type;
+            ctx.emit(&json!({"ref": item.reference, "version": item.version, "type": ty, "source_file": item.source_file}), |_| {
+                println!("{} is now {} (version {}, type {ty})", item.source_file, item.reference, item.version);
+            })?;
+            Ok(0)
+        }
         ImportCmd::Dotenv {
             file,
             map,
@@ -1653,6 +1739,265 @@ fn doctor_connect(socket: &Path) -> Vec<aegis_core::ops::Check> {
         _ => v.push(c("session", Some(false), "no answer".into())),
     }
     v
+}
+
+fn cmd_env(ctx: &Ctx, c: EnvCmd) -> Result<i32> {
+    use aegis_core::manifest::Resolution;
+    let reg = ctx.reg()?;
+    match c {
+        EnvCmd::Export {
+            env,
+            manifest,
+            out,
+            allow_production,
+            yes,
+        } => {
+            human_guard("aegis env export")?;
+            let path = manifest_path(manifest.as_deref())?;
+            let resolved = aegis_core::manifest::resolve(&path, env.as_deref())?;
+            if !resolved.is_ok() {
+                let msgs: Vec<String> = resolved.errors().map(|i| i.message.clone()).collect();
+                return Err(Error::invalid(format!(
+                    "manifest does not resolve: {}",
+                    msgs.join("; ")
+                )));
+            }
+            let target = aegis_core::envfile::target(&out)?;
+            confirm(
+                &format!(
+                    "Write the {} values of {} to {} (plaintext, mode 0600)?",
+                    resolved.environment,
+                    resolved.project,
+                    target.display()
+                ),
+                yes,
+            )?;
+            let v = ctx.vault()?;
+            let fp = v.fingerprinter()?;
+            let mut source = aegis_core::destinations::source(&reg, &v);
+            let (mut values, mut left_out) = (vec![], vec![]);
+            for e in &resolved.entries {
+                if e.as_file {
+                    left_out.push(e.key.clone());
+                    continue;
+                }
+                match &e.resolution {
+                    Resolution::Value { value } | Resolution::Default { value } => {
+                        values.push((e.key.clone(), None, SecretValue::from_str_value(value)))
+                    }
+                    Resolution::Ref {
+                        access: aegis_core::registry::model::Access::Brokered,
+                        ..
+                    }
+                    | Resolution::Missing => left_out.push(e.key.clone()),
+                    Resolution::Ref { reference, .. } => {
+                        let (val, _) = source(reference)?;
+                        values.push((e.key.clone(), Some(reference.clone()), val));
+                    }
+                }
+            }
+            drop(source);
+            let r = aegis_core::envfile::export(
+                &reg,
+                &fp,
+                &resolved,
+                values,
+                left_out,
+                &out,
+                allow_production,
+                "human",
+            )?;
+            ctx.emit(&r, |r| {
+                println!(
+                    "wrote {} ({} keys, mode 0600); `aegis env status` tracks it, `aegis env clean` removes it",
+                    r.file.path,
+                    r.file.keys.len()
+                );
+                if !r.left_out.is_empty() {
+                    println!("left out: {}", r.left_out.join(", "));
+                }
+            })?;
+            Ok(0)
+        }
+        EnvCmd::Status => {
+            human_guard("aegis env status")?;
+            let v = ctx.vault()?;
+            let fp = v.fingerprinter()?;
+            let st = aegis_core::envfile::status(
+                &reg,
+                &fp,
+                aegis_core::destinations::source(&reg, &v).as_mut(),
+            )?;
+            ctx.emit(&st, |st| {
+                if st.is_empty() {
+                    println!("no generated files");
+                }
+                for f in st {
+                    println!(
+                        "{:<8} {}  ({} {}){}",
+                        f.state,
+                        f.file.path,
+                        f.file.project,
+                        f.file.environment,
+                        if f.changed.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  changed: {}", f.changed.join(", "))
+                        }
+                    );
+                }
+            })?;
+            Ok(if st.iter().all(|f| f.state == "current") {
+                0
+            } else {
+                1
+            })
+        }
+        EnvCmd::Clean { path, yes } => {
+            human_guard("aegis env clean")?;
+            confirm(
+                &match &path {
+                    Some(p) => format!("Overwrite and remove {}?", p.display()),
+                    None => "Overwrite and remove every .env file AEGIS generated?".into(),
+                },
+                yes,
+            )?;
+            let removed = aegis_core::envfile::clean(&reg, path.as_deref())?;
+            ctx.emit(&removed, |r| {
+                for p in r {
+                    println!("removed {p}");
+                }
+                if r.is_empty() {
+                    println!("no generated files");
+                }
+            })?;
+            Ok(0)
+        }
+    }
+}
+
+/// Hand a new identity token to the human: a private file, or the terminal once. Never a
+/// pipe, a log or JSON output.
+fn deliver_token(
+    ctx: &Ctx,
+    issued: &aegis_core::session::IssuedSession,
+    file: Option<&Path>,
+) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let s = &issued.session;
+    match file {
+        Some(p) => {
+            if std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_file()) {
+                return Err(Error::invalid(format!(
+                    "{} is not a regular file",
+                    p.display()
+                )));
+            }
+            let tmp = p.with_file_name(format!(
+                ".{}.aegis-tmp",
+                p.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            let _ = std::fs::remove_file(&tmp);
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&tmp)
+                .map_err(|e| aegis_core::error::io_ctx(e, "cannot create", &tmp))?;
+            f.write_all(issued.token.as_bytes())
+                .and_then(|_| f.sync_all())
+                .map_err(|e| aegis_core::error::io_ctx(e, "cannot write", &tmp))?;
+            std::fs::rename(&tmp, p)
+                .map_err(|e| aegis_core::error::io_ctx(e, "cannot write", p))?;
+            ctx.emit(&json!({"identity": s.principal, "kind": s.kind, "session": s.id, "expires_at": s.expires_at, "token_file": p.display().to_string()}), |_| {
+                println!("{} ({}) until {}; token in {} (mode 0600)", s.principal, s.kind.as_str(), s.expires_at, p.display())
+            })
+        }
+        None if !ctx.json && std::io::stdout().is_terminal() => {
+            println!(
+                "{} ({}) until {}",
+                s.principal,
+                s.kind.as_str(),
+                s.expires_at
+            );
+            println!(
+                "token (shown once; AEGIS keeps only its hash):\n{}",
+                issued.token.as_str()
+            );
+            Ok(())
+        }
+        None => Err(Error::invalid(
+            "the token is shown only on a terminal; pass --token-file to write it to a private file",
+        )),
+    }
+}
+
+fn cmd_identity(ctx: &Ctx, c: IdentityCmd) -> Result<i32> {
+    let reg = ctx.reg()?;
+    match c {
+        IdentityCmd::Add {
+            name,
+            kind,
+            ttl,
+            project,
+            env,
+            service,
+            token_file,
+        } => {
+            if token_file.is_none() && (ctx.json || !std::io::stdout().is_terminal()) {
+                return Err(Error::invalid(
+                    "the token is shown only on a terminal; pass --token-file to write it to a private file",
+                ));
+            }
+            let scope = aegis_core::session::Scope {
+                projects: project,
+                environments: env,
+                services: service,
+            };
+            let ttl = aegis_core::policy::parse_duration_up_to(&ttl, 90)?;
+            let issued = aegis_core::identities::add(&reg, &name, &kind, ttl, scope)?;
+            deliver_token(ctx, &issued, token_file.as_deref())?;
+        }
+        IdentityCmd::Rotate { name, token_file } => {
+            if token_file.is_none() && (ctx.json || !std::io::stdout().is_terminal()) {
+                return Err(Error::invalid(
+                    "the token is shown only on a terminal; pass --token-file to write it to a private file",
+                ));
+            }
+            let issued = aegis_core::identities::rotate(&reg, &name)?;
+            deliver_token(ctx, &issued, token_file.as_deref())?;
+        }
+        IdentityCmd::Remove { name, yes } => {
+            confirm(
+                &format!("Revoke identity {name}? Pipelines using it stop at once"),
+                yes,
+            )?;
+            let n = aegis_core::identities::remove(&reg, &name)?;
+            ctx.emit(&json!({"identity": name, "revoked_sessions": n}), |_| {
+                println!("{name} revoked")
+            })?;
+        }
+        IdentityCmd::List { all } => {
+            let ids = aegis_core::identities::list(&reg, all)?;
+            ctx.emit(&ids, |ids| {
+                if ids.is_empty() {
+                    println!("no machine identities");
+                }
+                for s in ids {
+                    println!(
+                        "{:<24} {:<4} {:<8} until {}  {}",
+                        s.principal,
+                        s.kind.as_str(),
+                        s.status,
+                        s.expires_at,
+                        s.id
+                    );
+                }
+            })?;
+        }
+    }
+    Ok(0)
 }
 
 fn cmd_dest(ctx: &Ctx, c: DestCmd) -> Result<i32> {
