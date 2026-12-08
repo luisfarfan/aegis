@@ -299,6 +299,7 @@ fn ipc_surface_acl_and_operational_flows() {
         "policy",
         "roots",
         "leases",
+        "destinations",
     ] {
         ok(&main, json!({"cmd": read}));
     }

@@ -328,6 +328,7 @@ function SecretDetail({ reference, nav }: { reference: string; nav: Nav }) {
                 </tr>
               ))}</tbody>
             </table>
+            <Destinations reference={s.ref} environment={s.environment} />
             <h2>Delete</h2>
             <p className="muted">{inVault ? "Deleting removes every stored version from the vault." : "Deleting removes the reference; the provider keeps its item."} {consumers > 0 && <>{consumers} project{consumers > 1 ? "s" : ""} still depend on it.</>}</p>
             <Confirm label="Delete…" tone="danger" title={`Delete ${s.ref}?`} confirmLabel="Delete permanently" disabled={busy !== null}
@@ -342,6 +343,97 @@ function SecretDetail({ reference, nav }: { reference: string; nav: Nav }) {
         )}
       </State>
     </Page>
+  );
+}
+
+type Dest = { ref: string; provider: string; item: string; environment: string; status: string; pushed_at?: string; pushed_version?: number; last_error?: string };
+type PlanRow = Dest & { state: "in_sync" | "drift" | "missing" | "unknown" | "conflict" | "error"; detail: string };
+type ApplyRow = { ref: string; provider: string; item: string; before: string; outcome: string; detail: string };
+const STATE_LABEL: Record<PlanRow["state"], string> = {
+  in_sync: "in sync", drift: "out of date", missing: "not there yet", unknown: "pushed (cannot be verified)", conflict: "changed upstream", error: "error",
+};
+
+/** Where this value is deployed (ADR 0021). One source: this ref; destinations only receive. */
+function Destinations({ reference, environment }: { reference: string; environment: string }) {
+  const list = useApi<Dest[]>({ cmd: "destinations", reference });
+  const providers = useApi<Prov[]>({ cmd: "providers" });
+  const [plan, setPlan] = useState<PlanRow[] | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [provider, setProvider] = useState("");
+  const [item, setItem] = useState("");
+  const { busy, run } = useAction();
+  const writable = (providers.data ?? []).filter((p) => ["aws-ssm", "aws-secrets-manager", "github", "cloudflare"].includes(p.kind));
+  const rows: (Dest & Partial<PlanRow>)[] = (list.data ?? []).map((d) => ({ ...d, ...(plan?.find((p) => p.provider === d.provider && p.item === d.item) ?? {}) }));
+  const needs = plan?.filter((p) => p.state === "drift" || p.state === "missing").length ?? 0;
+  const conflicts = plan?.filter((p) => p.state === "conflict").length ?? 0;
+  const check = async () => { const p = await run<PlanRow[]>("plan", { cmd: "sync_plan", reference }); if (p) setPlan(p); };
+  const push = async (overwrite: boolean) => {
+    const r = await run<ApplyRow[]>("apply", { cmd: "sync_apply", reference, overwrite_conflicts: overwrite || undefined }, (o) => `${o.filter((x) => x.outcome === "pushed").length} pushed, ${o.filter((x) => x.outcome === "skipped").length} skipped, ${o.filter((x) => x.outcome === "error").length} failed.`);
+    if (r) { list.reload(); check(); }
+  };
+  return (
+    <>
+      <h2>Destinations</h2>
+      <p className="muted">Stores this value is deployed to. This reference is the source; AEGIS pushes to them only when you say so, and never deletes anything there.</p>
+      <State loading={list.loading} error={list.error} empty={rows.length === 0 && "Not deployed anywhere yet."}>
+        <table className="grid compact" data-testid="destinations">
+          <thead><tr><th>Provider</th><th>Item</th><th>State</th><th>Last push</th><th /></tr></thead>
+          <tbody>
+            {rows.map((d) => (
+              <tr key={d.provider + d.item}>
+                <td>{d.provider}</td>
+                <td><Ref>{d.item}</Ref></td>
+                <td>{d.state ? <span title={d.detail}>{STATE_LABEL[d.state]}</span> : <span className="muted">{d.status === "never" ? "never pushed" : d.status}</span>}</td>
+                <td>{d.pushed_at ? new Date(d.pushed_at).toLocaleString() : "—"}</td>
+                <td className="row-actions">
+                  <Confirm label="Stop tracking" title={`Stop tracking ${d.provider}:${d.item}?`} confirmLabel="Stop tracking" disabled={busy !== null}
+                    consequence={<p>The value stays in {d.provider}. AEGIS will no longer report or update it.</p>}
+                    onConfirm={async () => { if (await run("rm", { cmd: "dest_remove", provider: d.provider, item: d.item }, "No longer tracked.")) { list.reload(); setPlan(null); } }} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </State>
+      <div className="toolbar">
+        <button className="ghost" onClick={() => setAdding(true)}>Add a destination…</button>
+        {rows.length > 0 && <button className="ghost" disabled={busy !== null} onClick={check}>Check destinations</button>}
+        {plan && needs > 0 && (
+          <Confirm label={`Push to ${needs}`} title="Push this value?" confirmLabel="Push" disabled={busy !== null}
+            consequence={<p>The current value goes to {needs} destination{needs > 1 ? "s" : ""} that are out of date or missing. In separate-user mode you confirm with Touch ID.</p>}
+            onConfirm={() => push(false)} />
+        )}
+        {plan && conflicts > 0 && (
+          <Confirm label={`Replace ${conflicts} changed upstream`} tone="danger" title="Replace values changed upstream?" confirmLabel="Replace"
+            disabled={busy !== null}
+            consequence={<p>{conflicts} destination{conflicts > 1 ? "s hold" : " holds"} a value AEGIS did not push. Replacing it may break whatever set it. Check with its owner first.</p>}
+            onConfirm={() => push(true)} />
+        )}
+      </div>
+      {adding && (
+        <Sheet title="Add a destination" onClose={() => setAdding(false)}>
+          <form className="sheet-body" id="dest-form" onSubmit={async (e) => {
+            e.preventDefault();
+            if (await run("add", { cmd: "dest_add", reference, provider, item: item.trim() }, `${reference} will be deployed to ${provider}:${item.trim()}.`)) { setAdding(false); setItem(""); list.reload(); setPlan(null); }
+          }}>
+            <p className="muted">Only the {environment} environment's items. Nothing is pushed until you check and push.</p>
+            <Field id="dst-prov" label="Provider">
+              <select id="dst-prov" value={provider} onChange={(e) => setProvider(e.target.value)} required>
+                <option value="">Choose a provider</option>
+                {writable.map((p) => <option key={p.name} value={p.name}>{p.name} ({p.kind})</option>)}
+              </select>
+            </Field>
+            <Field id="dst-item" label="Item" hint="SSM: /path/name · Secrets Manager: name · GitHub: actions/secrets/NAME or environments/ENV/secrets/NAME · Cloudflare: SCRIPT/secrets/NAME">
+              <input id="dst-item" value={item} onChange={(e) => setItem(e.target.value)} spellCheck={false} required />
+            </Field>
+          </form>
+          <footer className="sheet-foot">
+            <button className="ghost" onClick={() => setAdding(false)}>Cancel</button>
+            <button type="submit" form="dest-form" disabled={busy !== null || !provider || !item.trim()}>Add</button>
+          </footer>
+        </Sheet>
+      )}
+    </>
   );
 }
 

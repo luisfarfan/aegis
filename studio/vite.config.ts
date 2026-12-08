@@ -64,6 +64,11 @@ const COMMANDS: Record<string, (q: Q) => Spec | string[]> = {
   // Values: the bridge stores and manages versions but never returns a value (no
   // secret_value: reveal and copy exist only in the desktop app).
   secret_history: (q) => ["secret", "history", s(q.reference)!],
+  destinations: (q) => ["dest", "list", ...opt("--ref", q.reference), ...opt("--provider", q.provider)],
+  dest_add: (q) => ["dest", "add", s(q.reference)!, "--provider", s(q.provider)!, "--item", s(q.item)!],
+  dest_remove: (q) => ["dest", "remove", "--provider", s(q.provider)!, "--item", s(q.item)!],
+  sync_plan: (q) => ["sync", "plan", ...opt("--ref", q.reference), ...opt("--provider", q.provider)],
+  sync_apply: (q) => ["sync", "apply", ...opt("--ref", q.reference), ...opt("--provider", q.provider), ...(q.overwrite_conflicts ? ["--overwrite-conflicts"] : []), "--yes"],
   secret_put: (q) => ({
     args: ["secret", "put", s(q.reference)!, ...opt("--type", q.secret_type), ...opt("--description", q.description)],
     stdin: Buffer.from(String(q.value_b64), "base64").toString("utf8"),
