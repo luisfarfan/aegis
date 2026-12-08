@@ -238,6 +238,33 @@ expect_fail agent_mcp services_invoke '{"service":"llm-sim","operation":"list_mo
 expect_fail agent_mcp secrets_search '{"query":"stripe"}' | log
 kill $GW; GW=""
 
+step distribution "2.0 distribution: controlled .env, machine identity, MCP and file import"
+D=$OUT/distribution; rm -rf "$D"; mkdir -p "$D"
+human env export --manifest "$SVC/aegis.yaml" --env development --out "$D/.env" --yes | log
+stat -f '%Lp %N' "$D/.env" 2>/dev/null | sed "s|$OUT/||" | log || stat -c '%a %n' "$D/.env" | log
+human env status | log
+human env status --json | jq -c '[.[] | {state, changed}]' | log
+human env clean --yes | log
+test ! -e "$D/.env" && echo "generated file overwritten and removed" | log
+human identity add lab-ci --kind ci --ttl 60d --token-file "$D/ci.token" | log
+stat -f '%Lp' "$D/ci.token" 2>/dev/null | log || stat -c '%a' "$D/ci.token" | log
+human identity list --json | jq -c '[.[] | {principal, kind, status}]' | log
+human identity rotate lab-ci --token-file "$D/ci.token" | log
+human identity remove lab-ci --yes | log
+MCPV="mcp-canary-$(openssl rand -hex 12)"; echo "$MCPV" >> "$OUT/canaries.txt"
+printf '{"mcpServers":{"lab":{"command":"lab","env":{"LAB_API_KEY":"%s","LAB_FROM_ENV":"${LAB_TOKEN}"}}}}\n' "$MCPV" > "$D/mcp.json"
+# a random literal matches no detector: by default nothing is imported (no fake import)
+expect_fail human import mcp "$D/mcp.json" --namespace lab-mcp --env development --yes 2>&1 | log
+# the interpolated field is refused by name even when asked for
+expect_fail human import mcp "$D/mcp.json" --namespace lab-mcp --env development --field lab:env.LAB_FROM_ENV --yes 2>&1 | log
+human import mcp "$D/mcp.json" --namespace lab-mcp --env development --field lab:env.LAB_API_KEY --yes | log
+human secret list | grep -i lab-mcp | log
+FILEV="file-canary-$(openssl rand -hex 12)"; echo "$FILEV" >> "$OUT/canaries.txt"
+printf '{"type":"service_account","project_id":"lab","private_key_id":"%s","client_email":"lab@lab.iam.example"}\n' "$FILEV" > "$D/sa.json"
+human import file "$D/sa.json" aegis://lab-files/development/service-account --yes | log
+human describe aegis://lab-files/development/service-account --json | jq -c '{ref: .secret.ref, type: .secret.secret_type}' | log
+rm -f "$D/mcp.json" "$D/sa.json" "$D/ci.token"
+
 step backup "Create an encrypted backup"
 printf 'lab passphrase for e2e only\n' > "$OUT/export-pass"
 rm -f "$OUT/identity.export" "$OUT/backup.tar.age"
