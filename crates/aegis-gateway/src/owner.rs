@@ -13,10 +13,9 @@
 use aegis_core::admin::Via;
 use aegis_core::audit::{self, Actor};
 use aegis_core::owner::{self, Purpose};
-use aegis_core::owner_api::{self, Presence, Req};
+use aegis_core::owner_api::{self, Presence};
 use aegis_core::paths::AegisHome;
 use aegis_core::registry::Registry;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,40 +25,7 @@ use tokio::sync::Semaphore;
 
 use crate::protocol::{MAX_REQUEST_LINE, PlaneResponse};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Signed {
-    pub nonce: String,
-    pub signature: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum OwnerRequest {
-    /// What this plane offers (no authentication).
-    Hello {},
-    /// A challenge to open a session (`req` absent) or to authorize one request.
-    Challenge {
-        purpose: Purpose,
-        #[serde(default)]
-        token: Option<String>,
-        #[serde(default)]
-        req: Option<Req>,
-    },
-    Login {
-        nonce: String,
-        signature: String,
-    },
-    Logout {
-        token: String,
-    },
-    Api {
-        token: String,
-        req: Req,
-        #[serde(default)]
-        presence: Option<Signed>,
-    },
-}
+pub use aegis_core::owner_client::{OwnerRequest, Signed};
 
 pub(crate) async fn bind(path: &std::path::Path, shared: bool) -> aegis_core::Result<UnixListener> {
     if let Some(dir) = path.parent() {
