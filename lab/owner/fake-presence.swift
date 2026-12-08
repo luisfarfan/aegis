@@ -26,7 +26,10 @@ case "public":
 case "sign":
     let input = FileHandle.standardInput.readDataToEndOfFile()
     guard let o = try? JSONSerialization.jsonObject(with: input) as? [String: Any],
-          let m = o["message"] as? String, let r = o["reason"] as? String else { fail(2, "bad input") }
+          let m = o["message"] as? String else { fail(2, "bad input") }
+    let parts = m.split(separator: "\n", omittingEmptySubsequences: false)
+    guard parts.count == 5, parts[0] == "AEGIS-OWNER-V2" else { fail(2, "not an AEGIS owner challenge") }
+    let r = "AEGIS: " + parts[4]
     if let log = ProcessInfo.processInfo.environment["FAKE_PRESENCE_LOG"] {
         let h = FileHandle(forWritingAtPath: log) ?? { FileManager.default.createFile(atPath: log, contents: nil); return FileHandle(forWritingAtPath: log)! }()
         h.seekToEndOfFile(); h.write((r + "\n").data(using: .utf8)!)

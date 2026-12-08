@@ -174,7 +174,7 @@ pub fn process(home: &AegisHome, req: OwnerRequest, peer: u32, rid: &str) -> Pla
                     &reg,
                     Purpose::Session,
                     "session",
-                    "Open AEGIS as its owner",
+                    "Open an AEGIS owner session for 10 minutes (reads and secret changes)",
                 ),
                 (Purpose::StepUp, Some(r)) => {
                     // A step-up challenge is only issued inside a live session.

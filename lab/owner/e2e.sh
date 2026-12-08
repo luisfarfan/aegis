@@ -33,6 +33,7 @@ check "status sees the owner plane and one software key" \
 OUT=$("$BIN" owner copy aegis://acme/production/api-key --clear-after 2 --json 2>/dev/null)
 check "copy goes through presence and clears the clipboard" '[ "$(pbpaste)" = "" ] && echo "$OUT" | grep -q cleared'
 check "the presence prompt names the request" 'grep -q "AEGIS: Copy the value of aegis://acme/production/api-key" "$FAKE_PRESENCE_LOG"'
+check "the helper signs only AEGIS owner challenges" '! (echo "{\"message\":\"anything\",\"reason\":\"Open AEGIS\"}" | "$W/fake-presence" sign "$W/config/aegis/owner-presence.key" 2>/dev/null)'
 check "reveal refuses a pipe" '! "$BIN" owner reveal aegis://acme/production/api-key | grep -q .'
 printf 'second-%s' "$CANARY" | "$BIN" owner put aegis://acme/production/api-key >/dev/null
 check "put through the owner plane adds version 2" '"$BIN" secret history aegis://acme/production/api-key --json | grep -q "\"current_version\": 2"'
