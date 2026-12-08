@@ -171,7 +171,28 @@ A aegis session revoke "$SID" >/dev/null
 expect_denied "revoked session: MCP" mcp secrets_search '{"query":"token"}'
 expect_denied "revoked session: run" G aegis run --connect $SOCK --project app --profile smoke --env development
 
-log "== 5. canary sweep (the agent saw lengths, never values)"
+log "== 5. setup commands from the agent account (aegis admin, aegis client)"
+# sudo to the custodian is what a human's password buys; here a sudoers line stands in for it.
+command -v sudo >/dev/null || { apt-get update -qq && apt-get install -y -qq sudo; } >/dev/null 2>&1
+echo 'agent ALL=(aegis) NOPASSWD: ALL' > /etc/sudoers.d/lab; chmod 0440 /etc/sudoers.d/lab
+H() { runuser -u agent -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/agent "$@"; }   # the human at the agent account
+T() { runuser -u agent -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/agent AEGIS_AGENT=lab-client AEGIS_SESSION_TOKEN="$1" aegis doctor --connect $SOCK; }
+TOK=/home/agent/.config/aegis/lab-client.token
+expect_ok "aegis admin runs a command as the custodian" H aegis admin session list
+expect_ok "aegis client add: session and token file, nothing printed" H aegis client add lab-client --ttl 1h --no-register
+if [ "$(stat -c '%a %U' $TOK 2>/dev/null)" = "600 agent" ]; then pass "token file is 0600 and the agent's"; else fail "token file mode/owner: $(stat -c '%a %U' $TOK 2>&1)"; fi
+OLD=$(cat $TOK 2>/dev/null)
+expect_ok "the new session works through the gateway" T "$OLD"
+expect_ok "aegis client renew" H aegis client renew --ttl 1h
+expect_denied "the replaced token is refused" T "$OLD"
+expect_ok "the renewed token works" T "$(cat $TOK 2>/dev/null)"
+expect_denied "an agent process cannot mint itself a session" G aegis client add lab-evil --no-register
+expect_denied "an account without sudo to the custodian cannot either" runuser -u intruder -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/intruder aegis client add lab-x --no-register
+expect_ok "aegis client remove" H aegis client remove lab-client
+expect_denied "a removed client's token is refused" T "$(cat $TOK 2>/dev/null || echo "$OLD")"
+if grep -qF "aegis_st_" "$EV"; then fail "a session token reached the output"; else pass "no session token in the output"; fi
+
+log "== 6. canary sweep (the agent saw lengths, never values)"
 if grep -qF "$CANARY" "$EV" /tmp/gateway.log; then fail "canary found in agent-visible output or gateway log"; else pass "canary absent from agent-visible output and gateway log"; fi
 A aegis audit verify | tee -a "$EV"
 
