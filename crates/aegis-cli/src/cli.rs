@@ -292,12 +292,60 @@ pub enum GraphCmd {
 
 #[derive(Subcommand)]
 pub enum SecretCmd {
-    /// Store a value (read from a TTY without echo, or from stdin)
+    /// Store a value (read from a TTY without echo, from stdin, or from a file)
     Put {
         #[arg(value_name = "REF")]
         reference: String,
         #[arg(long)]
         description: Option<String>,
+        /// Value type: generic, api_key, token, password, connection_string,
+        /// service_account_json, certificate, private_key, file (default: keep, or generic)
+        #[arg(long = "type", value_name = "TYPE")]
+        secret_type: Option<String>,
+        /// Read the value from this file, byte for byte (the file is not modified)
+        #[arg(long, value_name = "PATH")]
+        from_file: Option<PathBuf>,
+    },
+    /// List the versions of a ref (fingerprint group, source, time; never values)
+    History {
+        #[arg(value_name = "REF")]
+        reference: String,
+    },
+    /// Make an earlier version current again (stored as a new version)
+    Rollback {
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long, value_name = "VERSION")]
+        to: u32,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Delete a ref and destroy its stored versions (provider items are never touched)
+    Delete {
+        #[arg(value_name = "REF")]
+        reference: String,
+        /// Delete even if bindings, destinations or services still use it
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Print a value on this terminal (owner only; refused when stdout is not a terminal)
+    Reveal {
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long = "at-version", value_name = "N")]
+        at_version: Option<u32>,
+    },
+    /// Copy a value to the clipboard, hidden from clipboard history, and clear it afterwards
+    Copy {
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long = "at-version", value_name = "N")]
+        at_version: Option<u32>,
+        /// Seconds before the clipboard is cleared (1-300)
+        #[arg(long, default_value_t = 30)]
+        clear_after: u64,
     },
     List {
         #[arg(long)]
@@ -672,4 +720,15 @@ pub enum ClientCmd {
     },
     /// Revoke a client's sessions, delete its token file and its MCP registration
     Remove { name: String },
+}
+
+#[cfg(test)]
+mod tests {
+    /// clap checks argument definitions only when a command is parsed in a debug build; a
+    /// clash in a rarely used subcommand would otherwise surface as a panic at run time.
+    #[test]
+    fn command_definitions_are_consistent() {
+        use clap::CommandFactory;
+        super::Cli::command().debug_assert();
+    }
 }

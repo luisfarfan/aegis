@@ -1019,3 +1019,83 @@ fn isolation_plan_changes_nothing() {
         .assert()
         .code(5);
 }
+
+/// A synthetic PEM block around the canary (labels assembled so no tool mistakes the test
+/// source for a real key).
+fn fake_pem(label: &str, body: &str) -> String {
+    let dash = "-----";
+    format!("{dash}BEGIN {label}{dash}\n{body}\n{dash}END {label}{dash}\n")
+}
+
+#[test]
+fn typed_values_history_rollback_and_delete() {
+    let l = lab();
+    ok_json(aegis(&l).args(["init", "--backend", "file"]));
+    let pk = ["PRIVATE", "KEY"].join(" ");
+    let pem = l.home.parent().unwrap().join("key.pem");
+    std::fs::write(&pem, fake_pem(&pk, CANARY)).unwrap();
+    let r = "aegis://app/dev/signing-key";
+    // A wrong type is refused without quoting the file.
+    let out = aegis(&l)
+        .args(["secret", "put", r, "--type", "certificate", "--from-file"])
+        .arg(&pem)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(CANARY));
+    let v = ok_json(
+        aegis(&l)
+            .args(["secret", "put", r, "--type", "private_key", "--from-file"])
+            .arg(&pem),
+    );
+    assert_eq!(v["version"], 1);
+    // A second version from stdin keeps the type.
+    let second = fake_pem(&format!("EC {pk}"), &format!("{CANARY}2"));
+    ok_json(aegis(&l).args(["secret", "put", r]).write_stdin(second));
+    let h = ok_json(aegis(&l).args(["secret", "history", r]));
+    assert_eq!(h["type"], "private_key");
+    assert_eq!(h["versions"].as_array().unwrap().len(), 2);
+    assert_eq!(h["versions"][1]["source"], "file");
+    // Rollback needs confirmation, then adds version 3.
+    aegis(&l)
+        .args(["secret", "rollback", r, "--to", "1"])
+        .assert()
+        .failure();
+    let rb = ok_json(aegis(&l).args(["secret", "rollback", r, "--to", "1", "--yes"]));
+    assert_eq!(rb["version"], 3);
+    let h = ok_json(aegis(&l).args(["secret", "history", r]));
+    assert_eq!(h["versions"][0]["source"], "rollback:1");
+    assert_eq!(
+        h["versions"][0]["value_group"],
+        h["versions"][2]["value_group"]
+    );
+    // Reveal never writes to a pipe.
+    let out = aegis(&l).args(["secret", "reveal", r]).output().unwrap();
+    assert_eq!(out.status.code(), Some(5));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(CANARY));
+    // Agents cannot reveal, copy or delete.
+    for args in [
+        vec!["secret", "reveal", r],
+        vec!["secret", "copy", r],
+        vec!["secret", "delete", r, "--yes"],
+    ] {
+        aegis(&l)
+            .args(&args)
+            .env("CLAUDECODE", "1")
+            .assert()
+            .code(5);
+    }
+    ok_json(aegis(&l).args(["secret", "delete", r, "--yes"]));
+    aegis(&l).args(["secret", "history", r]).assert().code(3);
+    let a = ok_json(aegis(&l).args(["audit", "list"]));
+    let actions: Vec<&str> = a
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["action"].as_str())
+        .collect();
+    for want in ["secret.write", "secret.rollback", "secret.delete"] {
+        assert!(actions.contains(&want), "missing audit {want}: {actions:?}");
+    }
+    sweep(&l);
+}
