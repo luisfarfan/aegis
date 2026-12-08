@@ -512,6 +512,7 @@ fn describe(ctx: &Ctx, reference: &str) -> Result<Value, String> {
     Ok(json!({
         "ref": s.reference,
         "provider": s.provider,
+        "type": s.secret_type,
         "classification": s.classification,
         "environment": env,
         "description": s.description,

@@ -114,8 +114,9 @@ The custodian gateway serves a second socket, `owner.sock`, alongside the agent 
   location and a non-production location. The fingerprint can come from vault refs and
   scanned occurrences alike.
 - `duplicate_vault_values` (informational): two or more vault refs with the same value.
-- Both appear in `aegis security`, Studio Security and MCP `secrets_describe`. They are
-  reported as booleans and counts only, never fingerprints, in agent output.
+- Both appear in `aegis security` and Studio Security, which are owner tools. MCP does not
+  report them: even a boolean would tell an agent scoped to development that a production
+  ref exists, which the 1.1 scope rule forbids. MCP `secrets_describe` gains only `type`.
 
 ### 3.5 Destinations and sync (ADR 0021)
 
@@ -158,8 +159,7 @@ identities without tokens), with tests.
 
 ## 4. Interfaces
 
-- The CLI gains the commands above. MCP gains no tool. `secrets_describe` gains `kind`,
-  `destinations` (names and status), `shared_across_environments` (bool).
+- The CLI gains the commands above. MCP gains no tool. `secrets_describe` gains `type`.
 - The schema migrates in place (migration test from a 1.2.0 database).
 - Gateway protocol: the agent plane is unchanged; the owner plane is a new socket with its
   own request type. Additions only, so 2.0 is a major version because of the typed-value
