@@ -1201,11 +1201,38 @@ fn env_export_status_clean() {
     assert_eq!(s[0]["changed"], serde_json::json!(["PAYMENTS_KEY"]));
     ok_json(&mut export(&tracked));
     assert_eq!(st(&l)[0]["state"], "current");
+    // a hard link to the generated file: never overwritten in place
+    let link = l.root.join("hardlink.env");
+    std::fs::hard_link(&tracked, &link).unwrap();
+    let out = aegis(&l)
+        .args(["env", "clean", "--yes", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(std::fs::read_to_string(&link).unwrap().contains(CANARY));
+    std::fs::remove_file(&link).unwrap();
+
     std::fs::write(&tracked, "PAYMENTS_KEY=\"something else\"\n").unwrap();
     assert_eq!(st(&l)[0]["state"], "edited");
+    // an edited file is neither replaced by export nor removed by clean without --force
+    let out = export(&tracked).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("changed since AEGIS wrote it"));
+    let out = aegis(&l)
+        .args(["env", "clean", "--yes", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let c: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(c[0]["result"], "skipped");
+    assert_eq!(
+        std::fs::read_to_string(&tracked).unwrap(),
+        "PAYMENTS_KEY=\"something else\"\n"
+    );
 
-    // clean removes it and forgets it; nothing at rest in AEGIS_HOME carries the value
-    ok_json(aegis(&l).args(["env", "clean", "--yes"]));
+    // --force removes it and forgets it; nothing at rest in AEGIS_HOME carries the value
+    let c = ok_json(aegis(&l).args(["env", "clean", "--force", "--yes"]));
+    assert_eq!(c[0]["result"], "removed");
     assert!(!tracked.exists());
     assert_eq!(st(&l), serde_json::json!([]));
     sweep(&l);

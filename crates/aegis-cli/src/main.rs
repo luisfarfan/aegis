@@ -1853,7 +1853,7 @@ fn cmd_env(ctx: &Ctx, c: EnvCmd) -> Result<i32> {
                 1
             })
         }
-        EnvCmd::Clean { path, yes } => {
+        EnvCmd::Clean { path, force, yes } => {
             human_guard("aegis env clean")?;
             confirm(
                 &match &path {
@@ -1862,16 +1862,24 @@ fn cmd_env(ctx: &Ctx, c: EnvCmd) -> Result<i32> {
                 },
                 yes,
             )?;
-            let removed = aegis_core::envfile::clean(&reg, path.as_deref())?;
-            ctx.emit(&removed, |r| {
-                for p in r {
-                    println!("removed {p}");
+            let fp = ctx.vault()?.fingerprinter()?;
+            let done = aegis_core::envfile::clean(&reg, &fp, path.as_deref(), force)?;
+            ctx.emit(&done, |r| {
+                for c in r {
+                    match &c.detail {
+                        Some(d) => println!("{}  {}  ({d})", c.result, c.path),
+                        None => println!("{}  {}", c.result, c.path),
+                    }
                 }
                 if r.is_empty() {
                     println!("no generated files");
                 }
             })?;
-            Ok(0)
+            Ok(if done.iter().any(|c| c.result == "skipped") {
+                1
+            } else {
+                0
+            })
         }
     }
 }

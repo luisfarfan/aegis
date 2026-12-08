@@ -526,6 +526,9 @@ fn build_home(
             [&now],
         )?;
     reg.conn.execute("DELETE FROM owner_challenges", [])?;
+    // Generated .env files live on the machine the backup came from: forget them, so that
+    // `aegis env clean` here never touches files at the same paths.
+    reg.conn.execute("DELETE FROM generated_files", [])?;
     let policy_sha256 = crate::policy::active_info(&reg)?.map(|p| p.sha256);
     let _ = crate::audit::record(
         &reg,

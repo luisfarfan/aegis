@@ -5,7 +5,8 @@
 //! * human-only, never for agents;
 //! * production-tier environments only with an explicit flag;
 //! * never at a path git would track;
-//! * mode 0600, written without following symlinks, never over a file AEGIS did not write;
+//! * mode 0600, written without following symlinks, never over a file AEGIS did not write
+//!   or that changed since (same rule for `clean`, unless forced);
 //! * registered (`generated_files`: per key, a keyed fingerprint and the ref it came from,
 //!   never a value), so that `status` reports drift and `clean` removes it.
 
@@ -189,6 +190,54 @@ fn get(reg: &Registry, path: &str) -> Result<Option<(Generated, BTreeMap<String,
         }))
 }
 
+/// What is at a generated file's path now, compared with what AEGIS wrote there.
+enum OnDisk {
+    Absent,
+    /// Every recorded key with its recorded fingerprint, and no other key.
+    Same,
+    /// Changed by hand, or replaced by another file.
+    Edited,
+    /// A symlink, a directory, a file with other hard links, or unreadable.
+    Refused(&'static str),
+}
+
+/// Generated files are small; anything bigger was not written by AEGIS.
+const MAX_GENERATED: u64 = 1 << 20;
+
+fn on_disk(fp: &Fingerprinter, recorded: &BTreeMap<String, Recorded>, path: &Path) -> OnDisk {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let mut f = match crate::paths::open_nofollow(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OnDisk::Absent,
+        Err(_) => return OnDisk::Refused("cannot open it (a symbolic link?)"),
+    };
+    let Ok(m) = f.metadata() else {
+        return OnDisk::Refused("cannot read it");
+    };
+    if !m.is_file() {
+        return OnDisk::Refused("not a regular file");
+    }
+    if m.nlink() > 1 {
+        return OnDisk::Refused("the file has other hard links");
+    }
+    if m.len() > MAX_GENERATED {
+        return OnDisk::Edited;
+    }
+    let mut text = zeroize::Zeroizing::new(String::new());
+    if f.read_to_string(&mut text).is_err() {
+        return OnDisk::Edited;
+    }
+    let in_file = parse(&text);
+    let same = recorded.len() == in_file.len()
+        && recorded.iter().all(|(k, r)| {
+            in_file
+                .get(k)
+                .is_some_and(|v| fp.fingerprint(v.as_bytes()) == r.fp)
+        });
+    if same { OnDisk::Same } else { OnDisk::Edited }
+}
+
 pub fn list(reg: &Registry) -> Result<Vec<Generated>> {
     let mut st = reg
         .conn
@@ -240,17 +289,29 @@ pub fn export(
     let path = target(out)?;
     let p = path.display().to_string();
     refuse_tracked(&path)?;
-    let known = get(reg, &p)?.is_some();
-    match std::fs::symlink_metadata(&path) {
-        Ok(m) if m.file_type().is_symlink() => {
-            return Err(Error::denied(format!("{p} is a symbolic link")));
-        }
-        Ok(_) if !known => {
-            return Err(Error::conflict(format!(
-                "{p} exists and AEGIS did not write it; choose another path"
-            )));
-        }
-        _ => {}
+    match get(reg, &p)? {
+        // A path AEGIS wrote: replace it only if it still holds exactly what AEGIS wrote.
+        Some((_, recorded)) => match on_disk(fp, &recorded, &path) {
+            OnDisk::Absent | OnDisk::Same => {}
+            OnDisk::Edited => {
+                return Err(Error::conflict(format!(
+                    "{p} changed since AEGIS wrote it; it is not replaced"
+                ))
+                .with_hint("move it away, or remove it with `aegis env clean --force --path`"));
+            }
+            OnDisk::Refused(why) => return Err(Error::denied(format!("{p}: {why}"))),
+        },
+        None => match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(Error::denied(format!("{p} is a symbolic link")));
+            }
+            Ok(_) => {
+                return Err(Error::conflict(format!(
+                    "{p} exists and AEGIS did not write it; choose another path"
+                )));
+            }
+            Err(_) => {}
+        },
     }
     let mut text = zeroize::Zeroizing::new(format!(
         "# Written by AEGIS for {} ({}). Do not commit. `aegis env clean` removes it.\n",
@@ -333,39 +394,24 @@ pub fn status(
             changed,
             detail,
         };
-        let text = match crate::paths::open_nofollow(Path::new(&g.path)) {
-            Ok(mut f) => {
-                let mut s = zeroize::Zeroizing::new(String::new());
-                use std::io::Read;
-                if f.read_to_string(&mut s).is_err() {
-                    out.push(st("error", vec![], Some("cannot read the file".into())));
-                    continue;
-                }
-                s
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        match on_disk(fp, &recorded, Path::new(&g.path)) {
+            OnDisk::Same => {}
+            OnDisk::Absent => {
                 out.push(st("missing", vec![], Some("the file is gone".into())));
                 continue;
             }
-            Err(_) => {
-                out.push(st("error", vec![], Some("cannot open the file".into())));
+            OnDisk::Edited => {
+                out.push(st(
+                    "edited",
+                    vec![],
+                    Some("changed since AEGIS wrote it".into()),
+                ));
                 continue;
             }
-        };
-        let in_file = parse(&text);
-        let edited = recorded.len() != in_file.len()
-            || recorded.iter().any(|(k, r)| {
-                in_file
-                    .get(k)
-                    .is_none_or(|v| fp.fingerprint(v.as_bytes()) != r.fp)
-            });
-        if edited {
-            out.push(st(
-                "edited",
-                vec![],
-                Some("changed since AEGIS wrote it".into()),
-            ));
-            continue;
+            OnDisk::Refused(why) => {
+                out.push(st("error", vec![], Some(why.into())));
+                continue;
+            }
         }
         let mut changed = vec![];
         let mut failure = None;
@@ -395,9 +441,26 @@ pub fn status(
     Ok(out)
 }
 
+/// What `clean` did with one generated file.
+#[derive(Debug, Clone, Serialize)]
+pub struct Cleaned {
+    pub path: String,
+    /// `removed` (overwritten with zeros, unlinked, forgotten), `forgotten` (already gone),
+    /// or `skipped` (left in place and still registered).
+    pub result: String,
+    pub detail: Option<String>,
+}
+
 /// Remove generated files (all, or one path): overwritten with zeros, then unlinked, and
-/// forgotten. Files AEGIS did not write are never touched.
-pub fn clean(reg: &Registry, path: Option<&Path>) -> Result<Vec<String>> {
+/// forgotten. A file that no longer holds what AEGIS wrote (edited by hand, or replaced) is
+/// left alone unless `force`; symbolic links, hard-linked files and non-files never are
+/// touched.
+pub fn clean(
+    reg: &Registry,
+    fp: &Fingerprinter,
+    path: Option<&Path>,
+    force: bool,
+) -> Result<Vec<Cleaned>> {
     crate::admin::require_human("remove generated .env files")?;
     let paths: Vec<String> = match path {
         Some(p) => {
@@ -409,36 +472,77 @@ pub fn clean(reg: &Registry, path: Option<&Path>) -> Result<Vec<String>> {
         }
         None => list(reg)?.into_iter().map(|g| g.path).collect(),
     };
-    let mut removed = vec![];
+    let mut out = vec![];
     for p in paths {
         let path = Path::new(&p);
-        if let Ok(m) = std::fs::symlink_metadata(path)
-            && m.is_file()
-        {
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                .open(path)
-            {
-                let _ = f.write_all(&vec![0u8; m.len() as usize]);
-                let _ = f.sync_all();
+        let (_, recorded) = get(reg, &p)?.ok_or_else(|| Error::internal("vanished"))?;
+        let done = |result: &str, detail: Option<&str>| Cleaned {
+            path: p.clone(),
+            result: result.into(),
+            detail: detail.map(str::to_string),
+        };
+        let item = match on_disk(fp, &recorded, path) {
+            OnDisk::Refused(why) => done("skipped", Some(why)),
+            OnDisk::Edited if !force => done(
+                "skipped",
+                Some("changed since AEGIS wrote it; --force removes it anyway"),
+            ),
+            OnDisk::Absent => {
+                forget(reg, &p)?;
+                done("forgotten", Some("the file was already gone"))
             }
-            std::fs::remove_file(path)
-                .map_err(|e| crate::error::io_ctx(e, "cannot remove", path))?;
-        }
-        reg.conn
-            .execute("DELETE FROM generated_files WHERE path=?1", [&p])?;
-        let _ = crate::audit::record(
-            reg,
-            &crate::audit::Actor::human(),
-            "env.clean",
-            None,
-            "ok",
-            serde_json::json!({"path": p}),
-        );
-        removed.push(p);
+            OnDisk::Same | OnDisk::Edited => {
+                wipe(path)?;
+                forget(reg, &p)?;
+                done("removed", None)
+            }
+        };
+        out.push(item);
     }
-    Ok(removed)
+    Ok(out)
+}
+
+/// Overwrite a regular, singly linked file with zeros in place, then unlink it.
+fn wipe(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|e| crate::error::io_ctx(e, "cannot open", path))?;
+    let m = f
+        .metadata()
+        .map_err(|e| crate::error::io_ctx(e, "cannot read", path))?;
+    if !m.is_file() || m.nlink() > 1 {
+        return Err(Error::denied(format!(
+            "{} is not a singly linked regular file",
+            path.display()
+        )));
+    }
+    let zeros = [0u8; 8192];
+    let mut left = m.len();
+    while left > 0 {
+        let n = left.min(zeros.len() as u64) as usize;
+        f.write_all(&zeros[..n])
+            .map_err(|e| crate::error::io_ctx(e, "cannot overwrite", path))?;
+        left -= n as u64;
+    }
+    let _ = f.sync_all();
+    std::fs::remove_file(path).map_err(|e| crate::error::io_ctx(e, "cannot remove", path))
+}
+
+fn forget(reg: &Registry, p: &str) -> Result<()> {
+    reg.conn
+        .execute("DELETE FROM generated_files WHERE path=?1", [p])?;
+    let _ = crate::audit::record(
+        reg,
+        &crate::audit::Actor::human(),
+        "env.clean",
+        None,
+        "ok",
+        serde_json::json!({"path": p}),
+    );
+    Ok(())
 }
 
 #[cfg(test)]

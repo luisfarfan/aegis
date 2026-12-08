@@ -521,6 +521,9 @@ pub enum EnvCmd {
     Clean {
         #[arg(long)]
         path: Option<PathBuf>,
+        /// Also remove files that changed since AEGIS wrote them
+        #[arg(long)]
+        force: bool,
         #[arg(long)]
         yes: bool,
     },
