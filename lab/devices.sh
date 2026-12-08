@@ -101,13 +101,13 @@ echo "== conflicts and versions" | tee -a "$LOG"
 C1b=$(canary); C1c=$(canary); printf '%s\n%s\n' "$C1b" "$C1c" >> "$OUT/canaries.txt"
 printf '%s' "$C1b" | mac secret put aegis://proxima/development/stripe/secret-key >/dev/null
 mac device export lenovo --out "$OUT/p2.age" >/dev/null
-lenovo --json device import "$OUT/p2.age" | jq -c '[.entries[] | {ref, action}]' | tee -a "$LOG" | grep -q '"update"' && ok "a newer value from the Mac updates Lenovo (no local change)"
+lenovo --json device import "$OUT/p2.age" | jq -c '[.entries[] | {ref, action}]' | tee -a "$LOG" | grep '"update"' >/dev/null && ok "a newer value from the Mac updates Lenovo (no local change)"
 # both sides change the same ref
 printf '%s' "$C1c" | mac secret put aegis://proxima/development/stripe/secret-key >/dev/null
 printf '%s' "$(canary)" | lenovo secret put aegis://proxima/development/stripe/secret-key >/dev/null
 mac device export lenovo --out "$OUT/p3.age" >/dev/null
 refused "a change on both devices is not applied silently" "conflicting" lenovo device import "$OUT/p3.age"
-lenovo --json device import "$OUT/p3.age" --prefer local | jq -c '[.entries[] | {ref, action}]' | tee -a "$LOG" | grep -q kept-local && ok "--prefer local keeps Lenovo's value"
+lenovo --json device import "$OUT/p3.age" --prefer local | jq -c '[.entries[] | {ref, action}]' | tee -a "$LOG" | grep kept-local >/dev/null && ok "--prefer local keeps Lenovo's value"
 mac device export lenovo --out "$OUT/p4.age" >/dev/null
 lenovo --json device import "$OUT/p4.age" --prefer incoming | jq -c '[.entries[] | {ref, action}]' | tee -a "$LOG" >/dev/null
 got=$(lenovo run --manifest "$OUT/app/aegis.yaml" --env development -- sh -c 'printf %s "$STRIPE_SECRET_KEY"' | sha)
@@ -119,7 +119,7 @@ echo "== the other direction is independent: Lenovo -> Mac" | tee -a "$LOG"
 C4=$(canary); echo "$C4" >> "$OUT/canaries.txt"
 printf '%s' "$C4" | lenovo secret put aegis://proxima/development/maps/key >/dev/null
 lenovo device export mac --only 'aegis://proxima/development/maps/*' --out "$OUT/l1.age" >/dev/null
-mac --json device import "$OUT/l1.age" | jq -c '[.entries[] | {ref, action}]' | tee -a "$LOG" | grep -q '"new"' && ok "Lenovo -> Mac with --only (sequence numbers per direction)"
+mac --json device import "$OUT/l1.age" | jq -c '[.entries[] | {ref, action}]' | tee -a "$LOG" | grep '"new"' >/dev/null && ok "Lenovo -> Mac with --only (sequence numbers per direction)"
 mac device ungrant lenovo 'aegis://proxima/development/*' >/dev/null
 mac device grant lenovo 'aegis://proxima/development/stripe/*' >/dev/null
 lenovo device export mac --out "$OUT/l2.age" >/dev/null
