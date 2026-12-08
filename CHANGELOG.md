@@ -13,6 +13,40 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+### Added
+
+- Typed values (ADR 0020): `generic`, `api_key`, `token`, `password`, `connection_string`,
+  `service_account_json`, `certificate`, `private_key`, `file`, each with a format check
+  that never quotes the value. Values of file-like types may be up to 1 MiB.
+- `as: file` in `aegis.yaml`. `aegis run` writes the value to a 0600 file in a 0700
+  directory, passes its path, and removes it when the process exits. Agent profiles refuse
+  it.
+- `aegis secret history|rollback|delete`, and `secret put --type --from-file`.
+- `aegis secret reveal`, TTY only.
+- `aegis secret copy`, which conceals the value from clipboard history and clears it after
+  30 s if it is still there.
+- Security notices (informational, never blocking):
+  - values shared between production and another environment;
+  - references holding the same value.
+- The owner plane (ADR 0019). A second gateway socket for the owner. Secure Enclave presence
+  keys sign Touch ID challenges. Owner sessions last 10 minutes. Value reads, value changes
+  and access widening each need a step-up signature bound to that request.
+  - `aegis owner init|register|keys|revoke|status|reveal|copy|put`.
+  - The `aegis-presence` helper on macOS.
+  - `aegis isolation setup --owner-user`.
+- Studio:
+  - works in separate-user mode through the owner plane;
+  - new secret, new value, show, copy (clipboard only), restore a version, delete;
+  - a type column.
+
+### Changed
+
+- Registry schema v4: `secret_type`, `destinations`, `generated_files`, `owner_keys`,
+  `owner_challenges`, `owner_sessions`. Existing registries migrate on open.
+- A restore also revokes owner presence keys and owner sessions.
+- The MCP `describe` tool adds `type`. It does not expose DEV/PROD notices, because they
+  would reveal to a development-scoped agent that a production value exists.
+
 ## [1.2.0] - 2026-12-07
 
 ### Added

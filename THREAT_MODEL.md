@@ -132,6 +132,15 @@ Legend: **M** = mitigated (control + test), **P** = partially mitigated, **O** =
 * The gateway supports HTTP header credentials (bearer, API key header, basic). Query
   string credentials (e.g. `?key=` for some Google APIs) are supported but discouraged
   because upstream access logs may record them.
+* **Owner-plane prompt spoofing (ADR 0019).** In separate-user mode an agent running as
+  the owner's UID can start the presence helper and make the owner see a genuine Touch ID
+  prompt. The custodian writes the prompt text and binds the signature to one exact request,
+  so the agent cannot change what the owner approves, only ask. Every check is audited. The
+  owner must refuse prompts they did not trigger.
+* **Revealed values are on screen.** Studio's Show puts a value in the webview for 30 s
+  because the owner asked to see it. Copy never does: the value goes from the custodian to
+  the clipboard, concealed from history and cleared after 1–300 s if still there. Screen
+  recording and clipboard managers that ignore the concealed type are outside the model.
 * No independent third-party audit has been performed. **AEGIS v1.0 is not certified for
   custody of critical production secrets** until such an audit happens.
 

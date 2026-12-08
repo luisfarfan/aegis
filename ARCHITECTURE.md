@@ -148,11 +148,19 @@ The CLI is a thin layer over aegis-core.
 
 - **Shell:** Tauri 2 with the `core:default` capability only. There are no shell, fs or http
   plugins, a strict CSP (no remote scripts, no `unsafe-eval`) and a frozen prototype.
-- **Backend surface:** the Rust side exposes a single `api(cmd, args)` command that dispatches
-  an allowlist of read operations to aegis-core, plus two state-reducing actions: revoke a
-  session and deny an access request. Both are audited "via studio". Approving access and
-  applying policy stay CLI-only, by design.
-- **Values:** there is no value-reveal command at all. Every value position renders a "seal".
+- **Backend surface:** three commands.
+  - `api(req)` takes the typed request enum `aegis_core::owner_api::Req`; anything else
+    fails to deserialize. Operations are audited "via studio" in local mode and "via
+    owner-plane" in separate-user mode.
+  - `studio_mode()` reports whether Studio runs on this user's own vault (local) or on the
+    custodian's owner plane (ADR 0019). In owner mode, a Touch ID signature opens a
+    10-minute session. Each value read, value change or access widening needs one more
+    signature, bound to that request.
+  - `copy_secret(ref, version, clear_after)` puts a value on the clipboard without it
+    entering the webview.
+- **Values:** sealed everywhere by default. The owner can store (typed, pasted or from a
+  file), restore a version, delete, copy, and show. Show is the only request that returns a
+  value to the webview, and the page hides it after 30 s.
 - **Testing:** in development and in UI tests, the same frontend talks to a Vite middleware
   bridge that runs `aegis --json`. It is enabled only with `AEGIS_STUDIO_BRIDGE=1`.
 

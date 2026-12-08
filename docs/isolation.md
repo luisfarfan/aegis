@@ -91,7 +91,20 @@ The examples below use the macOS values.
   credentials never leave the custodian.
 - **Out of scope.** root, users with sudo to the custodian, and `CAP_SYS_PTRACE` are
   outside the model.
-- **Studio.** Studio is an admin tool. Run it as the custodian, not as the agent user.
+- **Studio and the owner plane (ADR 0019).** Studio runs as you and talks to the
+  custodian's owner socket (`/var/aegis-run/owner.sock`, Linux `/run/aegis/owner.sock`),
+  set up by `aegis isolation setup --owner-user <you>` (the default is the invoking user).
+  Run `aegis owner init` once: it creates a Secure Enclave key that needs Touch ID and
+  enrolls it with the custodian (one `sudo`).
+  - Your UID being on the owner list grants nothing by itself. Touch ID opens a 10-minute
+    session for metadata.
+  - Each request to show, copy or change a value, or to widen access, needs its own Touch ID
+    confirmation. That signature is bound to that exact request and used once.
+  - The prompt reads "AEGIS: <what the custodian is about to do>". **Refuse any prompt you
+    did not ask for.** An agent running as you can make the helper show a genuine prompt;
+    your refusal is what stops it. Every presence check is audited as `owner.presence`.
+  - Without a Secure Enclave there is no owner plane: use `aegis admin …` (sudo to the
+    custodian).
 - **Certification.** On Linux it uses real users in a container (`lab/isolation/run.sh`,
   23 checks, CI job `isolation`). On macOS the setup script exists, but running it
   requires an administrator, so macOS is **pending external certification**.
