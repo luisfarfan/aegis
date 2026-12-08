@@ -459,4 +459,21 @@ mod tests {
         }
         assert!(line("K", &SecretValue::new(vec![0xff, 0xfe])).is_err());
     }
+
+    proptest::proptest! {
+        /// Any text value survives `line` then `parse` unchanged, and stays on one line.
+        #[test]
+        fn any_text_round_trips(v in "\\PC*|[\\\\\"$`\n\r= #'a-z]{0,64}") {
+            let l = line("KEY_1", &SecretValue::from_str_value(&v)).unwrap();
+            proptest::prop_assert_eq!(l.matches('\n').count(), 1);
+            let back = parse(&l);
+            proptest::prop_assert_eq!(back["KEY_1"].as_str(), v.as_str());
+        }
+
+        /// `parse` never panics on arbitrary file contents.
+        #[test]
+        fn parse_never_panics(text in "\\PC*|[A-Z_=\"\\\\\n]{0,80}") {
+            let _ = parse(&text);
+        }
+    }
 }
