@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-studio-mode"
+description = "Enables the studio_mode command without any pre-configured scope."
+commands.allow = ["studio_mode"]
+
+[[permission]]
+identifier = "deny-studio-mode"
+description = "Denies the studio_mode command without any pre-configured scope."
+commands.deny = ["studio_mode"]

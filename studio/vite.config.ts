@@ -61,6 +61,15 @@ const COMMANDS: Record<string, (q: Q) => Spec | string[]> = {
   profile_approve: (q) => ["profile", "approve", s(q.profile)!, "--project", s(q.project)!, ...opt("--env", q.environment), "--expect-sha256", s(q.sha256)!, "--yes"],
   profile_revoke: (q) => ["profile", "revoke", s(q.id)!],
   policy_apply: (q) => ["policy", "apply", s(q.path)!],
+  // Values: the bridge stores and manages versions but never returns a value (no
+  // secret_value: reveal and copy exist only in the desktop app).
+  secret_history: (q) => ["secret", "history", s(q.reference)!],
+  secret_put: (q) => ({
+    args: ["secret", "put", s(q.reference)!, ...opt("--type", q.secret_type), ...opt("--description", q.description)],
+    stdin: Buffer.from(String(q.value_b64), "base64").toString("utf8"),
+  }),
+  secret_rollback: (q) => ["secret", "rollback", s(q.reference)!, "--to", String(q.to), "--yes"],
+  secret_delete: (q) => ["secret", "delete", s(q.reference)!, ...(q.force ? ["--force"] : []), "--yes"],
   backup_create: (q) => {
     const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").replace(/\..*$/, "");
     const out = `${String(q.directory).replace(/\/$/, "")}/aegis-${stamp}.age`;

@@ -1,4 +1,5 @@
-import { transport } from "../api";
+import { useEffect, useState } from "react";
+import { type StudioMode, studioMode, transport } from "../api";
 import type { Nav } from "../App";
 import { Badge, Page, State, useApi } from "../ui";
 
@@ -11,6 +12,8 @@ const LABELS: Record<string, string> = {
 export function Health(_: { param: string; nav: Nav }) {
   const doctor = useApi<Check[]>({ cmd: "doctor" });
   const iso = doctor.data?.find((c) => c.name === "agent_isolation");
+  const [mode, setMode] = useState<StudioMode | null>(null);
+  useEffect(() => { studioMode().then(setMode).catch(() => setMode(null)); }, []);
   return (
     <Page title="Isolation & health" lede="Whether agents can reach the vault, and whether the installation is sound.">
       <State loading={doctor.loading} error={doctor.error}>
@@ -37,7 +40,11 @@ export function Health(_: { param: string; nav: Nav }) {
         </table>
       </State>
       <h2>About</h2>
-      <p className="muted">AEGIS Studio 1.1.0, connected through the {transport}. Studio has no command that returns a secret value, a session token or a provider credential.</p>
+      <p className="muted" data-testid="studio-mode">
+        AEGIS Studio, connected through the {transport}
+        {mode?.mode === "owner" ? <> to the custodian's owner plane ({mode.socket}). Touch ID opens a 10-minute session; showing, copying or changing a value asks again.</> : <> to your own vault.</>}{" "}
+        Studio returns a value only when you ask to show one; copies go to the clipboard without passing through this window. It never returns a session token or a provider credential.
+      </p>
     </Page>
   );
 }
