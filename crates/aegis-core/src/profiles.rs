@@ -166,6 +166,15 @@ pub fn snapshot(
         {
             continue;
         }
+        if e.as_file {
+            // Agent runs receive variables over the gateway socket; a file the agent-side
+            // runner would have to create and remove is not part of the 2.0 protocol.
+            return Err(Error::unsupported(format!(
+                "{}: `as: file` entries are not available to agent profiles",
+                e.key
+            ))
+            .with_hint("drop the key from the profile with `keys:`, or run it as a human"));
+        }
         let entry = match &e.resolution {
             Resolution::Value { value } | Resolution::Default { value } => MappedEntry {
                 key: e.key.clone(),

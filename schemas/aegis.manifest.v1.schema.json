@@ -52,6 +52,7 @@
         "default": { "$ref": "#/$defs/scalar" },
         "alias": { "$ref": "#/$defs/key" },
         "type": { "enum": ["string", "url", "integer", "boolean", "port", "json"] },
+        "as": { "enum": ["env", "file"] },
         "description": { "type": "string" },
         "environments": { "type": "object", "additionalProperties": { "$ref": "#/$defs/source" } }
       },
