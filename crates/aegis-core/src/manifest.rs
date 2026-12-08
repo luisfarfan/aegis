@@ -91,10 +91,21 @@ pub struct Entry {
     pub alias: Option<String>,
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     pub value_type: Option<ValueType>,
+    /// `file`: `aegis run` writes the value to a private file for the run and sets the
+    /// variable to its path (ADR 0020). Default: the value itself.
+    #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+    pub inject_as: Option<InjectAs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environments: Option<BTreeMap<String, Source>>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InjectAs {
+    Env,
+    File,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -581,6 +592,8 @@ pub struct ResolvedEntry {
     pub key: String,
     pub required: bool,
     pub value_type: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub as_file: bool,
     pub resolution: Resolution,
     pub origin: String,
     pub via_alias: Option<String>,
@@ -810,6 +823,7 @@ fn resolve_inner(
             key: key.clone(),
             required,
             value_type: e.value_type.map(|t| t.as_str().to_string()),
+            as_file: e.inject_as == Some(InjectAs::File),
             resolution: res,
             origin: origin.clone(),
             via_alias: None,

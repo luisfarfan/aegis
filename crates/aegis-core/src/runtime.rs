@@ -56,8 +56,13 @@ pub struct RunPlan {
     pub skipped_brokered: Vec<String>,
     pub skipped_optional_missing: Vec<String>,
     pub inherited: Vec<String>,
+    /// Keys injected as a path to a private file holding the value (`as: file`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub as_files: Vec<String>,
     #[serde(skip)]
     vars: Vec<(String, SecretValue)>,
+    #[serde(skip)]
+    files: Vec<(String, SecretValue)>,
 }
 
 /// Guard against agents using `aegis run` to read credentials (spec §15).
@@ -99,7 +104,9 @@ pub fn plan(
         skipped_brokered: vec![],
         skipped_optional_missing: vec![],
         inherited: vec![],
+        as_files: vec![],
         vars: vec![],
+        files: vec![],
     };
     for e in &resolved.entries {
         if let Some(k) = &keys
@@ -124,6 +131,13 @@ pub fn plan(
                 continue;
             }
         };
+        if e.as_file {
+            // Any bytes: the child reads the file, nothing goes through the environment.
+            plan.injected.push(e.key.clone());
+            plan.as_files.push(e.key.clone());
+            plan.files.push((e.key.clone(), value));
+            continue;
+        }
         let s = value
             .expose_str()
             .ok_or_else(|| Error::invalid(format!("{}: value is not valid UTF-8", e.key)))?;
@@ -166,7 +180,9 @@ pub fn plan_snapshot(
         skipped_brokered: vec![],
         skipped_optional_missing: vec![],
         inherited: vec![],
+        as_files: vec![],
         vars: vec![],
+        files: vec![],
     };
     for e in &p.mapping {
         let value = match (&e.value, &e.reference) {
@@ -219,6 +235,11 @@ impl RunPlan {
     pub fn into_vars(self) -> Vec<(String, SecretValue)> {
         self.vars
     }
+    /// Whether the run needs files that must be removed when the command exits, so the
+    /// caller has to supervise instead of `exec`.
+    pub fn needs_cleanup(&self) -> bool {
+        !self.files.is_empty()
+    }
     pub fn from_parts(
         project: String,
         environment: String,
@@ -237,12 +258,92 @@ impl RunPlan {
             skipped_brokered: vec![],
             skipped_optional_missing: vec![],
             inherited,
+            as_files: vec![],
             vars,
+            files: vec![],
         }
     }
 }
 
-fn build_command(plan: &RunPlan, argv: &[String]) -> Result<std::process::Command> {
+/// The private files of one run: a 0700 directory with one 0600 file per `as: file` key.
+/// Dropping it overwrites and removes them.
+pub struct RunFiles {
+    dir: Option<std::path::PathBuf>,
+    paths: Vec<(String, std::path::PathBuf)>,
+}
+
+impl RunFiles {
+    fn create(files: &[(String, SecretValue)]) -> Result<Self> {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        if files.is_empty() {
+            return Ok(Self {
+                dir: None,
+                paths: vec![],
+            });
+        }
+        let dir = std::env::temp_dir().join(format!("aegis-run-{}", uuid::Uuid::new_v4()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| crate::error::io_ctx(e, "cannot create", &dir))?;
+        let mut out = Self {
+            dir: Some(dir.clone()),
+            paths: vec![],
+        };
+        for (i, (key, v)) in files.iter().enumerate() {
+            // The key names a variable, not a path: never use it in the file name.
+            let p = dir.join(format!("{i}.secret"));
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&p)
+                .map_err(|e| crate::error::io_ctx(e, "cannot create", &p))?;
+            out.paths.push((key.clone(), p.clone()));
+            f.write_all(v.expose())
+                .and_then(|_| f.sync_all())
+                .map_err(|e| crate::error::io_ctx(e, "cannot write", &p))?;
+        }
+        Ok(out)
+    }
+
+    pub fn paths(&self) -> &[(String, std::path::PathBuf)] {
+        &self.paths
+    }
+}
+
+impl Drop for RunFiles {
+    fn drop(&mut self) {
+        use std::io::Write;
+        for (_, p) in &self.paths {
+            if let Ok(m) = std::fs::symlink_metadata(p)
+                && m.is_file()
+            {
+                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(p) {
+                    let _ = f.write_all(&vec![0u8; m.len() as usize]);
+                    let _ = f.sync_all();
+                }
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        if let Some(d) = &self.dir {
+            let _ = std::fs::remove_dir(d);
+        }
+    }
+}
+
+fn build_command(plan: &RunPlan, argv: &[String]) -> Result<(std::process::Command, RunFiles)> {
+    let files = RunFiles::create(&plan.files)?;
+    let mut cmd = build_env_command(plan, argv)?;
+    for (k, p) in files.paths() {
+        cmd.env(k, p);
+    }
+    Ok((cmd, files))
+}
+
+fn build_env_command(plan: &RunPlan, argv: &[String]) -> Result<std::process::Command> {
     let (prog, args) = argv
         .split_first()
         .ok_or_else(|| Error::invalid("no command given"))?;
@@ -267,7 +368,12 @@ fn build_command(plan: &RunPlan, argv: &[String]) -> Result<std::process::Comman
 pub fn exec(plan: RunPlan, argv: &[String]) -> Result<std::convert::Infallible> {
     use std::os::unix::process::CommandExt;
     crate::paths::set_no_core_dumps();
-    let mut cmd = build_command(&plan, argv)?;
+    if plan.needs_cleanup() {
+        return Err(Error::internal(
+            "a run with `as: file` entries must be supervised, not exec'd",
+        ));
+    }
+    let mut cmd = build_env_command(&plan, argv)?;
     drop(plan);
     let e = cmd.exec();
     Err(Error::new(
@@ -278,7 +384,7 @@ pub fn exec(plan: RunPlan, argv: &[String]) -> Result<std::convert::Infallible> 
 
 /// Spawn and wait (used by tests and by callers that must outlive the child).
 pub fn spawn_wait(plan: RunPlan, argv: &[String]) -> Result<i32> {
-    let mut cmd = build_command(&plan, argv)?;
+    let (mut cmd, _files) = build_command(&plan, argv)?;
     drop(plan);
     let status = cmd.status().map_err(|e| {
         Error::new(
@@ -312,7 +418,7 @@ extern "C" fn forward_signal(sig: libc::c_int) {
 pub fn supervise(plan: RunPlan, argv: &[String]) -> Result<i32> {
     use std::os::unix::process::ExitStatusExt;
     crate::paths::set_no_core_dumps();
-    let mut cmd = build_command(&plan, argv)?;
+    let (mut cmd, _files) = build_command(&plan, argv)?;
     drop(plan);
     let mut child = cmd.spawn().map_err(|e| {
         Error::new(
@@ -349,6 +455,57 @@ pub fn supervise(plan: RunPlan, argv: &[String]) -> Result<i32> {
 mod tests {
     use super::*;
     use crate::manifest::resolve;
+
+    #[test]
+    fn as_file_entries_get_a_private_file_removed_after_the_run() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("aegis.yaml");
+        std::fs::write(
+            &p,
+            "version: 1\nproject: app\nconfiguration:\n  GOOGLE_APPLICATION_CREDENTIALS: {ref: aegis://app/dev/sa, access: runtime, as: file}\n",
+        )
+        .unwrap();
+        let r = resolve(&p, None).unwrap();
+        // Binary and multiline content survives byte for byte.
+        let bytes = b"{\"type\":\"service_account\"}\n\x00\xffAEGIS-CANARY-file01".to_vec();
+        let b2 = bytes.clone();
+        let plan = plan(&r, None, move |_| Ok(SecretValue::new(b2.clone()))).unwrap();
+        assert_eq!(plan.as_files, vec!["GOOGLE_APPLICATION_CREDENTIALS"]);
+        assert!(plan.needs_cleanup());
+        assert!(!serde_json::to_string(&plan).unwrap().contains("CANARY"));
+        let out = t.path().join("out");
+        let script = format!(
+            "cp \"$GOOGLE_APPLICATION_CREDENTIALS\" {o}.copy; stat -f %Lp \"$GOOGLE_APPLICATION_CREDENTIALS\" > {o}.mode 2>/dev/null || stat -c %a \"$GOOGLE_APPLICATION_CREDENTIALS\" > {o}.mode; echo \"$GOOGLE_APPLICATION_CREDENTIALS\" > {o}.path",
+            o = out.display()
+        );
+        let code = spawn_wait(plan, &["/bin/sh".into(), "-c".into(), script]).unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(std::fs::read(out.with_extension("copy")).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read_to_string(out.with_extension("mode"))
+                .unwrap()
+                .trim(),
+            "600"
+        );
+        let path = std::fs::read_to_string(out.with_extension("path")).unwrap();
+        let path = std::path::Path::new(path.trim());
+        assert!(!path.exists(), "the file is removed when the run ends");
+        assert!(!path.parent().unwrap().exists(), "and so is its directory");
+    }
+
+    #[test]
+    fn exec_refuses_runs_that_need_cleanup() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("aegis.yaml");
+        std::fs::write(
+            &p,
+            "version: 1\nproject: app\nconfiguration:\n  K: {ref: aegis://app/dev/k, access: runtime, as: file}\n",
+        )
+        .unwrap();
+        let r = resolve(&p, None).unwrap();
+        let plan = plan(&r, None, |_| Ok(SecretValue::from_str_value("x"))).unwrap();
+        assert!(exec(plan, &["/usr/bin/true".into()]).is_err());
+    }
 
     #[test]
     fn run_injects_only_authorized() {

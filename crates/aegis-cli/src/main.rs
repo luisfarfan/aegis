@@ -1127,12 +1127,15 @@ fn finish_run(
                     p.skipped_optional_missing.join(", ")
                 );
             }
+            if !p.as_files.is_empty() {
+                println!("as files: {}", p.as_files.join(", "));
+            }
             println!("inherited: {}", p.inherited.join(", "));
         })?;
         return Ok(0);
     }
     drop(vault);
-    if !leases.is_empty() {
+    if !leases.is_empty() || plan.needs_cleanup() {
         // Dynamic credentials: stay alive until the command exits, then revoke them.
         let code = aegis_core::runtime::supervise(plan, argv);
         let n = leases.count();
