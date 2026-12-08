@@ -198,6 +198,22 @@ pub fn put_typed(
             (reg.conn.last_insert_rowid(), vid)
         }
     };
+    // Storing the value a ref already holds (same type) is a no-op: imports and migrations
+    // can be repeated without piling up identical versions.
+    let current: Option<(Option<i64>, Option<String>, Option<String>)> = reg
+        .conn
+        .query_row(
+            "SELECT current_version, fingerprint, secret_type FROM secrets WHERE id=?1",
+            [id],
+            |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)),
+        )
+        .optional()?;
+    if let Some((Some(v), Some(cur_fp), cur_ty)) = current
+        && cur_fp == fp
+        && cur_ty.as_deref().unwrap_or(SecretType::default().as_str()) == ty.as_str()
+    {
+        return Ok((get(reg, &uri)?, v as u32));
+    }
     let version = vault.put(&vault_id, value)?;
     reg.conn.execute(
         "INSERT INTO secret_versions(secret_id, version, created_at, fingerprint, source) VALUES(?1,?2,?3,?4,?5)",

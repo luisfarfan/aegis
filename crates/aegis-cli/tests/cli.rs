@@ -365,10 +365,17 @@ fn secret_put_from_stdin_and_list() {
             .write_stdin(format!("{CANARY}\n")),
     );
     assert_eq!(r["version"], 1);
+    // the same value again (the trailing newline is not part of it): no new version
     let r = ok_json(
         aegis(&l)
             .args(["secret", "put", "aegis://acme/staging/api/token"])
             .write_stdin(CANARY),
+    );
+    assert_eq!(r["version"], 1);
+    let r = ok_json(
+        aegis(&l)
+            .args(["secret", "put", "aegis://acme/staging/api/token"])
+            .write_stdin(format!("{CANARY}-2")),
     );
     assert_eq!(r["version"], 2);
     let ls = ok_json(aegis(&l).args(["secret", "list"]));
