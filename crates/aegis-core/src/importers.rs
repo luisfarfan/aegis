@@ -333,4 +333,34 @@ mod tests {
         assert_eq!(slug("my server"), "my-server");
         assert_eq!(slug("Authorization"), "authorization");
     }
+
+    proptest::proptest! {
+        /// Hostile configuration text never panics, and an error never echoes the input.
+        #[test]
+        fn mcp_parser_hostile_input(text in "\\PC{0,200}|[{}\\[\\]\":,a-z$ ]{0,200}", toml in proptest::bool::ANY) {
+            let dir = tempfile::tempdir().unwrap();
+            let f = dir.path().join(if toml { "c.toml" } else { "c.json" });
+            std::fs::write(&f, &text).unwrap();
+            if let Err(e) = preview_mcp(&f, "ns", "development") {
+                let msg = e.to_string();
+                if text.trim().len() > 8 {
+                    proptest::prop_assert!(!msg.contains(text.trim()));
+                }
+            }
+        }
+
+        /// Any byte sequence gets a type; detection never panics.
+        #[test]
+        fn file_type_any_bytes(b in proptest::collection::vec(proptest::num::u8::ANY, 0..512)) {
+            let _ = detect_file_type(&b);
+        }
+    }
+
+    #[test]
+    fn mcp_deep_nesting_is_refused_not_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("deep.json");
+        std::fs::write(&f, "[".repeat(100_000)).unwrap();
+        assert!(preview_mcp(&f, "ns", "development").is_err());
+    }
 }
