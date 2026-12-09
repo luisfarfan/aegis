@@ -70,7 +70,8 @@ scripts/package-studio.sh
 open "studio/target/bundle/AEGIS Studio.app"
 ```
 
-Studio reads the same `AEGIS_HOME` as the CLI. It is unsigned (see above).
+Studio reads the same `AEGIS_HOME` as the CLI. The script signs it ad hoc (no Developer ID,
+not notarized); `--no-sign` skips even that.
 
 ## First run
 
