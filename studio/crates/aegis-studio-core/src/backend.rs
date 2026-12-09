@@ -119,11 +119,14 @@ impl Backend for Live {
                     client.logout();
                 }
                 let r = client.request(req, &sign);
-                // "End session" pressed while this request waited: end it now.
+                self.session.store(client.logged_in(), Ordering::SeqCst);
+                // "End session" pressed while this request waited: end it now. Checked after
+                // the store above, so a press at any point leaves `session` false: end_session
+                // raises `logout` before it clears `session`.
                 if self.logout.swap(false, Ordering::SeqCst) {
                     client.logout();
+                    self.session.store(false, Ordering::SeqCst);
                 }
-                self.session.store(client.logged_in(), Ordering::SeqCst);
                 r
             }
         }
@@ -131,24 +134,33 @@ impl Backend for Live {
 
     fn mode(&self) -> ModeInfo {
         match detect() {
-            Ok(Mode::Owner(socket)) => ModeInfo::Owner {
-                socket,
-                session: self.session.load(Ordering::SeqCst),
-            },
+            Ok(Mode::Owner(socket)) => self.owner_info(socket),
             _ => ModeInfo::Local,
         }
     }
 
     fn end_session(&self) {
+        // Raise `logout` first, then clear `session` (see `call`).
+        self.logout.store(true, Ordering::SeqCst);
         self.session.store(false, Ordering::SeqCst);
-        // Never wait for a request in flight (it may be waiting for Touch ID).
-        match self.owner.try_lock() {
-            Ok(mut g) => {
-                if let Some(c) = g.as_mut() {
-                    c.logout();
-                }
+        // Never wait for a request in flight (it may be waiting for Touch ID): it ends the
+        // session itself when it returns.
+        if let Ok(mut g) = self.owner.try_lock() {
+            self.logout.store(false, Ordering::SeqCst);
+            if let Some(c) = g.as_mut() {
+                c.logout();
             }
-            Err(_) => self.logout.store(true, Ordering::SeqCst),
+        }
+    }
+}
+
+impl Live {
+    /// What the status bar shows in owner mode. Runs on the UI thread, so it reads the
+    /// session flag and never the owner client a request may be holding.
+    fn owner_info(&self, socket: PathBuf) -> ModeInfo {
+        ModeInfo::Owner {
+            socket,
+            session: self.session.load(Ordering::SeqCst),
         }
     }
 }
@@ -227,5 +239,38 @@ mod tests {
             "the logout is queued for the request"
         );
         t.join().unwrap();
+    }
+
+    #[test]
+    fn the_status_never_waits_for_a_request() {
+        let live = std::sync::Arc::new(Live::default());
+        live.session.store(true, Ordering::SeqCst);
+        let (held, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let l2 = live.clone();
+        let t = std::thread::spawn(move || {
+            let _g = l2.owner.lock().unwrap();
+            held.0.send(()).unwrap();
+            release.1.recv().unwrap();
+        });
+        held.1.recv().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let l3 = live.clone();
+        std::thread::spawn(move || tx.send(l3.owner_info(PathBuf::from("owner.sock"))).unwrap());
+        let info = rx.recv_timeout(std::time::Duration::from_millis(500));
+        release.0.send(()).unwrap();
+        t.join().unwrap();
+        match info {
+            Ok(ModeInfo::Owner { session, .. }) => assert!(session),
+            other => panic!("the status waited for the request in flight: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ending_the_session_while_idle_leaves_nothing_pending() {
+        let live = Live::default();
+        live.session.store(true, Ordering::SeqCst);
+        live.end_session();
+        assert!(!live.session.load(Ordering::SeqCst));
+        assert!(!live.logout.load(Ordering::SeqCst));
     }
 }
