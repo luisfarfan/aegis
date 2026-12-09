@@ -25,6 +25,8 @@ pub struct PutSheet {
     description: Entity<InputState>,
     file: Option<PathBuf>,
     error: Option<SharedString>,
+    /// A Store in flight: a second click must not store a second version.
+    storing: bool,
 }
 
 pub fn open(
@@ -65,9 +67,11 @@ pub fn open(
             description: input("optional", "", window, cx),
             file: None,
             error: None,
+            storing: false,
         }
     });
-    sheets::show(title, 600., view, window, cx);
+    let secret = view.read(cx).value.clone();
+    sheets::show_clearing(title, 600., view, secret, window, cx);
 }
 
 impl PutSheet {
@@ -156,9 +160,9 @@ impl Render for PutSheet {
             body = body.child(
                 Field::new(
                     "Value",
-                    prism_ui::kit::Input::new(&self.value).mask_toggle(),
+                    prism_ui::kit::Input::new(&self.value),
                 )
-                .description("Hidden while you type. Studio keeps no copy once stored."),
+                .description("Hidden while you type, and never shown: check it where it comes from. Studio keeps no copy once stored."),
             );
         }
         if self.fixed.is_none() {
@@ -175,7 +179,7 @@ impl Render for PutSheet {
         body.child(sheets::footer(
             "put-go",
             "Store",
-            ready,
+            ready && !self.storing,
             false,
             move |_, window, cx| {
                 let Some(r) = me.upgrade() else { return };
@@ -191,13 +195,17 @@ impl Render for PutSheet {
                         t.fixed.is_some(),
                     )
                 };
-                let new = match &file {
-                    Some(f) => NewValue::from_file(f),
-                    None => NewValue::from_text(&value_state.read(cx).value()),
+                if r.read(cx).storing {
+                    return;
+                }
+                // Typed text is encoded here and leaves the input at once. A file is read on
+                // a background thread with the request (it may be on a slow disk).
+                let typed = match &file {
+                    Some(_) => None,
+                    None => Some(NewValue::from_text(&value_state.read(cx).value())),
                 };
-                // The typed text leaves the input as soon as it is encoded.
                 value_state.update(cx, |st, cx| st.set_value("", window, cx));
-                let new = match new {
+                let typed = match typed.transpose() {
                     Ok(n) => n,
                     Err(e) => {
                         r.update(cx, |t, cx| {
@@ -207,6 +215,11 @@ impl Render for PutSheet {
                         return;
                     }
                 };
+                r.update(cx, |t, cx| {
+                    t.storing = true;
+                    t.error = None;
+                    cx.notify();
+                });
                 let Some(st) = studio.upgrade() else { return };
                 let backend = st.read(cx).backend.clone();
                 st.update(cx, |s, cx| {
@@ -219,9 +232,14 @@ impl Render for PutSheet {
                     .spawn(cx, async move |cx| {
                         let r2 = reference.clone();
                         let res = cx
-                            .background_spawn(
-                                async move { new.put(&*backend, &r2, kind, description) },
-                            )
+                            .background_spawn(async move {
+                                let new = match (typed, file) {
+                                    (Some(n), _) => n,
+                                    (None, Some(f)) => NewValue::from_file(&f)?,
+                                    (None, None) => return Err("nothing to store".to_string()),
+                                };
+                                new.put(&*backend, &r2, kind, description)
+                            })
                             .await;
                         let _ = studio2.update_in(cx, |s, window, cx| {
                             s.busy = None;
@@ -247,6 +265,7 @@ impl Render for PutSheet {
                                 }
                                 Err(e) => {
                                     let _ = me2.update(cx, |t, cx| {
+                                        t.storing = false;
                                         t.error = Some(e.into());
                                         cx.notify();
                                     });

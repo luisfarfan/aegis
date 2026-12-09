@@ -14,7 +14,8 @@ use prism_ui::prelude::*;
 use serde_json::Value;
 use std::rc::Rc;
 
-type Build = Rc<dyn Fn(&str) -> Result<Req, String>>;
+/// Builds the request from the chosen path. It may read the file, so it runs off the UI thread.
+type Build = std::sync::Arc<dyn Fn(&str) -> Result<Req, String> + Send + Sync>;
 type Then = Rc<dyn Fn(&mut Studio, Value, &mut Window, &mut Context<Studio>)>;
 
 pub struct PathSheet {
@@ -43,7 +44,7 @@ pub struct Spec {
 
 pub fn open(
     spec: Spec,
-    build: impl Fn(&str) -> Result<Req, String> + 'static,
+    build: impl Fn(&str) -> Result<Req, String> + Send + Sync + 'static,
     then: impl Fn(&mut Studio, Value, &mut Window, &mut Context<Studio>) + 'static,
     window: &mut Window,
     cx: &mut Context<Studio>,
@@ -67,7 +68,7 @@ pub fn open(
         ok: spec.ok.into(),
         directory: spec.directory,
         destructive: spec.destructive,
-        build: Rc::new(build),
+        build: std::sync::Arc::new(build),
         then: Rc::new(then),
         error: None,
     });
@@ -143,26 +144,33 @@ impl Render for PathSheet {
                             return;
                         }
                     };
-                    match build(&p) {
-                        Ok(req) => {
-                            let then = then.clone();
-                            sheets::submit(
-                                &studio,
-                                "Working",
-                                req,
-                                ok.clone(),
-                                move |s, v, w, cx| then(s, v, w, cx),
-                                window,
-                                cx,
-                            )
-                        }
-                        Err(e) => {
-                            let _ = me.update(cx, |t, cx| {
-                                t.error = Some(e.into());
-                                cx.notify();
+                    let (build, then, ok, studio, me) = (
+                        build.clone(),
+                        then.clone(),
+                        ok.clone(),
+                        studio.clone(),
+                        me.clone(),
+                    );
+                    window
+                        .spawn(cx, async move |cx| {
+                            let built = cx.background_spawn(async move { build(&p) }).await;
+                            let _ = me.update_in(cx, |t, window, cx| match built {
+                                Ok(req) => sheets::submit(
+                                    &studio,
+                                    "Working",
+                                    req,
+                                    ok,
+                                    move |s, v, w, cx| then(s, v, w, cx),
+                                    window,
+                                    cx,
+                                ),
+                                Err(e) => {
+                                    t.error = Some(e.into());
+                                    cx.notify();
+                                }
                             });
-                        }
-                    }
+                        })
+                        .detach();
                 },
             ))
     }

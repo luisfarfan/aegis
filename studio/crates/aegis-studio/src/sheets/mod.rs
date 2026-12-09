@@ -39,6 +39,29 @@ pub fn show<V: Render + 'static>(
     });
 }
 
+/// Open `view` in a dialog and empty `secret` however the dialog closes (Store, Cancel, the
+/// close button, Escape or a click outside), so a typed value does not outlive the sheet.
+pub fn show_clearing<V: Render + 'static>(
+    title: impl Into<SharedString>,
+    width: f32,
+    view: Entity<V>,
+    secret: Entity<InputState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title: SharedString = title.into();
+    window.open_dialog(cx, move |d, _, _| {
+        let secret = secret.clone();
+        d.title(Text::headline(title.clone()))
+            .width(px(width))
+            .overlay_closable(true)
+            .on_close(move |_, window, cx| {
+                secret.update(cx, |st, cx| st.set_value("", window, cx));
+            })
+            .child(view.clone())
+    });
+}
+
 /// A text input with a placeholder and an initial value.
 pub fn input<T: 'static>(
     placeholder: &str,
