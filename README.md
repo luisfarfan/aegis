@@ -41,7 +41,7 @@ them. **AEGIS assumes neither.**
 | ▶️ **Run** | `aegis run -- npm start` injects exactly the right variables into one process. It uses no shell, and the parent environment does not leak. |
 | 🤖 **Broker** | Agents call APIs over **MCP**. The AEGIS gateway adds the credential, blocks SSRF, and scrubs any echo of the key. **The agent never receives it.** |
 | ⚖️ **Govern** | Deny-by-default policy, short revocable sessions, human approval per operation, and a hash-chained audit log. |
-| 💻 **Studio** | A native desktop app (Tauri) to do all of this visually. It never shows a value. |
+| 💻 **Studio** | A native desktop app (Rust, GPUI and PRISM UI, no WebView) to do all of this visually. Values stay sealed unless you ask to see one. |
 
 ## 🔄 How it works
 
@@ -161,7 +161,7 @@ with the real **Claude Code** and **Codex** clients.
 </table>
 
 ```bash
-cd studio && npm ci && npx tauri build --bundles app    # builds AEGIS Studio.app
+scripts/package-studio.sh    # builds studio/target/bundle/AEGIS Studio.app (native, Metal)
 ```
 
 ## ⚡ Performance
@@ -201,7 +201,7 @@ lab, with CI covering Linux, macOS, real OS-user isolation, providers, Studio an
 
 ## 🛠️ Build from source
 
-Requires Rust ≥ 1.94, and Node ≥ 20 for Studio.
+Requires Rust ≥ 1.94 (Studio pins its own toolchain in `studio/rust-toolchain.toml`).
 
 ```bash
 cargo build --release -p aegis-cli --features aws      # → target/release/aegis
