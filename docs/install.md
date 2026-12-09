@@ -5,7 +5,7 @@
 - macOS 13+ (Apple silicon) or Linux (glibc 2.36+, x86_64 or aarch64).
 - Optional: `gitleaks` (`aegis scan --gitleaks`) and `sops` (to use a value linked from a
   SOPS file).
-- For building: Rust ≥ 1.94; Node ≥ 20 for Studio.
+- For building: Rust ≥ 1.94 (Studio pins its own toolchain in `studio/rust-toolchain.toml`).
 
 ## From a release archive
 
@@ -42,8 +42,9 @@ by digest). On macOS, `scripts/package.sh` with the toolchain of `rust-toolchain
 
 macOS binaries are **not code-signed or notarized**. Gatekeeper may block one that a browser
 downloaded: clear the quarantine attribute after verifying it
-(`xattr -d com.apple.quarantine ./aegis`), or build from source. Studio is not part of the
-release; build it from source (below).
+(`xattr -d com.apple.quarantine ./aegis`), or build from source. The macOS release also
+attaches `AEGIS-Studio-<version>-aarch64-apple-darwin.app.zip`, ad hoc signed only: after
+verifying it, clear its quarantine the same way (`xattr -dr com.apple.quarantine "AEGIS Studio.app"`).
 
 ## From source
 
@@ -65,8 +66,8 @@ scripts/build-linux.sh test     # full test suite on Linux
 ## AEGIS Studio (desktop)
 
 ```bash
-cd studio && npm ci && npx tauri build --bundles app
-open "src-tauri/target/release/bundle/macos/AEGIS Studio.app"
+scripts/package-studio.sh
+open "studio/target/bundle/AEGIS Studio.app"
 ```
 
 Studio reads the same `AEGIS_HOME` as the CLI. It is unsigned (see above).

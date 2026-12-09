@@ -10,7 +10,6 @@ yanked = "deny"
 # Reviewed 2026-12-05; re-check on every release (docs/certification.md).
 ignore = [
   { id = "RUSTSEC-2026-0374", reason = "basic-toml: build-time i18n config parsing inside age; no untrusted input" },
-  { id = "RUSTSEC-2026-0441", reason = "pin-utils: transitive via the AWS SDK (optional `aws` feature); macro-only crate" },
   { id = "RUSTSEC-2026-0370", reason = "zvariant: Linux Secret Service keyring backend (keyring crate); awaiting upstream migration" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names: same as zvariant" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: same as zvariant" },
@@ -22,13 +21,13 @@ ignore = [
   # - crypto_box, which pulls it in, uses only x-only X25519 for GitHub's sealed box, which
   #   the advisory states is unaffected.
   # Drop this entry when crypto_box moves to curve25519-dalek 5 with the fix.
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend: nightly-only in 4.1.3; AEGIS builds on stable and uses x-only X25519 (unaffected)" },
   # Through GPUI / GPUI Kit (reviewed 2026-12-09). Unmaintained notices, no vulnerability, no
   # drop-in upgrade available to an application; re-check when gpui-kit moves.
   { id = "RUSTSEC-2024-0384", reason = "instant: via gpui-base (GPUI Kit); timing shim, no untrusted input" },
   { id = "RUSTSEC-2024-0436", reason = "paste: via gpui-component; compile-time macro only" },
   { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile: via gpui-kit-assets' HTTP client; Studio loads no remote assets" },
   { id = "RUSTSEC-2026-0192", reason = "ttf-parser: via cosmic-text (GPUI text); parses only bundled and system fonts" },
-  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend: nightly-only in 4.1.3; AEGIS builds on stable and uses x-only X25519 (unaffected)" },
 ]
 
 [licenses]
