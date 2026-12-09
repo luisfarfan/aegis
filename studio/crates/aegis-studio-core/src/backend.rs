@@ -16,6 +16,7 @@ use aegis_core::paths::AegisHome;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type R = Result<Value, String>;
 
@@ -63,9 +64,17 @@ pub fn send(b: &dyn Backend, req: Req) -> R {
 }
 
 /// The real planes.
+///
+/// The owner client is locked for a whole request, Touch ID included. `mode` and
+/// `end_session` run on the UI thread, so they never take that lock: they read and set the
+/// atomics below instead.
 #[derive(Default)]
 pub struct Live {
     owner: Mutex<Option<OwnerClient>>,
+    /// Whether the owner session was open after the last request.
+    session: AtomicBool,
+    /// End the session before the next request (set while a request holds the lock).
+    logout: AtomicBool,
 }
 
 enum Mode {
@@ -106,30 +115,40 @@ impl Backend for Live {
                     .lock()
                     .map_err(|_| "internal error".to_string())?;
                 let client = guard.get_or_insert_with(|| OwnerClient::new(socket));
-                client.request(req, &sign)
+                if self.logout.swap(false, Ordering::SeqCst) {
+                    client.logout();
+                }
+                let r = client.request(req, &sign);
+                // "End session" pressed while this request waited: end it now.
+                if self.logout.swap(false, Ordering::SeqCst) {
+                    client.logout();
+                }
+                self.session.store(client.logged_in(), Ordering::SeqCst);
+                r
             }
         }
     }
 
     fn mode(&self) -> ModeInfo {
         match detect() {
-            Ok(Mode::Owner(socket)) => {
-                let session = self
-                    .owner
-                    .lock()
-                    .map(|g| g.as_ref().is_some_and(|c| c.logged_in()))
-                    .unwrap_or(false);
-                ModeInfo::Owner { socket, session }
-            }
+            Ok(Mode::Owner(socket)) => ModeInfo::Owner {
+                socket,
+                session: self.session.load(Ordering::SeqCst),
+            },
             _ => ModeInfo::Local,
         }
     }
 
     fn end_session(&self) {
-        if let Ok(mut g) = self.owner.lock()
-            && let Some(c) = g.as_mut()
-        {
-            c.logout();
+        self.session.store(false, Ordering::SeqCst);
+        // Never wait for a request in flight (it may be waiting for Touch ID).
+        match self.owner.try_lock() {
+            Ok(mut g) => {
+                if let Some(c) = g.as_mut() {
+                    c.logout();
+                }
+            }
+            Err(_) => self.logout.store(true, Ordering::SeqCst),
         }
     }
 }
@@ -176,5 +195,37 @@ mod tests {
     fn other_requests_pass_unchanged() {
         let v = send(&Echo, Req::Overview {}).unwrap();
         assert_eq!(v["cmd"], "overview");
+    }
+
+    #[test]
+    fn ending_the_session_never_waits_for_a_request() {
+        // A request in flight holds the owner client, possibly for a Touch ID prompt.
+        let live = std::sync::Arc::new(Live::default());
+        live.session.store(true, Ordering::SeqCst);
+        let (held, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let l2 = live.clone();
+        let t = std::thread::spawn(move || {
+            let _g = l2.owner.lock().unwrap();
+            held.0.send(()).unwrap();
+            release.1.recv().unwrap();
+        });
+        held.1.recv().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let l3 = live.clone();
+        std::thread::spawn(move || {
+            l3.end_session();
+            done_tx.send(()).unwrap();
+        });
+        let returned = done_rx
+            .recv_timeout(std::time::Duration::from_millis(500))
+            .is_ok();
+        release.0.send(()).unwrap();
+        assert!(returned, "end_session waited for the request in flight");
+        assert!(!live.session.load(Ordering::SeqCst));
+        assert!(
+            live.logout.load(Ordering::SeqCst),
+            "the logout is queued for the request"
+        );
+        t.join().unwrap();
     }
 }
