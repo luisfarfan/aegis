@@ -1,6 +1,6 @@
 # ADR 0008 — AEGIS Studio: Tauri 2 + React + TypeScript (Vite), no local HTTP API
 
-Status: accepted · 2026-12-05
+Status: superseded by ADR 0022 (2.2) · accepted 2026-12-05
 
 ## Decision
 Tauri 2 shell calling `aegis-core` through typed `#[tauri::command]`s. Frontend: React 19 +
