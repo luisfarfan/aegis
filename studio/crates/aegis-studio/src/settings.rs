@@ -16,8 +16,12 @@ pub struct Prefs {
     pub clear_after: Option<u64>,
 }
 
-/// `AEGIS_STUDIO_CONFIG` (tests), else the platform's configuration folder.
+/// `AEGIS_STUDIO_CONFIG`, else the platform's configuration folder. Unit tests never
+/// read or write one.
 pub fn path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
     if let Some(p) = std::env::var_os("AEGIS_STUDIO_CONFIG").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(p));
     }
