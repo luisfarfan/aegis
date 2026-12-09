@@ -116,6 +116,10 @@ jobs:
         with:
           manifest-path: studio-tauri/src-tauri/Cargo.toml
           command: check advisories bans licenses sources
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: studio/Cargo.toml
+          command: check advisories bans licenses sources
       - name: gitleaks (full history + working tree)
         run: |
           set -euo pipefail
@@ -164,6 +168,35 @@ jobs:
       - name: native app build (unsigned, no bundle upload)
         working-directory: studio-tauri
         run: npx tauri build --bundles app --ci
+
+  studio-native:
+    name: studio (native, GPUI + PRISM)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain (studio/rust-toolchain.toml)
+        working-directory: studio
+        run: |
+          for i in 1 2 3 4 5; do rustup toolchain install && break; echo "retry $i"; sleep $((i * 10)); done
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: studio
+      - name: format and lint (both renderers)
+        working-directory: studio
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy -p aegis-studio --all-targets --locked --no-default-features --features gpui-fast -- -D warnings
+      - name: contract, canary, headless walk and parity
+        working-directory: studio
+        run: cargo test --workspace --locked
+      - name: graph layout budget (800 edges)
+        working-directory: studio
+        run: cargo test --release -p aegis-studio --locked layout_time -- --ignored --nocapture
+      - name: app bundle (unsigned)
+        run: scripts/package-studio.sh --no-sign
 
   owner-plane:
     name: owner plane (macOS, presence-signed requests end to end)
