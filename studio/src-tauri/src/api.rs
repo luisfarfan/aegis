@@ -83,7 +83,9 @@ pub async fn api(req: Req) -> R {
     // A profile's values are for the process that runs its command (`aegis owner run`),
     // never for the webview.
     if matches!(req, Req::ProfileRun { .. }) {
-        return Err("run profiles with `aegis owner run`: their values never reach the webview".into());
+        return Err(
+            "run profiles with `aegis owner run`: their values never reach the webview".into(),
+        );
     }
     tauri::async_runtime::spawn_blocking(move || run(req))
         .await
