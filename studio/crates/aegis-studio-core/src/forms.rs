@@ -20,17 +20,22 @@ pub fn namespace_for(project: Option<&str>) -> String {
     }
 }
 
-/// Environment guessed from a dotenv file name (`.env.prod` → production).
-pub fn environment_for(file: &str) -> &'static str {
+/// Environment guessed from a dotenv file name, as Studio 2.1.0 did: `.env.dev`/`.env.local`
+/// → development, `.env.prod` → production, `.env.stage` → staging, `.env.<other>` → other,
+/// `.env` → development.
+pub fn environment_for(file: &str) -> String {
     let name = file.rsplit('/').next().unwrap_or(file).to_lowercase();
-    let suffix = name
-        .strip_prefix(".env")
+    let suffix: String = name
+        .strip_prefix(".env.")
         .unwrap_or("")
-        .trim_start_matches('.');
-    match suffix {
-        s if s.starts_with("prod") => "production",
-        s if s.starts_with("stag") => "staging",
-        _ => "development",
+        .chars()
+        .take_while(|c| c.is_ascii_lowercase())
+        .collect();
+    match suffix.as_str() {
+        "" | "dev" | "local" => "development".into(),
+        "prod" => "production".into(),
+        "stage" => "staging".into(),
+        other => other.into(),
     }
 }
 
@@ -140,8 +145,10 @@ mod tests {
     fn environments() {
         assert_eq!(environment_for("/x/.env.prod"), "production");
         assert_eq!(environment_for("/x/.env.production"), "production");
+        assert_eq!(environment_for(".env.stage"), "staging");
         assert_eq!(environment_for(".env.staging"), "staging");
         assert_eq!(environment_for(".env.local"), "development");
+        assert_eq!(environment_for(".env.test"), "test");
         assert_eq!(environment_for(".env"), "development");
         assert!(is_dotenv("/a/.env.dev") && !is_dotenv("/a/config.yaml"));
     }
