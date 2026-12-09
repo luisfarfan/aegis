@@ -355,7 +355,14 @@ impl Render for GraphCanvas {
                 layout.edges.len()
             )
         };
-        let l2 = layout.clone();
+        let scene = Scene {
+            layout,
+            colors,
+            neighbours,
+            hover,
+            focused,
+            font,
+        };
         let painter = canvas(
             move |b, _, _| {
                 bounds_cell.set(b);
@@ -365,144 +372,9 @@ impl Render for GraphCanvas {
                 let (zoom, pan) = if fitted {
                     (zoom, pan)
                 } else {
-                    GraphCanvas::fit(&l2, b)
+                    GraphCanvas::fit(&scene.layout, b)
                 };
-                let cxp = f32::from(b.origin.x) + f32::from(b.size.width) / 2.0 + pan.0;
-                let cyp = f32::from(b.origin.y) + f32::from(b.size.height) / 2.0 + pan.1;
-                let at = |p: (f32, f32)| point(px(cxp + p.0 * zoom), px(cyp + p.1 * zoom));
-                window.paint_quad(quad(
-                    b,
-                    px(12.),
-                    colors.surface_sunken.hsla(),
-                    px(if focus_visible { 2. } else { 1. }),
-                    if focus_visible {
-                        colors.focus_ring.hsla()
-                    } else {
-                        colors.border.hsla()
-                    },
-                    BorderStyle::Solid,
-                ));
-                window.with_content_mask(
-                    Some(prism_ui::gpui::ContentMask { bounds: b }),
-                    |window| {
-                        // Edges: four batches (solid/dashed × normal/dimmed).
-                        let edge = colors.border_strong.hsla();
-                        for (inferred, dim) in
-                            [(false, true), (true, true), (false, false), (true, false)]
-                        {
-                            let mut pb = PathBuilder::stroke(px(1.2));
-                            if inferred {
-                                pb = pb.dash_array(&[px(4.), px(3.)]);
-                            }
-                            let mut any = false;
-                            for e in l2.edges.iter().filter(|e| e.inferred == inferred) {
-                                let is_dim = neighbours
-                                    .as_ref()
-                                    .is_some_and(|n| !(n.contains(&e.a) && n.contains(&e.b)));
-                                if is_dim != dim {
-                                    continue;
-                                }
-                                pb.move_to(at(l2.pos[e.a]));
-                                pb.line_to(at(l2.pos[e.b]));
-                                any = true;
-                            }
-                            if any && let Ok(path) = pb.build() {
-                                window.paint_path(
-                                    path,
-                                    if dim {
-                                        edge.opacity(0.15)
-                                    } else {
-                                        edge.opacity(0.7)
-                                    },
-                                );
-                            }
-                        }
-                        // Nodes.
-                        for (i, n) in l2.nodes.iter().enumerate() {
-                            let r =
-                                if n.kind == "project" { 9. } else { 6. } * zoom.clamp(0.6, 1.6);
-                            let dim = neighbours.as_ref().is_some_and(|s| !s.contains(&i));
-                            let p = at(l2.pos[i]);
-                            let fill = node_color(&n.kind, &colors);
-                            let ring = Some(i) == focused || Some(i) == hover;
-                            window.paint_quad(quad(
-                                Bounds::new(
-                                    point(p.x - px(r), p.y - px(r)),
-                                    size(px(2. * r), px(2. * r)),
-                                ),
-                                px(r),
-                                if dim { fill.opacity(0.25) } else { fill },
-                                px(if ring { 2.5 } else { 1. }),
-                                if ring {
-                                    colors.focus_ring.hsla()
-                                } else {
-                                    colors.surface.hsla()
-                                },
-                                BorderStyle::Solid,
-                            ));
-                        }
-                        // Labels: projects, references and services, plus the hovered or
-                        // focused node's neighbourhood. Greedy: a label that would overlap one
-                        // already drawn is skipped, except the hovered/focused node's own.
-                        let mut order: Vec<usize> = (0..l2.nodes.len()).collect();
-                        order.sort_by_key(|i| {
-                            (
-                                Some(*i) != hover,
-                                Some(*i) != focused,
-                                l2.nodes[*i].kind != "project",
-                            )
-                        });
-                        let mut taken: Vec<(f32, f32, f32, f32)> = vec![];
-                        for i in order {
-                            let n = &l2.nodes[i];
-                            let near = neighbours.as_ref().is_some_and(|s| s.contains(&i));
-                            let always =
-                                matches!(n.kind.as_str(), "project" | "secret" | "service")
-                                    && (zoom > 0.25 || n.kind == "project");
-                            if !(always || near)
-                                || n.label.is_empty()
-                                || (neighbours.is_some() && !near)
-                            {
-                                continue;
-                            }
-                            let text: SharedString = n.label.clone().into();
-                            let color = if Some(i) == hover {
-                                colors.text.hsla()
-                            } else {
-                                colors.text_secondary.hsla()
-                            };
-                            let run = TextRun {
-                                len: text.len(),
-                                font: font.clone(),
-                                color,
-                                background_color: None,
-                                underline: None,
-                                strikethrough: None,
-                            };
-                            let line = window.text_system().shape_line(text, px(11.), &[run], None);
-                            let p = at(l2.pos[i]);
-                            let (x, y) = (f32::from(p.x) + 12., f32::from(p.y) - 7.);
-                            let rect = (x, y, x + f32::from(line.width), y + 14.);
-                            let must = Some(i) == hover || Some(i) == focused;
-                            if !must
-                                && taken.iter().any(|t| {
-                                    rect.0 < t.2 && t.0 < rect.2 && rect.1 < t.3 && t.1 < rect.3
-                                })
-                            {
-                                continue;
-                            }
-                            taken.push(rect);
-                            let _ = line.paint(
-                                point(px(x), px(y)),
-                                px(14.),
-                                TextAlign::Left,
-                                None,
-                                window,
-                                cx,
-                            );
-                        }
-                    },
-                );
+                scene.paint(b, zoom, pan, focus_visible, window, cx);
             },
         )
         .size_full();
@@ -513,64 +385,10 @@ impl Render for GraphCanvas {
             .size_full()
             .relative()
             .on_key_down(cx.listener(Self::on_key))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|c, ev: &MouseDownEvent, window, cx| {
-                    window.focus(&c.focus, cx);
-                    c.materialize();
-                    let p = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    c.drag = Some(match c.hit(p) {
-                        Some(ix) => Drag::Node { ix, moved: false },
-                        None => Drag::Pan {
-                            from: p,
-                            pan0: c.pan,
-                        },
-                    });
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(|c, ev: &MouseMoveEvent, _, cx| {
-                let p = (f32::from(ev.position.x), f32::from(ev.position.y));
-                match &mut c.drag {
-                    Some(Drag::Pan { from, pan0 }) if ev.dragging() => {
-                        c.pan = (pan0.0 + p.0 - from.0, pan0.1 + p.1 - from.1);
-                        cx.notify();
-                    }
-                    Some(Drag::Node { ix, moved }) if ev.dragging() => {
-                        *moved = true;
-                        let ix = *ix;
-                        let w = c.to_world(p);
-                        if let Some(l) = c.layout.as_mut() {
-                            Rc::make_mut(l).pos[ix] = w;
-                        }
-                        cx.notify();
-                    }
-                    _ => {
-                        let h = c.hit(p);
-                        if h != c.hover {
-                            c.hover = h;
-                            cx.notify();
-                        }
-                    }
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|c, _: &MouseUpEvent, _, cx| {
-                    if let Some(Drag::Node { ix, moved: false }) = c.drag.take() {
-                        c.focused = Some(ix);
-                        c.open(ix, cx);
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_scroll(cx.listener(|c, ev: &ScrollEvent, _, cx| {
-                let d = f32::from(ev.delta.pixel_delta(px(16.)).y);
-                if d != 0.0 {
-                    c.zoom_by((1.0 + d / 400.0).clamp(0.5, 1.5));
-                    cx.notify();
-                }
-            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_down))
+            .on_mouse_move(cx.listener(Self::on_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_up))
+            .on_scroll(cx.listener(Self::on_wheel))
             .child(painter)
             .child(
                 div()
@@ -579,38 +397,280 @@ impl Render for GraphCanvas {
                     .left(px(12.))
                     .child(Text::caption(label)),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(8.))
-                    .right(px(8.))
-                    .flex()
-                    .gap(px(4.))
-                    .child(
-                        IconButton::new("g-in", IconName::ZoomIn, "Zoom in").on_click(cx.listener(
-                            |c, _, _, cx| {
-                                c.zoom_by(1.25);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        IconButton::new("g-out", IconName::ZoomOut, "Zoom out").on_click(
-                            cx.listener(|c, _, _, cx| {
-                                c.zoom_by(0.8);
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        IconButton::new("g-fit", IconName::Maximize, "Fit").on_click(cx.listener(
-                            |c, _, _, cx| {
-                                c.fitted = false;
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
+            .child(Self::controls(cx))
             .into_any_element()
+    }
+}
+
+impl GraphCanvas {
+    fn on_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.materialize();
+        let p = (f32::from(ev.position.x), f32::from(ev.position.y));
+        self.drag = Some(match self.hit(p) {
+            Some(ix) => Drag::Node { ix, moved: false },
+            None => Drag::Pan {
+                from: p,
+                pan0: self.pan,
+            },
+        });
+        cx.notify();
+    }
+
+    fn on_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let p = (f32::from(ev.position.x), f32::from(ev.position.y));
+        match &mut self.drag {
+            Some(Drag::Pan { from, pan0 }) if ev.dragging() => {
+                self.pan = (pan0.0 + p.0 - from.0, pan0.1 + p.1 - from.1);
+                cx.notify();
+            }
+            Some(Drag::Node { ix, moved }) if ev.dragging() => {
+                *moved = true;
+                let ix = *ix;
+                let w = self.to_world(p);
+                if let Some(l) = self.layout.as_mut() {
+                    Rc::make_mut(l).pos[ix] = w;
+                }
+                cx.notify();
+            }
+            _ => {
+                let h = self.hit(p);
+                if h != self.hover {
+                    self.hover = h;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn on_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Drag::Node { ix, moved: false }) = self.drag.take() {
+            self.focused = Some(ix);
+            self.open(ix, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_wheel(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let d = f32::from(ev.delta.pixel_delta(px(16.)).y);
+        if d != 0.0 {
+            self.zoom_by((1.0 + d / 400.0).clamp(0.5, 1.5));
+            cx.notify();
+        }
+    }
+
+    /// Zoom in, zoom out and fit, top right.
+    fn controls(cx: &mut Context<Self>) -> impl IntoElement {
+        let zoom = |id: &'static str,
+                    icon: IconName,
+                    label: &'static str,
+                    f: f32,
+                    cx: &mut Context<Self>| {
+            IconButton::new(id, icon, label).on_click(cx.listener(move |c, _, _, cx| {
+                c.zoom_by(f);
+                cx.notify();
+            }))
+        };
+        div()
+            .absolute()
+            .top(px(8.))
+            .right(px(8.))
+            .flex()
+            .gap(px(4.))
+            .child(zoom("g-in", IconName::ZoomIn, "Zoom in", 1.25, cx))
+            .child(zoom("g-out", IconName::ZoomOut, "Zoom out", 0.8, cx))
+            .child(
+                IconButton::new("g-fit", IconName::Maximize, "Fit").on_click(cx.listener(
+                    |c, _, _, cx| {
+                        c.fitted = false;
+                        cx.notify();
+                    },
+                )),
+            )
+    }
+}
+
+/// What one frame of the graph paints, captured from the canvas state.
+struct Scene {
+    layout: Rc<Layout>,
+    colors: prism_ui::tokens::SemanticColors,
+    /// The hovered or focused node and its neighbours; everything else is dimmed.
+    neighbours: Option<HashSet<usize>>,
+    hover: Option<usize>,
+    focused: Option<usize>,
+    font: prism_ui::gpui::Font,
+}
+
+/// Screen position of a world point.
+#[derive(Clone, Copy)]
+struct View {
+    cx: f32,
+    cy: f32,
+    zoom: f32,
+}
+
+impl View {
+    fn at(&self, p: (f32, f32)) -> prism_ui::gpui::Point<Pixels> {
+        point(px(self.cx + p.0 * self.zoom), px(self.cy + p.1 * self.zoom))
+    }
+}
+
+impl Scene {
+    fn paint(
+        &self,
+        b: Bounds<Pixels>,
+        zoom: f32,
+        pan: (f32, f32),
+        focus_visible: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let v = View {
+            cx: f32::from(b.origin.x) + f32::from(b.size.width) / 2.0 + pan.0,
+            cy: f32::from(b.origin.y) + f32::from(b.size.height) / 2.0 + pan.1,
+            zoom,
+        };
+        let c = &self.colors;
+        window.paint_quad(quad(
+            b,
+            px(12.),
+            c.surface_sunken.hsla(),
+            px(if focus_visible { 2. } else { 1. }),
+            if focus_visible {
+                c.focus_ring.hsla()
+            } else {
+                c.border.hsla()
+            },
+            BorderStyle::Solid,
+        ));
+        window.with_content_mask(Some(prism_ui::gpui::ContentMask { bounds: b }), |window| {
+            self.edges(v, window);
+            self.nodes(v, window);
+            self.labels(v, window, cx);
+        });
+    }
+
+    fn dimmed(&self, i: usize) -> bool {
+        self.neighbours.as_ref().is_some_and(|n| !n.contains(&i))
+    }
+
+    /// Four batches: solid/dashed × normal/dimmed.
+    fn edges(&self, v: View, window: &mut Window) {
+        let l = &self.layout;
+        let edge = self.colors.border_strong.hsla();
+        for (inferred, dim) in [(false, true), (true, true), (false, false), (true, false)] {
+            let mut pb = PathBuilder::stroke(px(1.2));
+            if inferred {
+                pb = pb.dash_array(&[px(4.), px(3.)]);
+            }
+            let mut any = false;
+            for e in l.edges.iter().filter(|e| e.inferred == inferred) {
+                if (self.dimmed(e.a) || self.dimmed(e.b)) != dim {
+                    continue;
+                }
+                pb.move_to(v.at(l.pos[e.a]));
+                pb.line_to(v.at(l.pos[e.b]));
+                any = true;
+            }
+            if any && let Ok(path) = pb.build() {
+                window.paint_path(path, edge.opacity(if dim { 0.15 } else { 0.7 }));
+            }
+        }
+    }
+
+    fn nodes(&self, v: View, window: &mut Window) {
+        let c = &self.colors;
+        for (i, n) in self.layout.nodes.iter().enumerate() {
+            let r = if n.kind == "project" { 9. } else { 6. } * v.zoom.clamp(0.6, 1.6);
+            let p = v.at(self.layout.pos[i]);
+            let fill = node_color(&n.kind, c);
+            let ring = Some(i) == self.focused || Some(i) == self.hover;
+            window.paint_quad(quad(
+                Bounds::new(
+                    point(p.x - px(r), p.y - px(r)),
+                    size(px(2. * r), px(2. * r)),
+                ),
+                px(r),
+                if self.dimmed(i) {
+                    fill.opacity(0.25)
+                } else {
+                    fill
+                },
+                px(if ring { 2.5 } else { 1. }),
+                if ring {
+                    c.focus_ring.hsla()
+                } else {
+                    c.surface.hsla()
+                },
+                BorderStyle::Solid,
+            ));
+        }
+    }
+
+    /// Whether node `i` gets a label at this zoom: projects, references and services, plus
+    /// the hovered or focused node's neighbourhood (and only it, while there is one).
+    fn labelled(&self, i: usize, zoom: f32) -> bool {
+        let n = &self.layout.nodes[i];
+        if n.label.is_empty() {
+            return false;
+        }
+        match &self.neighbours {
+            Some(near) => near.contains(&i),
+            None => {
+                matches!(n.kind.as_str(), "project" | "secret" | "service")
+                    && (zoom > 0.25 || n.kind == "project")
+            }
+        }
+    }
+
+    /// Greedy: a label that would overlap one already drawn is skipped, except the hovered
+    /// or focused node's own, which are placed first.
+    fn labels(&self, v: View, window: &mut Window, cx: &mut App) {
+        let l = &self.layout;
+        let mut order: Vec<usize> = (0..l.nodes.len()).collect();
+        order.sort_by_key(|i| {
+            (
+                Some(*i) != self.hover,
+                Some(*i) != self.focused,
+                l.nodes[*i].kind != "project",
+            )
+        });
+        let mut taken: Vec<(f32, f32, f32, f32)> = vec![];
+        for i in order.into_iter().filter(|i| self.labelled(*i, v.zoom)) {
+            let text: SharedString = l.nodes[i].label.clone().into();
+            let color = if Some(i) == self.hover {
+                self.colors.text.hsla()
+            } else {
+                self.colors.text_secondary.hsla()
+            };
+            let run = TextRun {
+                len: text.len(),
+                font: self.font.clone(),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = window.text_system().shape_line(text, px(11.), &[run], None);
+            let p = v.at(l.pos[i]);
+            let (x, y) = (f32::from(p.x) + 12., f32::from(p.y) - 7.);
+            let rect = (x, y, x + f32::from(line.width), y + 14.);
+            let must = Some(i) == self.hover || Some(i) == self.focused;
+            let overlaps = |t: &(f32, f32, f32, f32)| {
+                rect.0 < t.2 && t.0 < rect.2 && rect.1 < t.3 && t.1 < rect.3
+            };
+            if !must && taken.iter().any(overlaps) {
+                continue;
+            }
+            taken.push(rect);
+            let _ = line.paint(
+                point(px(x), px(y)),
+                px(14.),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
     }
 }
