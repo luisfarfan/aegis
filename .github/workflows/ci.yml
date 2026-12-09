@@ -114,7 +114,7 @@ jobs:
           command: check advisories bans licenses sources
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
-          manifest-path: studio/src-tauri/Cargo.toml
+          manifest-path: studio-tauri/src-tauri/Cargo.toml
           command: check advisories bans licenses sources
       - name: gitleaks (full history + working tree)
         run: |
@@ -142,14 +142,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: studio/package-lock.json
+          cache-dependency-path: studio-tauri/package-lock.json
       - name: toolchain (rust-toolchain.toml)
         run: |
           for i in 1 2 3 4 5; do rustup toolchain install && break; echo "retry $i"; sleep $((i * 10)); done
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: studio/src-tauri
-      - working-directory: studio
+          workspaces: studio-tauri/src-tauri
+      - working-directory: studio-tauri
         run: |
           npm ci
           npm audit --audit-level=high
@@ -157,12 +157,12 @@ jobs:
           npm run build
       - name: tauri shell format and lint
         run: |
-          cargo fmt --manifest-path studio/src-tauri/Cargo.toml --check
-          cargo clippy --manifest-path studio/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+          cargo fmt --manifest-path studio-tauri/src-tauri/Cargo.toml --check
+          cargo clippy --manifest-path studio-tauri/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
       - name: tauri IPC certification (ACL, origin, typed surface, operational flows)
-        run: cargo test --manifest-path studio/src-tauri/Cargo.toml --locked
+        run: cargo test --manifest-path studio-tauri/src-tauri/Cargo.toml --locked
       - name: native app build (unsigned, no bundle upload)
-        working-directory: studio
+        working-directory: studio-tauri
         run: npx tauri build --bundles app --ci
 
   owner-plane:
@@ -194,7 +194,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: studio/package-lock.json
+          cache-dependency-path: studio-tauri/package-lock.json
       - name: system packages (Tauri on Linux, WebKitWebDriver, virtual display)
         run: |
           sudo apt-get update
@@ -206,9 +206,9 @@ jobs:
         with:
           workspaces: |
             . -> target
-            studio/src-tauri -> target
+            studio-tauri/src-tauri -> target
       - name: studio dependencies and browser
-        working-directory: studio
+        working-directory: studio-tauri
         run: |
           npm ci
           npx playwright install --with-deps chromium
@@ -217,9 +217,9 @@ jobs:
       - name: native app (debug, no bundle) and tauri-driver
         run: |
           cargo install tauri-driver --version 2.2.0 --locked
-          cd studio && npx tauri build --debug --no-bundle --ci
+          cd studio-tauri && npx tauri build --debug --no-bundle --ci
       - name: native certification through the real Tauri IPC
-        working-directory: studio
+        working-directory: studio-tauri
         env:
           AEGIS_HOME: ${{ github.workspace }}/lab/out/home
           AEGIS_BIN: ${{ github.workspace }}/target/release/aegis
