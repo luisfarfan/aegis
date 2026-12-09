@@ -3,8 +3,10 @@
 #
 #   scripts/package-studio.sh [--renderer gpui-pre|gpui-fast] [--no-sign] [--out DIR]
 #
-# Prints the path of "AEGIS Studio.app". Signing is ad hoc (codesign -s -) unless --no-sign;
-# release signing and notarization happen in release.yml. No network access beyond cargo.
+# Prints the path of "AEGIS Studio.app". Signing is ad hoc (codesign -s -) unless --no-sign.
+# Releases ship this ad hoc signed bundle, as 2.1.0 shipped Tauri's: there is no Developer ID
+# signing or notarization yet (docs/install.md tells users how to open it). No network access
+# beyond cargo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
