@@ -35,7 +35,7 @@ pub fn attach(view: &Entity<Studio>, window: &mut Window, cx: &mut prism_ui::gpu
             first.get().unwrap_or(0.0),
             ready_ms
         );
-        let _ = cx.update(|cx| cx.quit());
+        cx.update(|cx| cx.quit());
     })
     .detach();
 }

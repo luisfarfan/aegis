@@ -1,0 +1,49 @@
+# cargo-deny for the native Studio workspace (studio/). Same rules as ../deny.toml, plus the
+# notices that come with GPUI and GPUI Kit.
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+# Unmaintained-only notices with no maintained drop-in upgrade. None is a vulnerability.
+# Reviewed 2026-12-05; re-check on every release (docs/certification.md).
+ignore = [
+  { id = "RUSTSEC-2026-0374", reason = "basic-toml: build-time i18n config parsing inside age; no untrusted input" },
+  { id = "RUSTSEC-2026-0441", reason = "pin-utils: transitive via the AWS SDK (optional `aws` feature); macro-only crate" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant: Linux Secret Service keyring backend (keyring crate); awaiting upstream migration" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names: same as zvariant" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: same as zvariant" },
+  # The one vulnerability notice. Reviewed 2026-12-08: it does not reach AEGIS, and it has no
+  # fixed 4.x release.
+  # - curve25519-dalek 4.1.3 enables the AVX-512 backend only when compiled with nightly,
+  #   and AEGIS builds with the pinned stable toolchain (rust-toolchain.toml) and no
+  #   target-cpu flags.
+  # - crypto_box, which pulls it in, uses only x-only X25519 for GitHub's sealed box, which
+  #   the advisory states is unaffected.
+  # Drop this entry when crypto_box moves to curve25519-dalek 5 with the fix.
+  # Through GPUI / GPUI Kit (reviewed 2026-12-09). Unmaintained notices, no vulnerability, no
+  # drop-in upgrade available to an application; re-check when gpui-kit moves.
+  { id = "RUSTSEC-2024-0384", reason = "instant: via gpui-base (GPUI Kit); timing shim, no untrusted input" },
+  { id = "RUSTSEC-2024-0436", reason = "paste: via gpui-component; compile-time macro only" },
+  { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile: via gpui-kit-assets' HTTP client; Studio loads no remote assets" },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser: via cosmic-text (GPUI text); parses only bundled and system fonts" },
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend: nightly-only in 4.1.3; AEGIS builds on stable and uses x-only X25519 (unaffected)" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+  "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause",
+  "ISC", "Unicode-3.0", "Zlib", "CC0-1.0", "MPL-2.0", "CDLA-Permissive-2.0", "0BSD", "BSL-1.0",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -76,7 +76,7 @@ fn list(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) -> AnyEle
             Button::new("link-item", "Link a provider item…")
                 .ghost()
                 .icon(IconName::Link)
-                .on_click(Studio::click(cx, |s, w, cx| sheets::link::open(s, w, cx))),
+                .on_click(Studio::click(cx, sheets::link::open)),
         )
         .child(
             Button::new("new-secret", "New secret…")

@@ -356,4 +356,30 @@ mod tests {
         assert!(l.nodes.is_empty());
         assert_eq!(l.bounds(), (-1.0, -1.0, 1.0, 1.0));
     }
+
+    /// `cargo test --release -p aegis-studio layout_time -- --ignored --nocapture`:
+    /// layout time for the largest graph Studio draws (800 edges).
+    #[test]
+    #[ignore]
+    fn layout_time() {
+        let mut nodes = vec![];
+        let mut edges = vec![];
+        for i in 0..400 {
+            nodes.push(json!({ "id": format!("n{i}"), "kind": "name", "label": "" }));
+        }
+        for i in 0..800 {
+            let (a, b) = (i % 400, (i * 7 + 13) % 400);
+            edges.push(json!({ "source": format!("n{a}"), "target": format!("n{b}"), "rel": "uses", "confidence": "confirmed" }));
+        }
+        let g = json!({ "nodes": nodes, "edges": edges });
+        let mut times = vec![];
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let mut l = Layout::from_graph(&g, &[]);
+            l.settle();
+            times.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        times.sort_by(f64::total_cmp);
+        println!("{{\"graph_layout_800_edges_ms\":{:.1}}}", times[2]);
+    }
 }

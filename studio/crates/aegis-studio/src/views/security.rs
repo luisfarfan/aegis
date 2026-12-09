@@ -166,7 +166,7 @@ pub fn render(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) -> 
                 None => counts.push((a, 1)),
             }
         }
-        counts.sort_by(|a, b| b.1.cmp(&a.1));
+        counts.sort_by_key(|c| std::cmp::Reverse(c.1));
         for (a, _) in counts.into_iter().take(8) {
             let sel = s.view.audit_action.as_deref() == Some(a.as_str());
             let a2 = a.clone();

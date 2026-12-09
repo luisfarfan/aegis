@@ -184,7 +184,7 @@ pub fn render(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) -> 
     .icon(IconName::ScanSearch)
     .loading(s.scan.running)
     .disabled(s.scan.running || !has_roots)
-    .on_click(Studio::click(cx, |s, w, cx| start_scan(s, w, cx)));
+    .on_click(Studio::click(cx, start_scan));
     let mut parts = vec![div().child(scan_btn).into_any_element()];
     parts.extend(scan_card(s, cx));
     parts.push(ui::section(
@@ -198,7 +198,7 @@ pub fn render(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) -> 
         ),
         cx,
     ));
-    parts.push(s.with(Req::Roots {}, cx, |s, v, cx| roots(s, v, cx)));
+    parts.push(s.with(Req::Roots {}, cx, roots));
     parts.push(ui::section("Findings", None, cx));
     parts.push(s.with(Req::Findings {}, cx, |s, v, cx| findings(s, v, window, cx)));
     ui::page("Discovery", Some("The directories AEGIS may read, the scan that inventories them, and what the scan found.".into()), parts, cx)
