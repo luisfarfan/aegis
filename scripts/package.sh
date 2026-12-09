@@ -59,7 +59,7 @@ with open(f"{dist}/{name}.tar.gz", "wb") as raw:
 PY
 rm -rf "$d"
 
-APP="studio-tauri/src-tauri/target/release/bundle/macos/AEGIS Studio.app"
+APP="studio/target/bundle/AEGIS Studio.app" # scripts/package-studio.sh
 if [ -d "$APP" ]; then
   ditto -c -k --keepParent "$APP" "$DIST/AEGIS-Studio-$V-$TRIPLE.app.zip"
 fi
