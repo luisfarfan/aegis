@@ -30,8 +30,16 @@ const PARITY: &[(&str, &[&str])] = &[
         "P-05",
         &["toast(window, cx, Status::Success", "Status::Danger"],
     ),
-    ("P-06", &["fn confirm", "danger", "close_dialog"]),
-    ("P-07", &["busy"]),
+    (
+        "P-06",
+        &[
+            "confirm(",
+            "destructive",
+            "close_dialog",
+            "KeyBinding::new(\"escape\"",
+        ],
+    ),
+    ("P-07", &["s.busy = Some(", "s.busy = None", "storing"]),
     (
         "P-08",
         &["ModeInfo::Owner", "aegis-presence", "end_session"],
@@ -106,7 +114,7 @@ const PARITY: &[(&str, &[&str])] = &[
             "Req::DestRemove",
         ],
     ),
-    ("P-24", &["Req::SecretDelete", "force"]),
+    ("P-24", &["Req::SecretDelete", "force: consumers"]),
     ("P-25", &["fn variable", "Req::Describe"]),
     (
         "P-26",
