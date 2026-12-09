@@ -23,7 +23,8 @@ pub struct Revealed {
 }
 
 impl Revealed {
-    pub fn as_str(&self) -> &str {
+    /// The value itself. Its only caller in the app is the reveal card (a test checks).
+    pub fn expose_secret(&self) -> &str {
         &self.text
     }
     pub fn len(&self) -> usize {
@@ -179,7 +180,7 @@ mod tests {
         assert_eq!(
             reveal(&f, "aegis://a/development/b", None)
                 .unwrap()
-                .as_str(),
+                .expose_secret(),
             "AEGIS-CANARY-test"
         );
         let f = Fake(Mutex::default(), &[0xff, 0xfe, 0x00]);

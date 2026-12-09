@@ -482,7 +482,7 @@ fn revealed(shown: &sheets::reveal::Shown, cx: &mut Context<Studio>) -> AnyEleme
                     .p(px(sp.md))
                     .rounded(px(cx.prism().tokens().geometry.radius_md))
                     .bg(cx.prism().colors().surface_sunken.hsla())
-                    .child(Text::mono(val.as_str().to_string())),
+                    .child(Text::mono(val.expose_secret().to_string())),
             )
             .child(Text::caption(format!(
                 "Hidden in {} s · Esc hides it now.",

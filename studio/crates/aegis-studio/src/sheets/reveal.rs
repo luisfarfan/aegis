@@ -23,6 +23,24 @@ impl Shown {
     }
 }
 
+/// What the page shows for a fetched value, for `REVEAL_SECS`.
+pub fn show(reference: String, version: Option<u32>, value: Result<Revealed, String>) -> Shown {
+    Shown {
+        reference,
+        version,
+        value,
+        until: Instant::now() + Duration::from_secs(REVEAL_SECS),
+    }
+}
+
+/// Drop the value once its time is up. Returns whether one is still shown.
+pub fn expire(s: &mut Studio) -> bool {
+    if s.reveal.as_ref().is_some_and(|r| r.left() == 0) {
+        s.reveal = None;
+    }
+    s.reveal.is_some()
+}
+
 /// Ask, then fetch on a background thread (Touch ID on the owner plane), then show.
 pub fn ask(
     s: &mut Studio,
@@ -49,46 +67,69 @@ pub fn ask(
         move |window, cx| {
             let reference = reference.clone();
             let _ = this.update(cx, |s, cx| {
-                let backend = s.backend.clone();
-                s.busy = Some("Waiting for the value".into());
-                cx.spawn_in(window, async move |this, cx| {
-                    let r2 = reference.clone();
-                    let value = cx
-                        .background_spawn(async move { values::reveal(&*backend, &r2, version) })
-                        .await;
-                    let _ = this.update(cx, |s, cx| {
-                        s.busy = None;
-                        s.mode = s.backend.mode();
-                        s.reveal = Some(Shown {
-                            reference,
-                            version,
-                            value,
-                            until: Instant::now() + Duration::from_secs(REVEAL_SECS),
-                        });
-                        cx.notify();
-                    });
-                    // Tick the countdown, then drop the value.
-                    loop {
-                        cx.background_executor().timer(Duration::from_secs(1)).await;
-                        let alive = this
-                            .update(cx, |s, cx| {
-                                let expired = s.reveal.as_ref().is_some_and(|r| r.left() == 0);
-                                if expired {
-                                    s.reveal = None;
-                                }
-                                cx.notify();
-                                s.reveal.is_some()
-                            })
-                            .unwrap_or(false);
-                        if !alive {
-                            break;
-                        }
-                    }
-                })
-                .detach();
+                fetch_and_show(s, reference, version, window, cx)
             });
         },
     );
+}
+
+/// After the confirmation: fetch on a background thread (Touch ID on the owner plane), then
+/// show it, unless the window is no longer in front, and drop it when its time is up.
+pub fn fetch_and_show(
+    s: &mut Studio,
+    reference: String,
+    version: Option<u32>,
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+) {
+    let backend = s.backend.clone();
+    s.busy = Some("Waiting for the value".into());
+    cx.spawn_in(window, async move |this, cx| {
+        let r2 = reference.clone();
+        let value = cx
+            .background_spawn(async move { values::reveal(&*backend, &r2, version) })
+            .await;
+        let _ = this.update_in(cx, |s, window, cx| {
+            s.busy = None;
+            s.mode = s.backend.mode();
+            cx.notify();
+            // The owner left (Touch ID dialog, another app): the deactivation
+            // already happened, so never put the value on screen now.
+            if !window.is_window_active() {
+                drop(value);
+                toast(
+                    window,
+                    cx,
+                    Status::Info,
+                    "Not shown",
+                    Some(
+                        "Studio was not in front when the value arrived. Ask again to see it."
+                            .into(),
+                    ),
+                );
+                return;
+            }
+            // Escape must work even if nothing had keyboard focus.
+            if window.focused(cx).is_none() {
+                s.focus.focus(window, cx);
+            }
+            s.reveal = Some(show(reference, version, value));
+        });
+        // Tick the countdown, then drop the value.
+        loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let alive = this
+                .update(cx, |s, cx| {
+                    cx.notify();
+                    expire(s)
+                })
+                .unwrap_or(false);
+            if !alive {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 /// Copy a version's value to the clipboard on a background thread.
