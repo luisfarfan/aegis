@@ -94,7 +94,7 @@ pub fn render(s: &mut Studio, _window: &mut Window, cx: &mut Context<Studio>) ->
                             )
                             .child(Button::new(SharedString::from(format!("approve-{id}")), "Approve").primary().on_click(Studio::click(cx, move |s, w, cx| {
                                 let ttl = TTLS[*s.view.ttl.get(&id2).unwrap_or(&DEFAULT_TTL)].1;
-                                s.confirm_act("Approve this request?", consequence.clone(), "Approve", false, Req::RequestApprove { id: id2.clone(), ttl_secs: ttl }, "Approved.", |_, _, _, _| {}, w, cx)
+                                s.confirm_act(crate::app::Ask { title: ("Approve this request?").into(), consequence: (consequence.clone()).into(), button: ("Approve").into(), destructive: false }, Req::RequestApprove { id: id2.clone(), ttl_secs: ttl }, "Approved.", |_, _, _, _| {}, w, cx)
                             })))
                             .child(Button::new(SharedString::from(format!("deny-{id}")), "Deny").destructive().on_click(Studio::click(cx, move |s, w, cx| {
                                 s.act("Denying", Req::RequestDeny { id: id3.clone() }, "Denied.", |_, _, _, _| {}, w, cx)
@@ -146,17 +146,7 @@ pub fn render(s: &mut Studio, _window: &mut Window, cx: &mut Context<Studio>) ->
                     .child(div().w(px(sp.xxxl * 4.)).child(Text::secondary(ui::when(&x.s("expires_at")))))
                     .child(div().w(px(sp.xxxl * 2.)).children(active.then(|| {
                         Button::new(SharedString::from(format!("revoke-{id}")), "Revoke").ghost().small().on_click(Studio::click(cx, move |s, w, cx| {
-                            s.confirm_act(
-                                format!("Revoke {principal}'s session?"),
-                                "Every request with this session fails from now on, including approvals already granted to it. Upstream credentials are not rotated by this.",
-                                "Revoke now",
-                                true,
-                                Req::SessionRevoke { id: id.clone() },
-                                "Session revoked.",
-                                |_, _, _, _| {},
-                                w,
-                                cx,
-                            )
+                            s.confirm_act(crate::app::Ask { title: (format!("Revoke {principal}'s session?")).into(), consequence: ("Every request with this session fails from now on, including approvals already granted to it. Upstream credentials are not rotated by this.").into(), button: ("Revoke now").into(), destructive: true }, Req::SessionRevoke { id: id.clone() }, "Session revoked.", |_, _, _, _| {}, w, cx)
                         }))
                     })))
             }))
@@ -223,10 +213,15 @@ pub fn render(s: &mut Studio, _window: &mut Window, cx: &mut Context<Studio>) ->
                             .small()
                             .on_click(Studio::click(cx, move |s, w, cx| {
                                 s.confirm_act(
-                                    "Revoke this approval?",
-                                    format!("Agents can no longer run {c2} for {project}."),
-                                    "Revoke",
-                                    true,
+                                    crate::app::Ask {
+                                        title: ("Revoke this approval?").into(),
+                                        consequence: (format!(
+                                            "Agents can no longer run {c2} for {project}."
+                                        ))
+                                        .into(),
+                                        button: ("Revoke").into(),
+                                        destructive: true,
+                                    },
                                     Req::ProfileRevoke { id: id.clone() },
                                     "Approval revoked.",
                                     |_, _, _, _| {},

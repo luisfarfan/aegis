@@ -28,17 +28,23 @@ pub struct BindSheet {
     _subs: Vec<Subscription>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn open(
-    s: &mut Studio,
-    project: String,
-    name: String,
-    variable: String,
-    environments: Vec<String>,
-    worktrees: Vec<(String, String)>,
-    window: &mut Window,
-    cx: &mut Context<Studio>,
-) {
+/// The requirement a binding is for.
+pub struct BindTarget {
+    pub project: String,
+    pub name: String,
+    pub variable: String,
+    pub environments: Vec<String>,
+    pub worktrees: Vec<(String, String)>,
+}
+
+pub fn open(s: &mut Studio, target: BindTarget, window: &mut Window, cx: &mut Context<Studio>) {
+    let BindTarget {
+        project,
+        name,
+        variable,
+        environments,
+        worktrees,
+    } = target;
     let studio = cx.entity().downgrade();
     let backend = s.backend.clone();
     let view = cx.new(|cx| {

@@ -113,17 +113,7 @@ pub fn render(s: &mut Studio, _window: &mut Window, cx: &mut Context<Studio>) ->
                                 }, w, cx)
                             })))
                             .child(Button::new(SharedString::from(format!("remove-{name}")), "Remove").ghost().small().on_click(Studio::click(cx, move |s, w, cx| {
-                                s.confirm_act(
-                                    format!("Remove {n3}?"),
-                                    "AEGIS forgets this provider and its listed metadata. References linked to it stop resolving. Nothing changes in the provider itself.",
-                                    "Remove provider",
-                                    true,
-                                    Req::ProviderRemove { name: n3.clone() },
-                                    format!("Removed {n3}."),
-                                    |_, _, _, _| {},
-                                    w,
-                                    cx,
-                                )
+                                s.confirm_act(crate::app::Ask { title: (format!("Remove {n3}?")).into(), consequence: ("AEGIS forgets this provider and its listed metadata. References linked to it stop resolving. Nothing changes in the provider itself.").into(), button: ("Remove provider").into(), destructive: true }, Req::ProviderRemove { name: n3.clone() }, format!("Removed {n3}."), |_, _, _, _| {}, w, cx)
                             }))),
                     );
                 }
@@ -143,17 +133,7 @@ pub fn render(s: &mut Studio, _window: &mut Window, cx: &mut Context<Studio>) ->
             parts.push(
                 Banner::new(Status::Warning, format!("{outstanding} {} still outstanding, usually from a run that was killed.", if outstanding == 1 { "lease is" } else { "leases are" }))
                     .action(Button::new("revoke-leases", "Revoke outstanding").destructive().small().on_click(Studio::click(cx, |s, w, cx| {
-                        s.confirm_act(
-                            "Revoke outstanding leases?",
-                            "OpenBao revokes the credentials of these leases now. A process still using them loses access.",
-                            "Revoke",
-                            true,
-                            Req::LeasesRevoke {},
-                            "",
-                            |_, v, w, cx| toast(w, cx, Status::Success, format!("Revoked {}; {} could not be revoked.", v.n("revoked"), v.n("failed")), None),
-                            w,
-                            cx,
-                        )
+                        s.confirm_act(crate::app::Ask { title: ("Revoke outstanding leases?").into(), consequence: ("OpenBao revokes the credentials of these leases now. A process still using them loses access.").into(), button: ("Revoke").into(), destructive: true }, Req::LeasesRevoke {}, "", |_, v, w, cx| toast(w, cx, Status::Success, format!("Revoked {}; {} could not be revoked.", v.n("revoked"), v.n("failed")), None), w, cx)
                     })))
                     .into_any_element(),
             );

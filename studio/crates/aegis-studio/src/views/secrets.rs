@@ -144,17 +144,7 @@ fn list(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) -> AnyEle
                     .child(div().w(px(sp.xxxl * 4.)).child(Text::secondary(pr.clone())))
                     .child(div().flex_1().child(Text::caption(format!("since {}", ui::when(&sh.s("granted_at"))))))
                     .child(Button::new(SharedString::from(format!("unshare-{ns}-{pr}")), "Withdraw").ghost().small().destructive().on_click(Studio::click(cx, move |s, w, cx| {
-                        s.confirm_act(
-                            "Withdraw this share?",
-                            format!("Runs of {pr2} will no longer receive references of {ns2}. Agent profiles that use them stop working until you share again."),
-                            "Withdraw",
-                            true,
-                            Req::Unshare { namespace: ns2.clone(), project: pr2.clone() },
-                            "Share withdrawn.",
-                            |_, _, _, _| {},
-                            w,
-                            cx,
-                        )
+                        s.confirm_act(crate::app::Ask { title: ("Withdraw this share?").into(), consequence: (format!("Runs of {pr2} will no longer receive references of {ns2}. Agent profiles that use them stop working until you share again.")).into(), button: ("Withdraw").into(), destructive: true }, Req::Unshare { namespace: ns2.clone(), project: pr2.clone() }, "Share withdrawn.", |_, _, _, _| {}, w, cx)
                     })))
             }))
             .into_any_element()
@@ -219,8 +209,35 @@ fn detail_body(
         Slot::Ready(i) => i.list("consumers").len(),
         _ => 0,
     };
+    let mut parts = vec![header_actions(&r, in_vault, cx)];
+    // A value the owner asked to see, while it lasts.
+    if let Some(shown) = s.reveal.as_ref().filter(|x| x.reference == r) {
+        parts.push(revealed(shown, cx));
+    }
+    parts.push(facts(sec, cx));
+    parts.push(ui::section("Who depends on it", None, cx));
+    parts.push(dependents(impact, cx));
+    parts.extend(plaintext_copies(v, cx));
+    let services: Vec<String> = v
+        .list("services")
+        .iter()
+        .filter_map(|x| x.as_str().map(str::to_string))
+        .collect();
+    if !services.is_empty() {
+        parts.push(ui::section("Brokered services", None, cx));
+        parts.push(Text::new(services.join(", ")).into_any_element());
+    }
+    parts.push(ui::section("Versions", None, cx));
+    parts.push(versions(v, &r, in_vault, current, cx));
+    parts.push(destinations(s, &r, &sec.s("environment"), window, cx));
+    parts.extend(delete(v, &r, in_vault, consumers, cx));
+    stack(sp.lg).children(parts).into_any_element()
+}
 
-    // Header actions
+/// Back, and for vault values Show, Copy and New value.
+fn header_actions(r: &str, in_vault: bool, cx: &mut Context<Studio>) -> AnyElement {
+    let sp = sp(cx);
+    let r = r.to_string();
     let mut bar = ui::row(sp.sm).child(
         Button::new("all-secrets", "All secrets")
             .ghost()
@@ -255,14 +272,13 @@ fn detail_body(
                     })),
             );
     }
-    let mut parts = vec![bar.into_any_element()];
+    bar.into_any_element()
+}
 
-    // A value the owner asked to see, while it lasts.
-    if let Some(shown) = s.reveal.as_ref().filter(|x| x.reference == r) {
-        parts.push(revealed(shown, cx));
-    }
-
-    // Facts
+/// Reference, type, provider and the rest; the value itself is sealed.
+fn facts(sec: &Value, cx: &mut Context<Studio>) -> AnyElement {
+    let sp = sp(cx);
+    let r = sec.s("ref");
     let provider = match sec.opt("external_id") {
         Some(id) => format!("{} · {id}", sec.s("provider")),
         None => sec.s("provider"),
@@ -301,11 +317,13 @@ fn detail_body(
             cx,
         ));
     }
-    parts.push(Card::new("facts").child(facts).into_any_element());
+    Card::new("facts").child(facts).into_any_element()
+}
 
-    // Impact
-    parts.push(ui::section("Who depends on it", None, cx));
-    parts.push(match impact {
+/// The projects that consume this reference (the first 12).
+fn dependents(impact: Slot, cx: &mut Context<Studio>) -> AnyElement {
+    let sp = sp(cx);
+    match impact {
         Slot::Loading => ui::loading(cx),
         Slot::Failed(e) => ui::failed(&e),
         Slot::Ready(i) if i.list("consumers").is_empty() => {
@@ -334,9 +352,13 @@ fn detail_body(
                 ))
             }))
             .into_any_element(),
-    });
+    }
+}
 
-    // Plaintext copies
+/// Files that still hold the same value in plaintext.
+fn plaintext_copies(v: &Value, cx: &mut Context<Studio>) -> Vec<AnyElement> {
+    let sp = sp(cx);
+    let mut parts = vec![];
     let copies = v.list("same_value_locations");
     if !copies.is_empty() {
         parts.push(ui::section("Plaintext copies still on disk", None, cx));
@@ -370,21 +392,20 @@ fn detail_body(
         );
     }
 
-    // Services
-    let services: Vec<String> = v
-        .list("services")
-        .iter()
-        .filter_map(|x| x.as_str().map(str::to_string))
-        .collect();
-    if !services.is_empty() {
-        parts.push(ui::section("Brokered services", None, cx));
-        parts.push(Text::new(services.join(", ")).into_any_element());
-    }
+    parts
+}
 
-    // Versions
-    parts.push(ui::section("Versions", None, cx));
-    parts.push(
-        stack(sp.xxs)
+/// Every version, with Show, Copy and Restore for vault values.
+fn versions(
+    v: &Value,
+    r: &str,
+    in_vault: bool,
+    current: Option<u32>,
+    cx: &mut Context<Studio>,
+) -> AnyElement {
+    let sp = sp(cx);
+    let r = r.to_string();
+    stack(sp.xxs)
             .children(v.list("versions").iter().map(|ver| {
                 let n = ver["version"].as_u64().unwrap_or(0) as u32;
                 let src = ver.s("source");
@@ -412,30 +433,25 @@ fn detail_body(
                         .child(Button::new(SharedString::from(format!("copy-{n}")), "Copy").ghost().small().on_click(Studio::click(cx, move |s, w, cx| sheets::reveal::copy(s, r2.clone(), Some(n), w, cx))));
                     if Some(n) != current {
                         row = row.child(Button::new(SharedString::from(format!("restore-{n}")), "Restore").ghost().small().on_click(Studio::click(cx, move |s, w, cx| {
-                            s.confirm_act(
-                                format!("Restore version {n}?"),
-                                format!("Its value becomes a new version, {next}. Nothing is deleted: you can go back the same way."),
-                                "Restore",
-                                false,
-                                Req::SecretRollback { reference: r3.clone(), to: n },
-                                format!("Version {n} restored."),
-                                |_, _, _, _| {},
-                                w,
-                                cx,
-                            )
+                            s.confirm_act(crate::app::Ask { title: (format!("Restore version {n}?")).into(), consequence: (format!("Its value becomes a new version, {next}. Nothing is deleted: you can go back the same way.")).into(), button: ("Restore").into(), destructive: false }, Req::SecretRollback { reference: r3.clone(), to: n }, format!("Version {n} restored."), |_, _, _, _| {}, w, cx)
                         })));
                     }
                 }
                 row
             }))
-            .into_any_element(),
-    );
+            .into_any_element()
+}
 
-    // Destinations
-    parts.push(destinations(s, &r, &sec.s("environment"), window, cx));
-
-    // Delete
-    parts.push(ui::section("Delete", None, cx));
+/// What deleting removes, and Delete.
+fn delete(
+    v: &Value,
+    r: &str,
+    in_vault: bool,
+    consumers: usize,
+    cx: &mut Context<Studio>,
+) -> Vec<AnyElement> {
+    let sp = sp(cx);
+    let sec = &v["secret"];
     let nver = v.list("versions").len();
     let what = if in_vault {
         "Deleting removes every stored version from the vault."
@@ -450,20 +466,18 @@ fn detail_body(
     } else {
         String::new()
     };
-    parts.push(Text::secondary(format!("{what}{deps}")).into_any_element());
-    let (r4, prov) = (r.clone(), sec.s("provider"));
-    parts.push(
-        ui::row(sp.sm)
+    let note = Text::secondary(format!("{what}{deps}")).into_any_element();
+    let (r4, prov) = (r.to_string(), sec.s("provider"));
+    let button =         ui::row(sp.sm)
             .child(Button::new("delete", "Delete…").destructive().icon(IconName::Trash).on_click(Studio::click(cx, move |s, w, cx| {
                 let mut msg = if in_vault { format!("All {nver} versions are overwritten and removed. This cannot be undone unless a backup holds them.") } else { format!("Only the reference goes; the item stays in {prov}.") };
                 if consumers > 0 {
                     msg.push_str(" Bindings and brokered services that use it are removed too, and their runs will fail until you bind another reference.");
                 }
-                s.confirm_act(format!("Delete {r4}?"), msg, "Delete permanently", true, Req::SecretDelete { reference: r4.clone(), force: consumers > 0 }, format!("{r4} deleted."), |s, _, _, cx| s.go(Route::Secrets(None), cx), w, cx)
+                s.confirm_act(crate::app::Ask { title: (format!("Delete {r4}?")).into(), consequence: (msg).into(), button: ("Delete permanently").into(), destructive: true }, Req::SecretDelete { reference: r4.clone(), force: consumers > 0 }, format!("{r4} deleted."), |s, _, _, cx| s.go(Route::Secrets(None), cx), w, cx)
             })))
-            .into_any_element(),
-    );
-    stack(sp.lg).children(parts).into_any_element()
+            .into_any_element();
+    vec![ui::section("Delete", None, cx), note, button]
 }
 
 /// The revealed value, its countdown and Hide.
@@ -557,17 +571,7 @@ fn destinations(
                     .child(div().w(px(sp.xxxl * 4.)).child(state))
                     .child(div().w(px(sp.xxxl * 4.)).child(Text::secondary(d.opt("pushed_at").map(|x| ui::when(&x)).unwrap_or("—".into()))))
                     .child(Button::new(SharedString::from(format!("untrack-{prov}-{item}")), "Stop tracking").ghost().small().on_click(Studio::click(cx, move |s, w, cx| {
-                        s.confirm_act(
-                            format!("Stop tracking {p2}:{i2}?"),
-                            format!("The value stays in {p2}. AEGIS will no longer report or update it."),
-                            "Stop tracking",
-                            false,
-                            Req::DestRemove { provider: p2.clone(), item: i2.clone() },
-                            "No longer tracked.",
-                            |s, _, _, _| s.view.sync_plan = None,
-                            w,
-                            cx,
-                        )
+                        s.confirm_act(crate::app::Ask { title: (format!("Stop tracking {p2}:{i2}?")).into(), consequence: (format!("The value stays in {p2}. AEGIS will no longer report or update it.")).into(), button: ("Stop tracking").into(), destructive: false }, Req::DestRemove { provider: p2.clone(), item: i2.clone() }, "No longer tracked.", |s, _, _, _| s.view.sync_plan = None, w, cx)
                     })))
             }))
             .into_any_element()
@@ -610,36 +614,31 @@ fn destinations(
         );
     }
     if needs > 0 {
-        bar = bar.child(Button::new("push", format!("Push to {needs}")).primary().on_click(Studio::click(cx, move |s, w, cx| {
-            let r = r3.clone();
-            s.confirm_act(
-                "Push this value?",
-                format!("The current value goes to {needs} destination{} that are out of date or missing. In separate-user mode you confirm with Touch ID.", if needs > 1 { "s" } else { "" }),
-                "Push",
-                false,
-                Req::SyncApply { reference: Some(r.clone()), provider: None, overwrite_conflicts: false },
-                "",
-                move |s, out, w, cx| applied(s, r.clone(), out, w, cx),
-                w,
-                cx,
-            )
-        })));
+        let ask = crate::app::Ask {
+            title: "Push this value?".into(),
+            consequence: format!("The current value goes to {needs} destination{} that are out of date or missing. In separate-user mode you confirm with Touch ID.", if needs > 1 { "s" } else { "" }).into(),
+            button: "Push".into(),
+            destructive: false,
+        };
+        bar = bar.child(push_button("push", format!("Push to {needs}"), ask, r3, cx).primary());
     }
     if conflicts > 0 {
-        bar = bar.child(Button::new("overwrite", format!("Replace {conflicts} changed upstream")).destructive().on_click(Studio::click(cx, move |s, w, cx| {
-            let r = r4.clone();
-            s.confirm_act(
-                "Replace values changed upstream?",
-                format!("{conflicts} destination{} a value AEGIS did not push. Replacing it may break whatever set it. Check with its owner first.", if conflicts > 1 { "s hold" } else { " holds" }),
-                "Replace",
-                true,
-                Req::SyncApply { reference: Some(r.clone()), provider: None, overwrite_conflicts: true },
-                "",
-                move |s, out, w, cx| applied(s, r.clone(), out, w, cx),
-                w,
+        let ask = crate::app::Ask {
+            title: "Replace values changed upstream?".into(),
+            consequence: format!("{conflicts} destination{} a value AEGIS did not push. Replacing it may break whatever set it. Check with its owner first.", if conflicts > 1 { "s hold" } else { " holds" }).into(),
+            button: "Replace".into(),
+            destructive: true,
+        };
+        bar = bar.child(
+            push_button(
+                "overwrite",
+                format!("Replace {conflicts} changed upstream"),
+                ask,
+                r4,
                 cx,
             )
-        })));
+            .destructive(),
+        );
     }
     stack(sp.sm)
         .child(ui::section("Destinations", None, cx))
@@ -647,6 +646,34 @@ fn destinations(
         .child(list)
         .child(bar)
         .into_any_element()
+}
+
+/// A button that pushes `reference` to its destinations after `ask`; a destructive ask
+/// also overwrites values changed upstream.
+fn push_button(
+    id: &'static str,
+    label: String,
+    ask: crate::app::Ask,
+    reference: String,
+    cx: &mut Context<Studio>,
+) -> Button {
+    let ask = std::rc::Rc::new(ask);
+    Button::new(id, label).on_click(Studio::click(cx, move |s, w, cx| {
+        let r = reference.clone();
+        let overwrite_conflicts = ask.destructive;
+        s.confirm_act(
+            (*ask).clone(),
+            Req::SyncApply {
+                reference: Some(r.clone()),
+                provider: None,
+                overwrite_conflicts,
+            },
+            "",
+            move |s, out, w, cx| applied(s, r.clone(), out, w, cx),
+            w,
+            cx,
+        )
+    }))
 }
 
 fn check(s: &mut Studio, reference: String, w: &mut Window, cx: &mut Context<Studio>) {
