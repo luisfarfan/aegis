@@ -281,7 +281,7 @@ AEGIS_HOME=$OUT/restored human audit verify | log
 
 step studio "Verify AEGIS Studio end to end"
 if [ $SKIP_STUDIO = 0 ]; then
-  (cd studio && env "${UNSET[@]}" AEGIS_BIN="$B" AEGIS_HOME="$AEGIS_HOME" AEGIS_CANARIES="$OUT/canaries.txt" AEGIS_SCREENSHOTS="$EV/screenshots" npx playwright test 2>&1) | log
+  (cd studio-tauri && env "${UNSET[@]}" AEGIS_BIN="$B" AEGIS_HOME="$AEGIS_HOME" AEGIS_CANARIES="$OUT/canaries.txt" AEGIS_SCREENSHOTS="$EV/screenshots" npx playwright test 2>&1) | log
 else
   echo "skipped (--skip-studio)" | log
 fi

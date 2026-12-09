@@ -19,8 +19,8 @@ paths = [
   '''(^|/)target/''',
   '''(^|/)node_modules/''',
   '''^lab/out/''',
-  '''^studio/dist/''',
-  '''^studio/test-results/''',
+  '''^studio-tauri/dist/''',
+  '''^studio-tauri/test-results/''',
 ]
 
 # Cargo.lock lists package names, versions and registry checksums, never credentials.

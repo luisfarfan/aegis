@@ -389,8 +389,8 @@ def rss_of(pid):
 
 
 def studio_bench():
-    app = os.path.join(REPO, "studio", "src-tauri", "target", "release", "bundle", "macos", "AEGIS Studio.app", "Contents", "MacOS", "aegis-studio")
-    dist = os.path.join(REPO, "studio", "dist")
+    app = os.path.join(REPO, "studio-tauri", "src-tauri", "target", "release", "bundle", "macos", "AEGIS Studio.app", "Contents", "MacOS", "aegis-studio")
+    dist = os.path.join(REPO, "studio-tauri", "dist")
     if os.path.isdir(dist):
         size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(dist) for f in fs)
         results["studio frontend bundle (dist)"] = {"kib": round(size / 1024, 1)}
