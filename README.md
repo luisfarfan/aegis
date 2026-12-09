@@ -15,7 +15,7 @@
 
 🇬🇧 English · [🇪🇸 Español](README.es.md)
 
-<img src="docs/evidence/1.1.0/studio/native/native-01-overview.png" alt="AEGIS Studio overview" width="820">
+<img src="docs/evidence/2.2.0/studio-native/liquid-glass-light-overview.png" alt="AEGIS Studio overview" width="820">
 
 </div>
 
@@ -143,20 +143,20 @@ with the real **Claude Code** and **Codex** clients.
 
 <table>
 <tr>
-<td><img src="docs/evidence/1.1.0/studio/native/native-02-search.png" alt="Search"></td>
-<td><img src="docs/evidence/1.1.0/studio/native/native-06-graph.png" alt="Dependency graph"></td>
+<td><img src="docs/evidence/2.2.0/studio-native/liquid-glass-light-secrets.png" alt="Secrets"></td>
+<td><img src="docs/evidence/2.2.0/studio-native/liquid-glass-dark-graph.png" alt="Dependency graph"></td>
 </tr>
 <tr>
-<td align="center">🔍 Search everything, never values</td>
+<td align="center">🔑 Secrets stay sealed</td>
 <td align="center">🕸️ Dependency graph</td>
 </tr>
 <tr>
-<td><img src="docs/evidence/1.1.0/studio/flows/16-agent-requests.png" alt="Agent requests"></td>
-<td><img src="docs/evidence/1.1.0/studio/native/native-10-security.png" alt="Security audit"></td>
+<td><img src="docs/evidence/2.2.0/studio-native/liquid-glass-dark-agents.png" alt="Agent requests"></td>
+<td><img src="docs/evidence/2.2.0/studio-native/material-light-overview.png" alt="Overview (Material Expressive)"></td>
 </tr>
 <tr>
 <td align="center">🤖 Approve agent requests per operation</td>
-<td align="center">🛡️ Security audit</td>
+<td align="center">🎨 Four visual languages, light and dark</td>
 </tr>
 </table>
 
