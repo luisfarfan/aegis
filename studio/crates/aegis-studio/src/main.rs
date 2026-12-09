@@ -13,6 +13,8 @@ mod graph;
 mod settings;
 mod sheets;
 mod ui;
+#[cfg(test)]
+mod ui_tests;
 mod views;
 
 use aegis_studio_core::{Live, Route};
