@@ -333,7 +333,7 @@ impl Render for GraphCanvas {
                 )
                 .into_any_element();
         };
-        let colors = cx.prism().colors().clone();
+        let colors = *cx.prism().colors();
         let (zoom, pan) = self.transform();
         let fitted = self.fitted;
         let hover = self.hover.or(self.focused);
