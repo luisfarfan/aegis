@@ -13,7 +13,7 @@ use prism_ui::gpui::{
     AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement, SharedString, Styled,
     Window, div, px,
 };
-use prism_ui::kit::{DataTable, InputEvent, InputState};
+use prism_ui::kit::{InputEvent, InputState};
 use prism_ui::prelude::*;
 use serde_json::Value;
 
@@ -122,7 +122,7 @@ fn list(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) -> AnyEle
             ui::Rows::new(&[("Reference", 340.), ("Environment", 120.), ("Source", 160.), ("Type", 130.), ("Classification", 130.), ("Value", 110.), ("Version", 80.)], rows)
         }, window, cx);
         stack(sp.sm)
-            .child(div().h(px(sp.xxxl * 10.)).child(DataTable::new(&table).stripe(true)))
+            .child(ui::data_table(&table, 14, cx))
             .child(Text::caption(format!("{count} references · {remote} provider items listed as metadata · double-click a reference to open it.")))
             .into_any_element()
     });
@@ -312,7 +312,7 @@ fn detail_body(
             Text::secondary("No project consumes this reference yet.").into_any_element()
         }
         Slot::Ready(i) => stack(sp.xxs)
-            .children(i.list("consumers").iter().map(|c| {
+            .children(i.list("consumers").iter().take(12).map(|c| {
                 let rel = match c.s("relation").as_str() {
                     "binds" => "bound in its manifest".to_string(),
                     "holds_copy" => "keeps a plaintext copy".to_string(),
@@ -326,6 +326,12 @@ fn detail_body(
                 ui::row(sp.sm)
                     .child(Text::new(c.s("project")).weight(prism_ui::tokens::Weight::SEMIBOLD))
                     .child(Text::secondary(format!("{rel}{inferred}")))
+            }))
+            .children((i.list("consumers").len() > 12).then(|| {
+                Text::caption(format!(
+                    "and {} more; the dependency graph shows them all.",
+                    i.list("consumers").len() - 12
+                ))
             }))
             .into_any_element(),
     });
@@ -344,7 +350,7 @@ fn detail_body(
         );
         parts.push(
             stack(sp.xxs)
-                .children(copies.iter().map(|l| {
+                .children(copies.iter().take(12).map(|l| {
                     let line = l["line"]
                         .as_u64()
                         .map(|n| format!(":{n}"))
@@ -356,6 +362,10 @@ fn detail_body(
                         )))
                         .child(Text::secondary(format!("as {}", l.s("name"))))
                 }))
+                .children(
+                    (copies.len() > 12)
+                        .then(|| Text::caption(format!("and {} more files.", copies.len() - 12))),
+                )
                 .into_any_element(),
         );
     }

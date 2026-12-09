@@ -203,10 +203,6 @@ impl Rows {
         self.original(ix)
             .and_then(|o| self.targets.get(o).cloned().flatten())
     }
-
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
 }
 
 impl TableDelegate for Rows {
@@ -286,4 +282,21 @@ pub fn when(ts: &str) -> String {
         return ts.to_string();
     }
     format!("{} UTC", ts[..16].replace('T', " "))
+}
+
+/// A [`Rows`] table sized to its rows (up to `max_rows`, then it scrolls virtually).
+pub fn data_table(
+    t: &prism_ui::gpui::Entity<TableState<Rows>>,
+    max_rows: usize,
+    cx: &App,
+) -> AnyElement {
+    let n = t.read(cx).delegate().rows.len().clamp(1, max_rows);
+    let row = cx.prism().tokens().geometry.control_md + 8.0;
+    // Each table gets its own id: the Kit table's inner id is fixed, and two tables under one
+    // parent would otherwise produce duplicate accessibility nodes.
+    div()
+        .id(SharedString::from(format!("table-{}", t.entity_id())))
+        .h(px((n + 1) as f32 * row + 2.0))
+        .child(prism_ui::kit::DataTable::new(t).stripe(true))
+        .into_any_element()
 }

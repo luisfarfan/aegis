@@ -32,7 +32,8 @@ actions!(
         GoBack,
         GoForward,
         Reload,
-        HideValue
+        HideValue,
+        OpenSelected
     ]
 );
 
@@ -45,6 +46,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-]", GoForward, None),
         KeyBinding::new("cmd-r", Reload, None),
         KeyBinding::new("escape", HideValue, Some("Studio")),
+        KeyBinding::new("enter", OpenSelected, Some("Studio")),
     ]);
 }
 
@@ -83,6 +85,8 @@ pub struct Studio {
     /// Per-view UI state that is not data (tabs, filters, selections).
     pub view: crate::views::ViewState,
     pub reveal: Option<crate::sheets::reveal::Shown>,
+    /// Where the selected table row leads; Return opens it.
+    pub selected: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -144,6 +148,7 @@ impl Studio {
             scan: ScanState::default(),
             view: Default::default(),
             reveal: None,
+            selected: None,
             _subs: subs,
         }
     }
@@ -210,6 +215,7 @@ impl Studio {
     fn after_navigate(&mut self, cx: &mut Context<Self>) {
         // Leaving a secret hides any value shown for it.
         self.reveal = None;
+        self.selected = None;
         self.view.sync_plan = None;
         self.scroll.set_offset(Default::default());
         if self.cache.len() > 256 {
@@ -404,12 +410,15 @@ impl Studio {
         let rows = build();
         let state = cx.new(|cx| TableState::new(rows, window, cx).row_selectable(true));
         cx.subscribe(&state, |this, table, ev: &TableEvent, cx| {
-            let ix = match ev {
-                TableEvent::DoubleClickedRow(ix) => *ix,
-                _ => return,
-            };
-            if let Some(t) = table.read(cx).delegate().target(ix) {
-                this.go(Route::parse(&t), cx);
+            match ev {
+                TableEvent::DoubleClickedRow(ix) => {
+                    if let Some(t) = table.read(cx).delegate().target(*ix) {
+                        this.go(Route::parse(&t), cx);
+                    }
+                }
+                // Return opens the selected row (keyboard and assistive technologies).
+                TableEvent::SelectRow(ix) => this.selected = table.read(cx).delegate().target(*ix),
+                _ => {}
             }
         })
         .detach();
@@ -746,6 +755,12 @@ impl Render for Studio {
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::forward))
             .on_action(cx.listener(Self::reload))
+            .on_action(
+                cx.listener(|s, _: &OpenSelected, _, cx| match s.selected.clone() {
+                    Some(t) => s.go(Route::parse(&t), cx),
+                    None => cx.propagate(),
+                }),
+            )
             .on_action(cx.listener(|s, _: &HideValue, _, cx| {
                 if s.reveal.take().is_some() {
                     cx.notify();
@@ -766,7 +781,7 @@ impl Render for Studio {
                 )
                 .into_any_element();
         }
-        if !initialized {
+        if !initialized || (1..=2).contains(&self.view.onboarding_step) {
             return root
                 .child(crate::views::onboarding::render(self, window, cx))
                 .into_any_element();

@@ -9,7 +9,6 @@ use aegis_studio_core::{Req, forms};
 use prism_ui::gpui::{
     AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, px,
 };
-use prism_ui::kit::DataTable;
 use prism_ui::prelude::*;
 use serde_json::Value;
 
@@ -102,11 +101,7 @@ fn list(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) -> AnyEle
             cx,
         );
         stack(sp(cx).sm)
-            .child(
-                div()
-                    .h(px(sp(cx).xxxl * 10.))
-                    .child(DataTable::new(&table).stripe(true)),
-            )
+            .child(ui::data_table(&table, 14, cx))
             .child(Text::caption("Double-click a project to open it."))
             .into_any_element()
     });
