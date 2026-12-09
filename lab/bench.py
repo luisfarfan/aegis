@@ -377,58 +377,15 @@ def parallel_cli_bench():
         print(f"parallel search x{n:<3d}                      wall {statistics.median(walls) * 1000:9.1f} ms", flush=True)
 
 
-def webkit_pids():
-    if platform.system() != "Darwin":
-        return set()
-    out = subprocess.run(["pgrep", "-f", "com.apple.WebKit"], capture_output=True, text=True).stdout.split()
-    return {int(x) for x in out}
-
-
-def rss_of(pid):
-    return int(subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout.strip() or 0) * 1024
-
-
-def studio_bench():
-    app = os.path.join(REPO, "studio-tauri", "src-tauri", "target", "release", "bundle", "macos", "AEGIS Studio.app", "Contents", "MacOS", "aegis-studio")
-    dist = os.path.join(REPO, "studio-tauri", "dist")
-    if os.path.isdir(dist):
-        size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(dist) for f in fs)
-        results["studio frontend bundle (dist)"] = {"kib": round(size / 1024, 1)}
-    if os.path.exists(app):
-        results["studio app binary"] = {"mib": round(os.path.getsize(app) / 2**20, 2)}
-        # process start to a stable RSS; time-to-first-paint of the native window is not
-        # instrumented (see docs/benchmarks.md, limitations)
-        # Startup proxy: spawn until the WebKit content process for the window exists. The
-        # WebKit processes are launched by the system (not children of the app), so they are
-        # found as WebKit processes that did not exist before the launch.
-        starts, mains, totals, alive = [], [], [], True
-        for _ in range(3):
-            before = webkit_pids()
-            t0 = time.perf_counter()
-            p = subprocess.Popen([app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ENV)
-            new = set()
-            while time.perf_counter() - t0 < 15 and not new:
-                new = webkit_pids() - before
-                time.sleep(0.01)
-            if new:
-                starts.append(time.perf_counter() - t0)
-            time.sleep(3)
-            alive = alive and p.poll() is None
-            new = webkit_pids() - before
-            m = rss_of(p.pid)
-            mains.append(m)
-            totals.append(m + sum(rss_of(x) for x in new))
-            p.terminate()
-            p.wait()
-            time.sleep(1)
-        results["studio startup (spawn to WebKit content process)"] = {
-            "median_ms": round(statistics.median(starts) * 1000, 1) if starts else None, "runs": len(starts),
-            "note": "proxy for window creation; first paint is not instrumented"}
-        results["studio app process after 3 s"] = {"alive": alive, "rss_mib": round(statistics.median(mains) / 2**20, 1),
-                                                   "with_webkit_mib": round(statistics.median(totals) / 2**20, 1),
-                                                   "note": "main process, and main plus the WebKit processes it started"}
-        print(f"studio app: alive={alive} start {results['studio startup (spawn to WebKit content process)']['median_ms']} ms "
-              f"rss main {statistics.median(mains)/2**20:.1f} MiB, with WebKit {statistics.median(totals)/2**20:.1f} MiB")
+def studio_bench() -> None:
+    """The native Studio, measured by lab/bench_studio.py (cold start, memory, idle CPU)."""
+    out = os.path.join(OUT, "studio.json")
+    r = subprocess.run([sys.executable, os.path.join(REPO, "lab", "bench_studio.py"), "--home", HOME, "--runs", "3",
+                        "--out", out], env=ENV, capture_output=True, text=True)
+    if r.returncode == 0 and os.path.exists(out):
+        results["studio (native)"] = json.load(open(out))
+    else:
+        results["studio (native)"] = {"skipped": "build it first: cargo build --release in studio/"}
 
 
 if __name__ == "__main__":

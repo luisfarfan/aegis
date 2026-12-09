@@ -1,14 +1,9 @@
 target/
 node_modules/
-studio-tauri/dist/
-studio-tauri/src-tauri/target/
 /lab/out/
 /dist/
 *.age.tmp
 .DS_Store
-studio-tauri/src-tauri/gen/
-studio-tauri/test-results/
-studio-tauri/playwright-report/
 fuzz/target/
 fuzz/corpus/
 fuzz/artifacts/
