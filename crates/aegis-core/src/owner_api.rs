@@ -4,8 +4,9 @@
 //! unknown fields fail to deserialize before any code runs.
 //!
 //! Invariants:
-//! * Only `SecretValue` returns a value, and only to the owner: locally (same user, no
-//!   boundary) or over the owner plane after a presence signature bound to that request.
+//! * Only `SecretValue` and `ProfileRun` return values, and only to the owner: locally (same
+//!   user, no boundary) or over the owner plane after a presence signature bound to that
+//!   request.
 //! * Operations that widen access go through `crate::admin`, which refuses them in an
 //!   agent environment and audits them with the caller's `via`.
 
@@ -196,6 +197,13 @@ pub enum Req {
         version: Option<u32>,
         purpose: ValuePurpose,
     },
+    /// Run an approved profile: return its values and pinned command to the owner's
+    /// process (`aegis owner run`). The approved snapshot decides keys and command.
+    ProfileRun {
+        project: String,
+        profile: String,
+        environment: String,
+    },
     // --- destinations and sync (ADR 0021)
     Destinations {
         reference: Option<String>,
@@ -249,6 +257,7 @@ impl Req {
     pub fn presence(&self) -> Presence {
         match self {
             Req::SecretValue { .. }
+            | Req::ProfileRun { .. }
             | Req::SecretPut { .. }
             | Req::SecretRollback { .. }
             | Req::SecretDelete { .. }
@@ -281,6 +290,11 @@ impl Req {
                 purpose: ValuePurpose::Copy,
                 ..
             } => format!("Copy the value of {reference}"),
+            Req::ProfileRun {
+                project,
+                profile,
+                environment,
+            } => format!("Run {project}/{profile} ({environment}) with its values"),
             Req::SecretPut { reference, .. } => format!("Store a new value for {reference}"),
             Req::SecretRollback { reference, to } => format!("Restore version {to} of {reference}"),
             Req::SecretDelete { reference, .. } => format!("Delete {reference}"),
@@ -605,6 +619,10 @@ pub fn dispatch(home: &AegisHome, req: Req, via: Via) -> R {
             let v = Vault::unlock(home).map_err(|e| e.message)?;
             let value = admin::read_secret_for_owner(r, &v, &reference, version, purpose, via).map_err(|e| e.message)?;
             Ok(json!({"ref": crate::manifest::normalize_ref(&reference).unwrap_or(reference), "value_b64": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, value.expose())}))
+        }
+        Req::ProfileRun { project, profile, environment } => {
+            let v = Vault::unlock(home).map_err(|e| e.message)?;
+            admin::run_profile_for_owner(r, &v, &project, &profile, &environment, via).map_err(|e| e.message)
         }
         Req::Destinations { reference, provider } => to(crate::destinations::list(r, reference.as_deref(), provider.as_deref())),
         Req::DestAdd { reference, provider, item } => to(admin::add_destination(r, &reference, &provider, &item, via)),

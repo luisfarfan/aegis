@@ -656,6 +656,73 @@ pub fn read_secret_for_owner(
     Ok(value)
 }
 
+/// The values of an approved run profile, for the owner to run its pinned command
+/// (`aegis owner run`). Over the owner plane the human confirmed presence for this exact
+/// profile; the values go to the owner's process, never to an agent session. Only an
+/// approved, unrevoked snapshot runs: the owner reviews a profile once, when approving it.
+pub fn run_profile_for_owner(
+    reg: &Registry,
+    v: &Vault,
+    project: &str,
+    profile: &str,
+    environment: &str,
+    via: Via,
+) -> Result<Value> {
+    require_human("run a profile with its values")?;
+    let env = crate::registry::model::normalize_env(environment);
+    let p = profiles::get(reg, project, profile, &env)?
+        .filter(|p| p.revoked_at.is_none())
+        .ok_or_else(|| {
+            Error::denied(format!(
+                "profile '{profile}' of project '{project}' ({env}) is not approved"
+            ))
+            .with_hint(
+                "approve it first: `aegis admin profile approve <profile> --project <project>`",
+            )
+        })?;
+    // A share withdrawn after approval withdraws the snapshot's foreign refs too.
+    crate::grants::check_refs(
+        reg,
+        &p.project,
+        p.mapping.iter().filter_map(|e| e.reference.as_deref()),
+    )?;
+    let plan = crate::runtime::plan_snapshot(&p, |r| match secrets::remote_target(reg, r)? {
+        None => secrets::read_vault_value(reg, v, r),
+        Some((provider, ext)) => {
+            let cfg = providers::get(reg, &provider)?;
+            providers::block_on(providers::read(&cfg, &ext))?
+        }
+    })?;
+    let _ = audit::record(
+        reg,
+        &Actor::human(),
+        "runtime.inject",
+        Some(&p.project),
+        "ok",
+        json!({"profile": p.profile, "environment": p.environment, "snapshot": p.sha256, "injected": plan.injected, "via": via.as_str()}),
+    );
+    let injected = plan.injected.clone();
+    let mut vars = serde_json::Map::new();
+    for (k, val) in plan.into_vars() {
+        vars.insert(
+            k,
+            Value::String(val.expose_str().unwrap_or_default().to_string()),
+        );
+    }
+    Ok(json!({
+        "project": p.project,
+        "profile": p.profile,
+        "environment": p.environment,
+        "snapshot": p.sha256,
+        "command": p.command,
+        "inherit_env": p.inherit_env,
+        "injected": injected,
+        "vars": vars,
+        // The pinned command is relative to the project it was approved for.
+        "directory": Path::new(&p.manifest_path).parent().map(|d| d.display().to_string()),
+    }))
+}
+
 // ---------------------------------------------------------------- destinations (ADR 0021)
 
 pub fn add_destination(

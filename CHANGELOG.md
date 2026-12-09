@@ -13,6 +13,16 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+### Added
+
+- `aegis owner run --profile P`: in separate-user mode the owner runs an approved profile's
+  pinned command with its values, after a Touch ID prompt that names the profile. The
+  custodian returns the values only for an approved, unrevoked snapshot, and the command
+  runs in the directory of the manifest it was approved from. Audited as `runtime.inject`
+  with `via: owner-plane`. Studio refuses the request: the values never reach the webview.
+  Before this, a person had no way to run a profile with its values once the vault moved to
+  the custodian.
+
 ## [2.0.0] - 2026-12-08
 
 ### Added

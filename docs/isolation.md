@@ -12,6 +12,7 @@ guarantees. Design: [ADR 0014](adr/0014-separate-user-isolation.md).
 | Where agents run | as you | as another user (or in a container without `AEGIS_HOME`) |
 | MCP server | `aegis mcp` (opens `AEGIS_HOME`) | `aegis mcp --connect <socket>` (never opens it) |
 | Agent runs | `aegis run --profile P` | `aegis run --connect <socket> --profile P` |
+| Your own runs | `aegis run [--profile P] -- cmd` | `aegis owner run --profile P` (approved profile, Touch ID) |
 | Admin commands | `aegis …` as you | `sudo -u _aegis env AEGIS_HOME=… aegis …` |
 | Agent can read identity / vault / registry | **yes** (keychain: after a prompt) | no (kernel: EACCES) |
 | Agent can approve its own requests | only the human guard stops it | no: the socket has no admin requests |

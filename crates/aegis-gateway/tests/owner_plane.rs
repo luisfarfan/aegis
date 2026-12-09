@@ -378,3 +378,110 @@ fn agent_tokens_and_unenrolled_keys_get_nothing() {
         .count();
     assert!(denied >= 1);
 }
+
+/// `aegis owner run`: an approved profile's values reach the owner's process after a
+/// presence signature that names the profile, and only while the approval stands.
+#[test]
+fn owner_runs_an_approved_profile_with_presence() {
+    let e = env();
+    let root = e.home.root().parent().unwrap().join("root");
+    std::fs::create_dir_all(root.join("acme")).unwrap();
+    let manifest = root.join("acme/aegis.yaml");
+    std::fs::write(
+        &manifest,
+        format!(
+            "version: 1\nproject: acme\nenvironment: production\nconfiguration:\n  PAY_KEY:\n    ref: {REF}\nprofiles:\n  serve:\n    command: [./serve.sh]\n    keys: [PAY_KEY]\n    allow_agents: true\n"
+        ),
+    )
+    .unwrap();
+    let mut reg = Registry::open(&e.home).unwrap();
+    aegis_core::discovery::add_root(&reg, &root, &[], false).unwrap();
+    aegis_core::ops::scan(&e.home, &mut reg, false, None, None).unwrap();
+
+    let prompts = Arc::new(Mutex::new(vec![]));
+    let p2 = prompts.clone();
+    let sign = |m: &str, s: &str| -> Result<String, String> {
+        p2.lock().unwrap().push(s.to_string());
+        Ok(e.key.sign(m))
+    };
+    let run = || Req::ProfileRun {
+        project: "acme".into(),
+        profile: "serve".into(),
+        environment: "production".into(),
+    };
+    let mut c = OwnerClient::new(&e.owner_socket);
+    c.login(&sign).unwrap();
+
+    // Not approved yet: nothing comes back.
+    let err = c.call(run(), &sign).unwrap_err();
+    assert!(err.contains("not approved"), "{err}");
+
+    let approved =
+        aegis_core::profiles::approve(&reg, &manifest, "serve", Some("production"), "human")
+            .unwrap();
+    let v = c.call(run(), &sign).unwrap();
+    assert_eq!(v["vars"]["PAY_KEY"], CANARY);
+    assert_eq!(v["command"][0], "./serve.sh");
+    assert_eq!(
+        std::fs::canonicalize(v["directory"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(root.join("acme")).unwrap()
+    );
+    assert!(
+        prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "Run acme/serve (production) with its values"),
+        "{:?}",
+        prompts.lock().unwrap()
+    );
+    assert!(
+        audit_actions(&e.home)
+            .iter()
+            .any(|(a, o)| a == "runtime.inject" && o == "ok")
+    );
+
+    // A step-up is required: a bare session call is refused.
+    let send =
+        |req: OwnerRequest| client::owner(&e.owner_socket, &req, Duration::from_secs(5)).unwrap();
+    let ch: owner::Challenge = serde_json::from_value(
+        send(OwnerRequest::Challenge {
+            purpose: owner::Purpose::Session,
+            token: None,
+            req: None,
+        })
+        .result
+        .unwrap(),
+    )
+    .unwrap();
+    let token = send(OwnerRequest::Login {
+        nonce: ch.nonce,
+        signature: e.key.sign(&ch.message),
+    })
+    .result
+    .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = send(OwnerRequest::Api {
+        token,
+        req: run(),
+        presence: None,
+    });
+    assert!(!r.ok);
+    assert_eq!(r.error.unwrap().code, "presence_required");
+
+    // Revoked: refused again.
+    aegis_core::profiles::revoke(&reg, &approved.id).unwrap();
+    let err = c.call(run(), &sign).unwrap_err();
+    assert!(err.contains("not approved"), "{err}");
+
+    // An agent token on the owner plane gets nothing.
+    let r = send(OwnerRequest::Api {
+        token: e.agent_token.clone(),
+        req: run(),
+        presence: None,
+    });
+    assert!(!r.ok);
+    assert!(!format!("{r:?}").contains(CANARY));
+}
