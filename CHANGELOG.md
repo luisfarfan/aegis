@@ -13,6 +13,29 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+### Changed
+
+- **AEGIS Studio is a native app** (ADR 0022), written in Rust on GPUI Kit and PRISM UI.
+  It has no WebView, no JavaScript and no Node. It covers the same 37 operations as 2.1.0
+  through the same core requests, and the security behaviour is unchanged:
+  - values stay sealed;
+  - Show reveals a value for 30 s, audited, and hides it on Escape and when the window loses
+    focus;
+  - Copy goes to the clipboard concealed and is cleared after a set time;
+  - profiles never run in Studio.
+- New in this app:
+  - a command palette (⌘K);
+  - four visual languages, Light/Dark/System modes, density and a performance policy, all
+    persisted;
+  - a GPU dependency graph with zoom, pan, node drag and keyboard focus;
+  - an audit filter by action;
+  - a "Machines & devices" page with the CLI commands for identities, devices and env export;
+  - a configurable clipboard clear time.
+- Fixed: applying a policy file now works in owner mode (Studio sends the file's content).
+  Long lists of consumers and copies are capped and point to the graph.
+- `studio-tauri/` holds the 2.1.0 app as the measured baseline. It is no longer built for
+  releases.
+
 ## [2.1.0] - 2026-12-08
 
 ### Added
