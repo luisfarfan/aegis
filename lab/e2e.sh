@@ -281,7 +281,9 @@ AEGIS_HOME=$OUT/restored human audit verify | log
 
 step studio "Verify AEGIS Studio end to end"
 if [ $SKIP_STUDIO = 0 ]; then
-  (cd studio-tauri && env "${UNSET[@]}" AEGIS_BIN="$B" AEGIS_HOME="$AEGIS_HOME" AEGIS_CANARIES="$OUT/canaries.txt" AEGIS_SCREENSHOTS="$EV/screenshots" npx playwright test 2>&1) | log
+  # Contract (values only through the values module), canary on every route, reveal
+  # lifecycle, value surface and parity map, on the native app's own throwaway vaults.
+  env "${UNSET[@]}" cargo test --manifest-path studio/Cargo.toml --workspace --locked 2>&1 | log
 else
   echo "skipped (--skip-studio)" | log
 fi

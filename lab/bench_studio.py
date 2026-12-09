@@ -33,7 +33,8 @@ def opt(name: str, default: str) -> str:
 HOME = os.path.abspath(opt("--home", os.path.join(REPO, "lab", "out", "home")))
 RUNS = int(opt("--runs", "5"))
 OUT = opt("--out", os.path.join(REPO, "lab", "out-bench", "studio.json"))
-TAURI = opt("--tauri", os.path.join(REPO, "studio-tauri", "src-tauri", "target", "release", "bundle", "macos", "AEGIS Studio.app"))
+# The 2.1.0 Tauri app, built from the v2.1.0 tag (its source left the tree in 2.2.0).
+TAURI = opt("--tauri", os.path.join(REPO, "lab", "out-bench", "tauri-2.1.0", "AEGIS Studio.app"))
 NATIVE = opt("--native", os.path.join(REPO, "studio", "target", "release", "aegis-studio"))
 FAST = opt("--native-fast", os.path.join(REPO, "studio", "target", "fast", "release", "aegis-studio"))
 MARKERS = ["AEGIS_SESSION_TOKEN", "AEGIS_AGENT", "AI_AGENT", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",

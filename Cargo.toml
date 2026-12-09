@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/aegis-core", "crates/aegis-gateway", "crates/aegis-mcp", "crates/aegis-cli"]
-exclude = ["studio", "studio-tauri/src-tauri"]
+exclude = ["studio"]
 
 [workspace.package]
 version = "2.1.0"

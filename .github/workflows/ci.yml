@@ -114,10 +114,6 @@ jobs:
           command: check advisories bans licenses sources
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
-          manifest-path: studio-tauri/src-tauri/Cargo.toml
-          command: check advisories bans licenses sources
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
           manifest-path: studio/Cargo.toml
           command: check advisories bans licenses sources
       - name: gitleaks (full history + working tree)
@@ -135,39 +131,6 @@ jobs:
           echo "commits in history: $(git rev-list --all --count)"
           "$d/gitleaks" git --redact --no-banner --config .gitleaks.toml --exit-code 1 .
           "$d/gitleaks" dir --redact --no-banner --config .gitleaks.toml --exit-code 1 .
-
-  studio:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false # no token left in .git/config for later steps
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: studio-tauri/package-lock.json
-      - name: toolchain (rust-toolchain.toml)
-        run: |
-          for i in 1 2 3 4 5; do rustup toolchain install && break; echo "retry $i"; sleep $((i * 10)); done
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: studio-tauri/src-tauri
-      - working-directory: studio-tauri
-        run: |
-          npm ci
-          npm audit --audit-level=high
-          npm run typecheck
-          npm run build
-      - name: tauri shell format and lint
-        run: |
-          cargo fmt --manifest-path studio-tauri/src-tauri/Cargo.toml --check
-          cargo clippy --manifest-path studio-tauri/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
-      - name: tauri IPC certification (ACL, origin, typed surface, operational flows)
-        run: cargo test --manifest-path studio-tauri/src-tauri/Cargo.toml --locked
-      - name: native app build (unsigned, no bundle upload)
-        working-directory: studio-tauri
-        run: npx tauri build --bundles app --ci
 
   studio-native:
     name: studio (native, GPUI + PRISM)
@@ -215,60 +178,6 @@ jobs:
         run: |
           cargo build --locked -p aegis-cli
           lab/owner/e2e.sh target/debug/aegis
-
-  studio-linux:
-    name: studio (linux, UI flows + native WebDriver)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: studio-tauri/package-lock.json
-      - name: system packages (Tauri on Linux, WebKitWebDriver, virtual display)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver xvfb
-      - name: toolchain (rust-toolchain.toml)
-        run: |
-          for i in 1 2 3 4 5; do rustup toolchain install && break; echo "retry $i"; sleep $((i * 10)); done
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            . -> target
-            studio-tauri/src-tauri -> target
-      - name: studio dependencies and browser
-        working-directory: studio-tauri
-        run: |
-          npm ci
-          npx playwright install --with-deps chromium
-      - name: lab flow and Studio UI flows (bridge to the real CLI, fictitious data)
-        run: lab/e2e.sh
-      - name: native app (debug, no bundle) and tauri-driver
-        run: |
-          cargo install tauri-driver --version 2.2.0 --locked
-          cd studio-tauri && npx tauri build --debug --no-bundle --ci
-      - name: native certification through the real Tauri IPC
-        working-directory: studio-tauri
-        env:
-          AEGIS_HOME: ${{ github.workspace }}/lab/out/home
-          AEGIS_BIN: ${{ github.workspace }}/target/release/aegis
-          AEGIS_CANARIES: ${{ github.workspace }}/lab/out/canaries.txt
-          AEGIS_SCREENSHOTS: ${{ github.workspace }}/lab/out/evidence/native
-        run: xvfb-run -a node tests/native/webdriver.mjs "$PWD/src-tauri/target/debug/aegis-studio"
-      - name: keep the evidence (screenshots use fictitious lab data only)
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: studio-evidence
-          path: |
-            lab/out/evidence/screenshots/
-            lab/out/evidence/native/
-            lab/out/evidence/*-studio.txt
-          retention-days: 14
 
   fuzz-smoke:
     runs-on: ubuntu-24.04
