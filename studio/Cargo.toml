@@ -18,7 +18,7 @@ publish = false
 aegis-core = { path = "../crates/aegis-core", features = ["clipboard"] }
 aegis-studio-core = { path = "crates/aegis-studio-core" }
 # Pinned exactly, as PRISM pins it: GPUI Kit minor versions are not compatible with each other.
-prism-ui = { version = "0.3", default-features = false }
+prism-ui = { version = "0.3.1", default-features = false }
 gpui-kit = { version = "=0.13.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
