@@ -620,7 +620,8 @@ fn destinations(
             button: "Push".into(),
             destructive: false,
         };
-        bar = bar.child(push_button("push", format!("Push to {needs}"), ask, r3, cx).primary());
+        bar = bar
+            .child(push_button("push", format!("Push to {needs}"), ask, false, r3, cx).primary());
     }
     if conflicts > 0 {
         let ask = crate::app::Ask {
@@ -634,6 +635,7 @@ fn destinations(
                 "overwrite",
                 format!("Replace {conflicts} changed upstream"),
                 ask,
+                true,
                 r4,
                 cx,
             )
@@ -648,19 +650,19 @@ fn destinations(
         .into_any_element()
 }
 
-/// A button that pushes `reference` to its destinations after `ask`; a destructive ask
-/// also overwrites values changed upstream.
+/// A button that pushes `reference` to its destinations after `ask`. With
+/// `overwrite_conflicts`, values changed upstream are replaced too.
 fn push_button(
     id: &'static str,
     label: String,
     ask: crate::app::Ask,
+    overwrite_conflicts: bool,
     reference: String,
     cx: &mut Context<Studio>,
 ) -> Button {
     let ask = std::rc::Rc::new(ask);
     Button::new(id, label).on_click(Studio::click(cx, move |s, w, cx| {
         let r = reference.clone();
-        let overwrite_conflicts = ask.destructive;
         s.confirm_act(
             (*ask).clone(),
             Req::SyncApply {
