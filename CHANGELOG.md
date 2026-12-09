@@ -13,6 +13,8 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-08
+
 ### Added
 
 - `aegis owner run --profile P`: in separate-user mode the owner runs an approved profile's
