@@ -439,29 +439,49 @@ impl Studio {
     }
 
     /// The command palette: search hits for the typed text, then places and commands.
+    /// Open the palette for `query`. Matches are fetched off the UI thread first.
     pub fn open_palette_with(
         &mut self,
         query: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let hits: Vec<Value> = if query.chars().count() >= 2 {
-            send(
-                &*self.backend,
-                Req::Search {
-                    query: query.clone(),
-                    kind: None,
-                },
-            )
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .take(8)
-            .collect()
-        } else {
-            vec![]
-        };
+        if query.chars().count() < 2 {
+            self.show_palette(query, vec![], window, cx);
+            return;
+        }
+        let backend = self.backend.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let q = query.clone();
+            let hits: Vec<Value> = cx
+                .background_spawn(async move {
+                    send(
+                        &*backend,
+                        Req::Search {
+                            query: q,
+                            kind: None,
+                        },
+                    )
+                    .ok()
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .take(8)
+                    .collect()
+                })
+                .await;
+            let _ = this.update_in(cx, |s, window, cx| s.show_palette(query, hits, window, cx));
+        })
+        .detach();
+    }
+
+    fn show_palette(
+        &mut self,
+        query: String,
+        hits: Vec<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut groups = vec![];
         let mut targets: Vec<Vec<Target>> = vec![];
         if !hits.is_empty() {
