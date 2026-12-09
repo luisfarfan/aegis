@@ -123,6 +123,35 @@ brokered calls a day, it grows by a few MiB a month.
 The 1.0.0 Studio figures are from the 1.0.0 release run. Studio was not rebuilt at 1.0.0 for
 this comparison.
 
+## Studio 2.2.0: native app against the 2.1.0 Tauri app
+
+The same Mac and the same synthetic lab vault (`lab/out/home`). Run with
+`python3 lab/bench_studio.py`, using medians. Tauri and gpui-pre come from a 5-run pass. The
+renderer comparison comes from a separate 10-run pass, `--runs 10`.
+
+| Metric | Tauri 2.1.0 | Native, gpui-pre (default) | Native, gpui-fast |
+|---|---:|---:|---:|
+| App binary | 11.7 MiB | 23.6 MiB | 24.9 MiB |
+| Startup | 389 ms to the WebKit content process (window created, nothing painted yet) | 190 ms first frame, 213 ms overview ready | 204 ms first frame, 263 ms overview ready |
+| Memory 3 s after launch | 108.7 MiB main, **190.5 MiB** with its WebKit processes | **96.6 MiB** (one process) | 99.1 MiB |
+| Idle CPU over 5 s | 0.01 s | 0.00 s | 0.07 s |
+| Graph layout, 800 edges | in the WebView (d3-force) | 41.6 ms, off the UI thread | same code |
+
+- **Half the memory.** The native app is one process. Tauri needs its WebKit content and
+  networking processes as well.
+- **Interactive sooner.** The native overview is painted with data in about 0.2 s. For
+  Tauri, 0.39 s only gets to a created WebView, before React has loaded.
+- **The binary is twice as large.** It carries the Metal renderer, the text shaping and
+  PRISM's icon set, which Tauri gets from the system WebView. It is still about 24 MiB.
+- **Renderer.** gpui-pre is the default: it matches or beats gpui-fast on every row and
+  idles at zero CPU. In the first 5-run pass gpui-fast reached its first frame sooner, but
+  the 10-run pass did not repeat that. Both renderers build and pass the same tests in CI.
+- **Not measured:**
+  - frame times while scrolling large tables or hovering the graph (GPUI has no frame
+    timing API we could read from outside);
+  - search latency per keystroke;
+  - the 60 s idle window the spec suggested (5 s were measured).
+
 ## Reading the numbers
 
 - **Interactive queries take single-digit milliseconds** on a 6,000-file, 32,000-occurrence
