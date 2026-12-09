@@ -688,10 +688,7 @@ pub fn run_profile_for_owner(
     )?;
     let plan = crate::runtime::plan_snapshot(&p, |r| match secrets::remote_target(reg, r)? {
         None => secrets::read_vault_value(reg, v, r),
-        Some((provider, ext)) => {
-            let cfg = providers::get(reg, &provider)?;
-            providers::block_on(providers::read(&cfg, &ext))?
-        }
+        Some((provider, ext)) => read_remote(reg, &provider, &ext),
     })?;
     let _ = audit::record(
         reg,
@@ -721,6 +718,19 @@ pub fn run_profile_for_owner(
         // The pinned command is relative to the project it was approved for.
         "directory": Path::new(&p.manifest_path).parent().map(|d| d.display().to_string()),
     }))
+}
+
+#[cfg(feature = "remote")]
+fn read_remote(reg: &Registry, provider: &str, ext: &str) -> Result<crate::secret::SecretValue> {
+    let cfg = providers::get(reg, provider)?;
+    providers::block_on(providers::read(&cfg, ext))?
+}
+
+#[cfg(not(feature = "remote"))]
+fn read_remote(_: &Registry, provider: &str, _: &str) -> Result<crate::secret::SecretValue> {
+    Err(Error::unsupported(format!(
+        "{provider}: this build has no remote providers"
+    )))
 }
 
 // ---------------------------------------------------------------- destinations (ADR 0021)
