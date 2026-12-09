@@ -14,9 +14,7 @@ fn sources() -> Vec<(String, String)> {
                 let rel = p.strip_prefix(root).unwrap().display().to_string();
                 if rel != "ui_tests.rs" {
                     let text = std::fs::read_to_string(&p).unwrap();
-                    // Drop inline unit tests: they may build any request against fakes.
-                    let text = text.split("#[cfg(test)]").next().unwrap().to_string();
-                    out.push((rel, text));
+                    out.push((rel, without_tests(&text)));
                 }
             }
         }
@@ -25,6 +23,69 @@ fn sources() -> Vec<(String, String)> {
     let mut v = vec![];
     walk(&root, &root, &mut v);
     v
+}
+
+/// `text` without its test modules (they may build any request against fakes): each
+/// `#[cfg(test)]` item is removed, `mod x;` or `mod x { … }` up to its matching brace. Code
+/// before and after a test module is kept.
+fn without_tests(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("#[cfg(test)]") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i..];
+        let semi = after.find(';');
+        let open = after.find('{');
+        rest = match (semi, open) {
+            // `mod x;`: the module is a file of its own, skipped by name in `sources`.
+            (Some(s), Some(o)) if s < o => &after[s + 1..],
+            (Some(s), None) => &after[s + 1..],
+            (_, Some(o)) => {
+                let mut depth = 0usize;
+                let mut end = after.len();
+                for (k, c) in after[o..].char_indices() {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = o + k + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                &after[end..]
+            }
+            (None, None) => "",
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn test_modules_are_the_only_code_skipped() {
+    let src = "a();\n#[cfg(test)]\nmod ui_tests;\nfn main() { b(); }\n#[cfg(test)]\nmod tests {\n    fn t() { if x { c(); } }\n}\nfn after() { d(); }\n";
+    let kept = without_tests(src);
+    for k in ["a();", "fn main() { b(); }", "fn after() { d(); }"] {
+        assert!(kept.contains(k), "{k} was skipped: {kept}");
+    }
+    assert!(
+        !kept.contains("c();") && !kept.contains("ui_tests"),
+        "{kept}"
+    );
+    // The real main.rs: its `fn main` follows `#[cfg(test)] mod ui_tests;`.
+    let main = sources()
+        .into_iter()
+        .find(|(f, _)| f == "main.rs")
+        .unwrap()
+        .1;
+    assert!(
+        main.contains("fn main("),
+        "main.rs is not checked past its test module"
+    );
 }
 
 fn sites(needle: &str) -> Vec<String> {
