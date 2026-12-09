@@ -132,6 +132,7 @@ fn every_route_renders(cx: &mut TestAppContext) {
             lab(dir.path(), &*backend);
             initialized = true;
         }
+        cx.update(|cx| studio.update(cx, |s, cx| s.invalidate(cx)));
         for route in ROUTES {
             cx.update(|cx| studio.update(cx, |s, cx| s.go(Route::parse(route), cx)));
             cx.run_until_parked();
@@ -149,6 +150,16 @@ fn every_route_renders(cx: &mut TestAppContext) {
                 !tree.contains(CANARY),
                 "{route} shows a value in {language:?}"
             );
+            if *route == "secrets/var:API_TOKEN"
+                && aegis_core::runtime::agent_markers_present().is_empty()
+            {
+                // Control: the sweep reads what the page exposes (the matching reference is a
+                // labelled control). Static text is not in GPUI's accessibility tree yet.
+                assert!(
+                    tree.contains("aegis://lab/development/api-token"),
+                    "{route} did not render its content"
+                );
+            }
         }
     }
 }
