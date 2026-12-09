@@ -62,7 +62,8 @@ proves that. A process can ask for it, but it cannot fake it.
   - Session requests are read-only metadata, the same as Studio's views.
 - **Step-up.** Some requests need their own signature, bound by `binding` to the SHA-256 of
   the request's canonical JSON and used once:
-  - requests that return a value (`secret_value`, reveal or copy);
+  - requests that return a value (`secret_value`, reveal or copy, and `profile_run`, the
+    values of an approved profile for `aegis owner run`);
   - requests that change a value (put, rollback, delete);
   - requests that widen access (import, link, share, provider add, approvals, policy, backup,
     init).
@@ -89,7 +90,7 @@ proves that. A process can ask for it, but it cannot fake it.
 
   Reveal does return the value to the webview, because showing it is the point. The sheet
   hides it again after 30 s.
-- **CLI.** `aegis owner init|register|keys|revoke|status|reveal|copy|put` uses the same
+- **CLI.** `aegis owner init|register|keys|revoke|status|reveal|copy|put|run` uses the same
   client (`aegis_core::owner_client`), so the CLI and Studio share one code path to the
   custodian.
 

@@ -2342,6 +2342,7 @@ Commands:
   reveal    Show a value on this terminal (Touch ID)
   copy      Copy a value to the clipboard, hidden from history, cleared afterwards (Touch ID)
   put       Store a value through the custodian (Touch ID)
+  run       Run an approved profile's command with its values (Touch ID)
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2493,6 +2494,44 @@ Options:
       --description <DESCRIPTION>  
   -h, --help                       Print help
   -V, --version                    Print version
+```
+
+### `aegis owner run`
+
+```text
+Run an approved profile's command with its values (Touch ID)
+
+The project and environment come from the aegis.yaml found from here unless given. Only an approved
+snapshot runs, in the directory of the manifest it was approved from.
+
+Usage: aegis owner run [OPTIONS] --profile <PROFILE>
+
+Options:
+      --json
+          Machine-readable JSON output
+
+      --profile <PROFILE>
+          
+
+      --home <HOME>
+          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis, ~/.local/share/aegis)
+          
+          [env: AEGIS_HOME=]
+
+      --project <PROJECT>
+          The project (default: the `project` of the aegis.yaml found from here)
+
+      --env <ENV>
+          The environment (default: the profile's, else the manifest's)
+
+      --manifest <PATH>
+          
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
 ```
 
 ## `aegis version`

@@ -930,6 +930,22 @@ pub enum OwnerCmd {
         #[arg(long)]
         description: Option<String>,
     },
+    /// Run an approved profile's command with its values (Touch ID)
+    ///
+    /// The project and environment come from the aegis.yaml found from here unless given.
+    /// Only an approved snapshot runs, in the directory of the manifest it was approved from.
+    Run {
+        #[arg(long)]
+        profile: String,
+        /// The project (default: the `project` of the aegis.yaml found from here)
+        #[arg(long)]
+        project: Option<String>,
+        /// The environment (default: the profile's, else the manifest's)
+        #[arg(long)]
+        env: Option<String>,
+        #[arg(long, value_name = "PATH")]
+        manifest: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]

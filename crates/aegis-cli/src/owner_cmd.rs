@@ -17,7 +17,7 @@ use aegis_gateway::client::OwnerClient;
 use base64::Engine;
 use serde_json::json;
 use std::io::{IsTerminal, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
@@ -365,6 +365,84 @@ pub fn cmd_owner(json_out: bool, c: OwnerCmd) -> Result<i32> {
                 )
             });
         }
+        OwnerCmd::Run {
+            profile,
+            project,
+            env,
+            manifest,
+        } => {
+            aegis_core::admin::require_human("aegis owner run")?;
+            let (project, environment) = run_target(&profile, project, env, manifest)?;
+            let c = client()?;
+            let mut v = c
+                .call(
+                    Req::ProfileRun {
+                        project: project.clone(),
+                        profile,
+                        environment: environment.clone(),
+                    },
+                    &sign,
+                )
+                .map_err(plane_err)?;
+            if let Some(d) = v["directory"].as_str() {
+                std::env::set_current_dir(d)
+                    .map_err(|e| aegis_core::error::io_ctx(e, "cannot enter", Path::new(d)))?;
+            }
+            let command: Vec<String> =
+                serde_json::from_value(v["command"].take()).unwrap_or_default();
+            let inherit: Option<Vec<String>> =
+                serde_json::from_value(v["inherit_env"].take()).unwrap_or(None);
+            let mut vars = vec![];
+            if let Some(serde_json::Value::Object(m)) =
+                v.get_mut("vars").map(serde_json::Value::take)
+            {
+                for (k, val) in m {
+                    if let serde_json::Value::String(mut s) = val {
+                        vars.push((k, aegis_core::secret::SecretValue::from_str_value(&s)));
+                        zeroize::Zeroize::zeroize(&mut s);
+                    }
+                }
+            }
+            let plan = aegis_core::runtime::RunPlan::from_parts(
+                v["project"].as_str().unwrap_or(&project).to_string(),
+                v["environment"]
+                    .as_str()
+                    .unwrap_or(&environment)
+                    .to_string(),
+                vars,
+                aegis_core::runtime::inherited_names(inherit.as_deref()),
+            );
+            match aegis_core::runtime::exec(plan, &command)? {}
+        }
     }
     Ok(0)
+}
+
+/// Project and environment of `aegis owner run`: the flags, else the manifest found from
+/// the current directory (its `project`, then the profile's or the manifest's environment).
+fn run_target(
+    profile: &str,
+    project: Option<String>,
+    env: Option<String>,
+    manifest: Option<PathBuf>,
+) -> Result<(String, String)> {
+    if let (Some(p), Some(e)) = (&project, &env) {
+        return Ok((p.clone(), e.clone()));
+    }
+    let path = match manifest {
+        Some(p) => p,
+        None => {
+            aegis_core::manifest::find_manifest(&std::env::current_dir()?).ok_or_else(|| {
+                Error::not_found("no aegis.yaml found in this directory or its parents")
+                    .with_hint("run it from the project, or give --project and --env")
+            })?
+        }
+    };
+    let m = aegis_core::manifest::load(&path)?;
+    let prof_env = m.profiles.get(profile).and_then(|p| p.environment.clone());
+    let environment = env
+        .or(prof_env)
+        .or(m.environment.clone())
+        .ok_or_else(|| Error::invalid("no environment: give --env"))?;
+    Ok((project.unwrap_or(m.project), environment))
 }
