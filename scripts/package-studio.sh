@@ -22,9 +22,11 @@ done
 case "$RENDERER" in gpui-pre|gpui-fast) ;; *) echo "renderer must be gpui-pre or gpui-fast" >&2; exit 2 ;; esac
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' studio/Cargo.toml | head -1)
-# gpui-pre builds into studio/target, gpui-fast into studio/target/fast (as CI and the bench do).
-SUB=target; [ "$RENDERER" = gpui-fast ] && SUB=target/fast
+# Its own target folder: the path remapping below would otherwise invalidate development builds.
+SUB=target/package/$RENDERER
 TARGET_DIR=studio/$SUB
+# No build-machine paths in the binary (as scripts/package.sh does for the CLI).
+export RUSTFLAGS="--remap-path-prefix=$PWD=/aegis --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 (cd studio && CARGO_TARGET_DIR="$SUB" cargo build --release --locked -p aegis-studio \
   --no-default-features --features "$RENDERER")
 
