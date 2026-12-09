@@ -121,7 +121,7 @@ studio/                       (new, own Cargo workspace, own toolchain 1.100.1)
   crates/aegis-studio-core/   no GPUI: Backend trait, mode, request executor, value guards,
                               route parsing, view models. Unit-tested on stable.
   crates/aegis-studio/        GPUI + PRISM: shell, views, graph canvas, settings, packaging
-studio-tauri/                 the 2.1.0 app, moved, built in CI until parity is certified
+studio-tauri/                 the 2.1.0 app, moved; removed in 2.2 once parity was checked
 ```
 
 - **Dependencies:** `prism-ui = "0.3"` and `gpui-kit = "=0.13.0"` from crates.io, same backend

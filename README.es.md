@@ -15,7 +15,7 @@
 
 [🇬🇧 English](README.md) · 🇪🇸 Español
 
-<img src="docs/evidence/1.1.0/studio/native/native-01-overview.png" alt="Vista general de AEGIS Studio" width="820">
+<img src="docs/evidence/2.2.0/studio-native/liquid-glass-light-overview.png" alt="Vista general de AEGIS Studio" width="820">
 
 </div>
 
@@ -41,7 +41,7 @@ y que solo los usan personas. **AEGIS no supone ninguna de las dos.**
 | ▶️ **Ejecutar** | `aegis run -- npm start` inyecta exactamente las variables correctas en un proceso, sin shell y sin filtrar el entorno del padre. |
 | 🤖 **Intermediar** | Los agentes llaman a las APIs por **MCP**. El gateway de AEGIS añade la credencial, bloquea SSRF y borra cualquier eco de la clave. **El agente nunca la recibe.** |
 | ⚖️ **Gobernar** | Política de denegación por defecto, sesiones cortas y revocables, aprobación humana por operación y una auditoría encadenada por hash. |
-| 💻 **Studio** | Una app de escritorio nativa (Tauri) para hacer todo esto de forma visual. Nunca muestra un valor. |
+| 💻 **Studio** | Una app de escritorio nativa en Rust (GPUI + PRISM, sin WebView) para hacer todo esto de forma visual. Los valores quedan sellados; solo los muestras tú, 30 s. |
 
 ## 🔄 Cómo funciona
 
@@ -143,25 +143,25 @@ búsqueda se verificaron con los clientes reales **Claude Code** y **Codex**.
 
 <table>
 <tr>
-<td><img src="docs/evidence/1.1.0/studio/native/native-02-search.png" alt="Búsqueda"></td>
-<td><img src="docs/evidence/1.1.0/studio/native/native-06-graph.png" alt="Grafo de dependencias"></td>
+<td><img src="docs/evidence/2.2.0/studio-native/liquid-glass-light-secrets.png" alt="Secretos"></td>
+<td><img src="docs/evidence/2.2.0/studio-native/liquid-glass-dark-graph.png" alt="Grafo de dependencias"></td>
 </tr>
 <tr>
-<td align="center">🔍 Busca en todo, nunca en los valores</td>
+<td align="center">🔑 Los secretos quedan sellados</td>
 <td align="center">🕸️ Grafo de dependencias</td>
 </tr>
 <tr>
-<td><img src="docs/evidence/1.1.0/studio/flows/16-agent-requests.png" alt="Solicitudes de agentes"></td>
-<td><img src="docs/evidence/1.1.0/studio/native/native-10-security.png" alt="Auditoría de seguridad"></td>
+<td><img src="docs/evidence/2.2.0/studio-native/liquid-glass-dark-agents.png" alt="Solicitudes de agentes"></td>
+<td><img src="docs/evidence/2.2.0/studio-native/material-light-overview.png" alt="Vista general (Material Expressive)"></td>
 </tr>
 <tr>
 <td align="center">🤖 Aprueba las solicitudes de los agentes operación por operación</td>
-<td align="center">🛡️ Auditoría de seguridad</td>
+<td align="center">🎨 Cuatro lenguajes visuales, claro y oscuro</td>
 </tr>
 </table>
 
 ```bash
-cd studio && npm ci && npx tauri build --bundles app    # compila AEGIS Studio.app
+scripts/package-studio.sh    # compila studio/target/bundle/AEGIS Studio.app
 ```
 
 ## ⚡ Rendimiento
@@ -204,7 +204,7 @@ La documentación técnica está en inglés. El informe de la versión está en 
 
 ## 🛠️ Compilar desde el código
 
-Necesitas Rust ≥ 1.94 y, para Studio, Node ≥ 20.
+Necesitas Rust ≥ 1.94 (Studio fija su propio toolchain en `studio/rust-toolchain.toml`).
 
 ```bash
 cargo build --release -p aegis-cli --features aws      # → target/release/aegis

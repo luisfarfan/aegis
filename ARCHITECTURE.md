@@ -12,8 +12,8 @@ crates/
   aegis-mcp       MCP server over stdio (no async runtime; one request per line)
   aegis-cli       `aegis` binary (clap); every command has --json
 studio/
-  src/            React 19 + TypeScript views
-  src-tauri/      Tauri 2 shell exposing an allowlisted `api` command over aegis-core
+  crates/aegis-studio-core/   UI-free backend: typed requests, owner plane, values
+  crates/aegis-studio/        native window (GPUI Kit + PRISM UI)
 lab/              synthetic certification lab, mocks, e2e and benchmarks
 fuzz/             cargo-fuzz targets for every parser
 ```
@@ -144,29 +144,30 @@ The CLI is a thin layer over aegis-core.
 - **Error reporting:** the error reporter withholds any message that matches a credential
   pattern.
 
-## Studio (`studio/`, ADR 0008)
+## Studio (`studio/`, ADR 0022)
 
-- **Shell:** Tauri 2 with the `core:default` capability only. There are no shell, fs or http
-  plugins, a strict CSP (no remote scripts, no `unsafe-eval`) and a frozen prototype.
-- **Backend surface:** three commands.
-  - `api(req)` takes the typed request enum `aegis_core::owner_api::Req`; anything else
-    fails to deserialize. Operations are audited "via studio" in local mode and "via
-    owner-plane" in separate-user mode.
-  - `studio_mode()` reports whether Studio runs on this user's own vault (local) or on the
-    custodian's owner plane (ADR 0019). In owner mode, a Touch ID signature opens a
-    10-minute session. Each value read, value change or access widening needs one more
-    signature, bound to that request.
-  - `copy_secret(ref, version, clear_after)` puts a value on the clipboard without it
-    entering the webview.
-- **Values:** sealed everywhere by default. The owner can store (typed, pasted or from a
-  file), restore a version, delete, copy, and show. Show is the only request that returns a
-  value to the webview, and the page hides it after 30 s.
-- **Testing:** in development and in UI tests, the same frontend talks to a Vite middleware
-  bridge that runs `aegis --json`. It is enabled only with `AEGIS_STUDIO_BRIDGE=1`.
+A native Rust app on GPUI Kit and PRISM UI: no webview, JavaScript or Node.
+
+- **`aegis-studio-core`** (no UI): the `Backend` trait, its typed request enum
+  `aegis_core::owner_api::Req` and the two planes. Local mode dispatches in process on the
+  user's own vault, audited "via studio". Separate-user mode talks to the custodian's owner
+  plane (ADR 0019): a Touch ID signature opens a 10-minute session, and each value read, value
+  change or access widening needs one more signature bound to that request, audited "via
+  owner-plane". `send` refuses value and profile-run requests; only the `values` module may
+  ask for a value, and Studio never runs a profile.
+- **`aegis-studio`** (the window): views, sheets and the dependency graph. Values are sealed
+  everywhere by default. The owner can store (typed or from a file), restore a version,
+  delete, copy and show. Copy goes from the core to the clipboard, concealed from history and
+  cleared after 1–300 s; it never reaches a view. Show is the one place a value is painted:
+  for 30 s, and hidden on Escape, Hide, navigation or when the window loses focus.
+- **Testing:** a contract test runs every value path against a throwaway vault with a canary,
+  a headless walk renders every route in every visual language, and the value surface is
+  checked on the source (`studio/crates/*/tests`).
 
 ## Key decisions
 
 See [docs/adr/](docs/adr/): Rust modular monolith (0001), the age library instead of shelling
 out to SOPS (0002), SQLite for metadata and the graph (0003), a hand-written MCP stdio server
 (0004), the gateway as an explicit broker on a unix socket (0005), identity and key storage
-(0006), the policy model (0007), Studio on Tauri + React (0008), and the YAML parser (0009).
+(0006), the policy model (0007), Studio on Tauri + React (0008, superseded by 0022: native
+Rust on GPUI Kit and PRISM UI), and the YAML parser (0009).
