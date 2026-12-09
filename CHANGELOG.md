@@ -13,6 +13,8 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-09
+
 ### Changed
 
 - **AEGIS Studio is a native app** (ADR 0022), written in Rust on GPUI Kit and PRISM UI.
