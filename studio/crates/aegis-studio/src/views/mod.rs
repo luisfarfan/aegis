@@ -36,6 +36,10 @@ pub struct ViewState {
     pub backup_result: Option<serde_json::Value>,
     pub backup_check: Option<serde_json::Value>,
     pub onboarding_step: usize,
+    /// 0: system keychain, 1: identity file.
+    pub onboarding_backend: usize,
+    /// The approval length picked for each pending request (index into `forms::TTLS`).
+    pub ttl: std::collections::HashMap<String, usize>,
 }
 
 pub fn icon_for(id: &str) -> IconName {

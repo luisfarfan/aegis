@@ -8,7 +8,7 @@ use prism_ui::gpui::{
     AnyElement, AppContext as _, Context, IntoElement, ParentElement, SharedString, Styled, Window,
     div, px,
 };
-use prism_ui::kit::{DataTable, InputEvent, InputState};
+use prism_ui::kit::{InputEvent, InputState};
 use prism_ui::prelude::*;
 use serde_json::Value;
 
@@ -225,11 +225,7 @@ fn results(
     );
     stack(sp(cx).sm)
         .child(Text::caption(SharedString::from(summary)))
-        .child(
-            div()
-                .h(px(sp(cx).xxxl * 10.))
-                .child(DataTable::new(&table).stripe(true)),
-        )
+        .child(ui::data_table(&table, 14, cx))
         .child(Text::caption("Double-click a row to open it."))
         .into_any_element()
 }

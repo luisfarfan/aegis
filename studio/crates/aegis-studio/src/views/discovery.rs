@@ -9,7 +9,6 @@ use aegis_studio_core::{Req, forms, send};
 use prism_ui::gpui::{
     AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, px,
 };
-use prism_ui::kit::DataTable;
 use prism_ui::prelude::*;
 use serde_json::Value;
 use std::time::Duration;
@@ -338,11 +337,7 @@ fn findings(
             .and_then(|ix| table.read(cx).delegate().original(ix))
             .and_then(|o| shown.get(o).cloned());
         stack(sp.sm)
-            .child(
-                div()
-                    .h(px(sp.xxxl * 8.))
-                    .child(DataTable::new(&table).stripe(true)),
-            )
+            .child(ui::data_table(&table, 10, cx))
             .child(match selected {
                 None => Text::caption(
                     "Select a finding to decide on it. Double-click opens its variable.",
