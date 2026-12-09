@@ -13,6 +13,7 @@ Every number is a measurement of a real process on this machine:
 - idle CPU: CPU seconds used during 5 s of idling after that.
 Medians of R runs. Writes JSON to --out and prints a Markdown table.
 """
+from typing import Callable
 import json
 import os
 import statistics
@@ -25,7 +26,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 args = sys.argv[1:]
 
 
-def opt(name, default):
+def opt(name: str, default: str) -> str:
     return args[args.index(name) + 1] if name in args else default
 
 
@@ -43,17 +44,17 @@ ENV = {k: v for k, v in os.environ.items() if k not in MARKERS}
 ENV.update(AEGIS_HOME=HOME, AEGIS_STUDIO_CONFIG=os.path.join(CONFIG, "settings.toml"))
 
 
-def ps(pid, field):
+def ps(pid: int, field: str) -> str:
     out = subprocess.run(["ps", "-o", f"{field}=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return out
 
 
-def rss(pid):
+def rss(pid: int) -> int:
     v = ps(pid, "rss")
     return int(v) * 1024 if v else 0
 
 
-def cpu_seconds(pid):
+def cpu_seconds(pid: int) -> float:
     v = ps(pid, "time")  # [[dd-]hh:]mm:ss.cc
     if not v:
         return 0.0
@@ -64,18 +65,18 @@ def cpu_seconds(pid):
     return secs
 
 
-def webkit_pids():
+def webkit_pids() -> set[int]:
     out = subprocess.run(["pgrep", "-f", "com.apple.WebKit"], capture_output=True, text=True).stdout.split()
     return {int(x) for x in out}
 
 
-def size_of(path):
+def size_of(path: str) -> int:
     if os.path.isdir(path):
         return sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(path) for f in fs)
     return os.path.getsize(path)
 
 
-def idle_and_memory(p, extra=lambda: set()):
+def idle_and_memory(p: subprocess.Popen, extra: Callable[[], set[int]] = set) -> tuple[bool, int, int, float]:
     time.sleep(3)
     alive = p.poll() is None
     main = rss(p.pid)
@@ -87,7 +88,7 @@ def idle_and_memory(p, extra=lambda: set()):
     return alive, main, total, c1 - c0
 
 
-def native(binary):
+def native(binary: str) -> dict:
     first, ready, mains, cpus, alive = [], [], [], [], True
     for _ in range(RUNS):
         out = subprocess.run([binary, "--bench"], capture_output=True, text=True, env=ENV, timeout=60).stdout
@@ -116,7 +117,7 @@ def native(binary):
     }
 
 
-def tauri(app):
+def tauri(app: str) -> dict:
     binary = os.path.join(app, "Contents", "MacOS", "aegis-studio")
     starts, mains, totals, cpus, alive = [], [], [], [], True
     for _ in range(RUNS):
@@ -149,7 +150,7 @@ def tauri(app):
     }
 
 
-def main():
+def main() -> None:
     if not os.path.exists(os.path.join(HOME, "registry.db")):
         raise SystemExit(f"no lab vault at {HOME} (run lab/e2e.sh first)")
     results = {}
