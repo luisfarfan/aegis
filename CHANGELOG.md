@@ -36,8 +36,9 @@ are the public interface. A breaking change to any of them requires a new major 
 - Removed: the Tauri/React app, its Node toolchain, Playwright and WebDriver suites and their
   CI jobs. Parity is checked by `studio/crates/aegis-studio/tests/parity.rs` and the native
   tests; the 2.1.0 app for the before/after benchmark is built from the `v2.1.0` tag.
-- Releases attach `AEGIS Studio.app` (ad hoc signed, like 2.1.0's) and `THIRD_PARTY_NOTICES.md`
-  now lists the Studio crates instead of npm packages.
+- Releases now attach `AEGIS Studio.app` to the macOS archive, ad hoc signed and not
+  notarized; until 2.1.0, Studio was built from source only. `THIRD_PARTY_NOTICES.md` now
+  lists the Studio crates instead of npm packages.
 
 ## [2.1.0] - 2026-12-08
 
