@@ -242,6 +242,7 @@ version = "2.2.0"
 dependencies = [
  "aegis-core",
  "aegis-studio-core",
+ "base64 0.22.1",
  "gpui-kit",
  "prism-ui",
  "serde",

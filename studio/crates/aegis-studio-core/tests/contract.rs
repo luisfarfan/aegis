@@ -53,7 +53,7 @@ fn values_only_through_the_values_module() {
     put.expect("put");
 
     // The value comes back through Reveal, and only there.
-    assert_eq!(values::reveal(&b, r, None).unwrap().as_str(), CANARY);
+    assert_eq!(values::reveal(&b, r, None).unwrap().expose_secret(), CANARY);
     for purpose in [ValuePurpose::Reveal, ValuePurpose::Copy] {
         let req = Req::SecretValue {
             reference: r.into(),

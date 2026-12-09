@@ -24,7 +24,10 @@ impl Backend for Vault {
     }
 }
 
-/// A synthetic canary: if it appears in the accessibility tree, a value reached the screen.
+/// A synthetic canary. The route walk checks it never reaches the accessibility tree (what a
+/// screen reader or Computer Use reads). GPUI does not put painted text in that tree, so the
+/// screen itself is covered by `a_revealed_value_is_temporary` (the one place a value is
+/// painted, and when it goes away) and by tests/surface.rs (no other place can paint one).
 const CANARY: &str = "aegis-canary-ui-5d1e8a40-not-a-secret";
 
 /// Two fictitious projects that share one canary value, so duplicates, findings and the
@@ -162,4 +165,122 @@ fn every_route_renders(cx: &mut TestAppContext) {
             }
         }
     }
+}
+
+/// Answers value requests with the canary, everything else from the throwaway vault.
+struct Canary(Vault);
+
+impl Backend for Canary {
+    fn call(&self, req: Req) -> R {
+        use base64::Engine as _;
+        match req {
+            Req::SecretValue { .. } => Ok(serde_json::json!({
+                "value_b64": base64::engine::general_purpose::STANDARD.encode(CANARY)
+            })),
+            other => self.0.call(other),
+        }
+    }
+    fn mode(&self) -> ModeInfo {
+        ModeInfo::Local
+    }
+}
+
+/// The reveal lifecycle (spec §4.2): a value is shown only after it is asked for, and goes
+/// away on Escape, when the window loses focus, when its time is up, and never appears if
+/// the window was already in the background when it arrived.
+#[gpui_kit::test]
+fn a_revealed_value_is_temporary(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = AegisHome::resolve(Some(&dir.path().join("home"))).unwrap();
+    let vault = Vault(home);
+    vault
+        .call(Req::Init {
+            backend: Some("file".into()),
+        })
+        .expect("init");
+    let backend: Arc<dyn Backend> = Arc::new(Canary(vault));
+    cx.update(|cx| {
+        prism_ui::init(PrismSettings::default(), cx);
+        crate::app::bind_keys(cx);
+    });
+    let reference = "aegis://lab/development/api-token".to_string();
+    let mut studio = None;
+    let b = backend.clone();
+    let r = reference.clone();
+    let window = cx.open_window(
+        size(px(1280.), px(840.)),
+        |window, cx: &mut Context<Root>| {
+            let v = cx.new(|cx| Studio::new(b, Route::parse(&format!("secrets/{r}")), window, cx));
+            studio = Some(v.clone());
+            Root::new(v, window, cx)
+        },
+    );
+    let studio = studio.unwrap();
+    let mut vcx = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    let activate = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, w, _| w.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let reveal = |cx: &mut TestAppContext| {
+        let r = reference.clone();
+        cx.update_window(window.into(), |_, w, cx| {
+            studio.update(cx, |s, cx| {
+                crate::sheets::reveal::fetch_and_show(s, r, None, w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, cx| w.render_frame(cx))
+            .unwrap();
+    };
+    let shown = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            studio
+                .read(cx)
+                .reveal
+                .as_ref()
+                .and_then(|r| r.value.as_ref().ok())
+                .map(|v| v.expose_secret() == CANARY)
+        })
+    };
+
+    // Nothing is shown until asked.
+    activate(cx);
+    assert_eq!(shown(cx), None);
+
+    // Asked: shown; Escape hides it, even with nothing focused before.
+    reveal(cx);
+    assert_eq!(shown(cx), Some(true), "the value is shown after asking");
+    vcx.dispatch_action(crate::app::HideValue);
+    assert_eq!(shown(cx), None, "Escape hides it");
+
+    // The window loses focus: hidden.
+    reveal(cx);
+    assert_eq!(shown(cx), Some(true));
+    vcx.deactivate_window();
+    assert_eq!(shown(cx), None, "deactivating the window hides it");
+
+    // Arrives while the window is in the background: never shown.
+    reveal(cx);
+    assert_eq!(
+        shown(cx),
+        None,
+        "a value arriving in the background is dropped"
+    );
+
+    // Time is up: the ticker drops it.
+    activate(cx);
+    reveal(cx);
+    cx.update(|cx| {
+        studio.update(cx, |s, _| {
+            if let Some(r) = s.reveal.as_mut() {
+                r.until = std::time::Instant::now();
+            }
+        })
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), None, "it expires");
 }

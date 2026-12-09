@@ -79,7 +79,7 @@ pub struct Studio {
     pub prefs: Prefs,
     pub search: Entity<InputState>,
     pub scroll: ScrollHandle,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     tables: HashMap<&'static str, (u64, Entity<TableState<Rows>>)>,
     pub scan: ScanState,
     /// Per-view UI state that is not data (tabs, filters, selections).
