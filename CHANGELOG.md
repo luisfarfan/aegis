@@ -13,7 +13,7 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
-## [2.0.0] - pending release
+## [2.0.0] - 2026-12-08
 
 ### Added
 
