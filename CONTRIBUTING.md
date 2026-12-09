@@ -28,7 +28,7 @@ cargo deny check                             # advisories, licenses, bans, sourc
 gitleaks git --redact . && gitleaks dir --redact .
 lab/e2e.sh --skip-studio                     # 20-step certification flow (needs python3, jq)
 cd fuzz && cargo +nightly fuzz run dotenv -- -max_total_time=60
-cd studio && npm ci && npm run typecheck && npm run test:ui
+(cd studio && cargo test --workspace --locked)    # Studio: contract, canary, headless walk
 ```
 
 Agent-facing commands refuse to run when agent markers (`CLAUDECODE`, `CODEX_SANDBOX`, …) are
@@ -41,5 +41,5 @@ unset, as `lab/e2e.sh` does.
 - Update `CHANGELOG.md` under *Unreleased*, and the docs/schemas when a format changes.
   Regenerate `docs/cli-reference.md` with `scripts/gen_cli_docs.py` when the CLI changes.
 - CI must be green: fmt, clippy (`-D warnings`), tests on macOS and Linux, cargo-deny,
-  gitleaks, Studio typecheck and build.
+  gitleaks, Studio lint, tests and bundle.
 - By contributing, you agree that your contributions are licensed under Apache-2.0.

@@ -126,7 +126,7 @@ this comparison.
 ## Studio 2.2.0: native app against the 2.1.0 Tauri app
 
 The same Mac and the same synthetic lab vault (`lab/out/home`). Run with
-`python3 lab/bench_studio.py`, using medians. Tauri and gpui-pre come from a 5-run pass. The
+`python3 lab/bench_studio.py --tauri <2.1.0 app>` (built from the `v2.1.0` tag), using medians. Tauri and gpui-pre come from a 5-run pass. The
 renderer comparison comes from a separate 10-run pass, `--runs 10`.
 
 | Metric | Tauri 2.1.0 | Native, gpui-pre (default) | Native, gpui-fast |

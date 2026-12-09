@@ -43,8 +43,9 @@ GPUI Kit renders with Metal, has no WebView and no JavaScript, and has virtualiz
   (213 vs 263 ms), memory (96.6 vs 99.1 MiB) and idle CPU (0 vs 0.07 s per 5 s). gpui-fast
   builds and passes the same tests. The numbers are in `docs/benchmarks.md`.
   `scripts/package-studio.sh --renderer` builds either.
-- **Tauri is retired** once parity is certified. `studio-tauri/` stays in the 2.2 tree as the
-  baseline for the before/after measurement and is removed in the following release.
+- **Tauri is retired** in 2.2, once parity was checked (the parity map test, the headless walk
+  and a Computer Use walk on a synthetic vault). The before/after baseline is the 2.1.0 app,
+  built from the `v2.1.0` tag (`lab/bench_studio.py --tauri`).
 
 ## Consequences
 

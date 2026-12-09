@@ -33,8 +33,11 @@ are the public interface. A breaking change to any of them requires a new major 
   - a configurable clipboard clear time.
 - Fixed: applying a policy file now works in owner mode (Studio sends the file's content).
   Long lists of consumers and copies are capped and point to the graph.
-- `studio-tauri/` holds the 2.1.0 app as the measured baseline. It is no longer built for
-  releases.
+- Removed: the Tauri/React app, its Node toolchain, Playwright and WebDriver suites and their
+  CI jobs. Parity is checked by `studio/crates/aegis-studio/tests/parity.rs` and the native
+  tests; the 2.1.0 app for the before/after benchmark is built from the `v2.1.0` tag.
+- Releases attach `AEGIS Studio.app` (ad hoc signed, like 2.1.0's) and `THIRD_PARTY_NOTICES.md`
+  now lists the Studio crates instead of npm packages.
 
 ## [2.1.0] - 2026-12-08
 

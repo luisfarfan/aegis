@@ -14,7 +14,7 @@ AEGIS is a single-user, local-first tool. Components and trust boundaries:
 
 ```
  ┌──────────── Human admin (TTY) ─────────────┐
- │ aegis CLI / AEGIS Studio (Tauri)           │  holds: vault identity (keychain or 0600 file)
+ │ aegis CLI / AEGIS Studio (native)          │  holds: vault identity (keychain or 0600 file)
  └──────┬──────────────────────────┬──────────┘
         │ SQLite metadata (0600)   │ age-encrypted vault blobs (0600)
         ▼                          ▼
@@ -76,7 +76,7 @@ Legend: **M** = mitigated (control + test), **P** = partially mitigated, **O** =
 | T1 | **Prompt injection** convinces the agent to exfiltrate credentials | M (for brokered secrets) / P (runtime secrets) | MCP exposes no `get_secret`; brokered secrets never leave the gateway; responses scrubbed for secret values; gateway destinations are fixed in validated manifests; deny-by-default policy; human approval for access requests | `aegis-mcp` `no_value_or_exec_tools_and_strict_schemas`, gateway `brokered_call_attaches_credential_and_scrubs_reflection`, e2e step 14 |
 | T2 | **Compromised agent** with shell access as the same user | P | Session tokens are scoped, short-lived, revocable, hashed at rest; `aegis run` refuses to run when it detects an agent environment unless a pinned run profile allows the exact command; brokered secrets are never injectable. **Not** a boundary if the agent can read the vault identity file (A1/A2). | `run_refuses_agent_env`, doctor isolation report |
 | T3 | **Malicious generated code** run via `aegis run` reads the injected env | O (by design) / P | Env injection is *not* isolation. Only `access: runtime` entries for the resolved project+environment are injected, and only refs of the project's own namespace or of a namespace a human shared with it (ADR 0016: a cloned repo's `aegis.yaml` cannot pull other secrets); inherited env filtered to an allowlist; profiles pin the command. Documented in docs/agent-integration.md. | `run_injects_only_authorized` (also asserts the parent env is cleared) |
-| T4 | **Compromised dependency** (supply chain) | P | Small dependency set, `cargo deny` (advisories, licenses, sources), lockfile committed, no install scripts in Studio beyond pinned npm deps, `npm audit` in CI | `deny.toml`, certification report |
+| T4 | **Compromised dependency** (supply chain) | P | Small dependency set, `cargo deny` (advisories, licenses, sources), lockfile committed, Studio is Rust only (no npm), `cargo deny` on both workspaces in CI | `deny.toml`, `studio/deny.toml` |
 | T5 | **Credential theft from disk** (vault, backups) | M | Values only stored age-encrypted (0600 files, 0700 dirs); identity in keychain or 0600 file; SQLite stores no plaintext values (canary scan of the DB in tests) | `vault_roundtrip_and_versions`, `canary_not_in_sqlite` |
 | T6 | **Same-user process reads the store** | M (separate-user) / O (same-user) | Separate-user mode: custodian-owned 0700 home, agent plane on an allowlisted socket, no admin requests on the socket, `require_isolation` (ADR 0014). Same-user mode stays open (A1). | `lab/isolation/run.sh` (23 checks, CI job `isolation`), `require_isolation_refuses_every_same_user_request` |
 | T7 | **Reading environment variables** of a process launched with secrets (`/proc/<pid>/environ`, `ps eww`) | P | Secrets are never passed in argv; `aegis run` uses `execve` env only for the child; values never in shell history (no secret CLI args: `aegis import` reads from files or stdin). Same-user env reading remains possible (A1). | design rule; CLI `secret_put_from_stdin_and_list` |
@@ -89,7 +89,7 @@ Legend: **M** = mitigated (control + test), **P** = partially mitigated, **O** =
 | T14 | **Policy manipulation** (agent edits policy to grant itself access) | P | Policies are only effective after `aegis policy apply` (validation + SHA-256 recorded + audit event); the gateway loads the applied copy from the registry and refuses if the active policy hash does not match; `aegis policy apply` refuses to run in an environment carrying agent markers (`human_guard`); this is a speed bump, not a boundary, since a same-user process can unset the markers. A same-user attacker can still edit the DB (A1). | `policy_tamper_detected`; CLI `sessions_policy_access_and_audit` (asserts the `policy.apply` audit event) |
 | T15 | **Backup theft** | M | Backups are age-encrypted to explicit recipients; the identity is never included in a backup; it is exported separately with `aegis key export`, wrapped with an age scrypt passphrase | `backup_restore_roundtrip`, `backup_without_identity_is_useless`, `identity_export_roundtrip` |
 | T16 | **Encryption key compromise** | P | `aegis key rotate` generates a new identity, re-encrypts every blob atomically, keeps the previous identity in `keys/retired/` until `aegis key retire`. Rotation does not rotate the *secrets* themselves: compromised identity ⇒ rotate upstream credentials (documented). | `key_rotation_reencrypts_all` |
-| T17 | **Privilege escalation** through AEGIS | M | No setuid, no daemon running as root, no shell interpolation (`aegis run` uses `execvp` directly), Tauri has no shell/fs plugins | Tauri capability file, `run_no_shell` |
+| T17 | **Privilege escalation** through AEGIS | M | No setuid, no daemon running as root, no shell interpolation (`aegis run` uses `execvp` directly), Studio starts no processes | `run_no_shell`, `studio/crates/aegis-studio/tests/surface.rs` |
 | T18 | **Compromised connector / provider API** returns hostile data | P | Provider responses are parsed into typed structs with size limits; names are length-limited and sanitized before indexing; connectors are read-only in v1 (no remote writes/rotations/deletes) | provider contract tests |
 | T19 | **Gateway: SSRF** | M | Agent never supplies a host or full URL; only `service` + `operation` + validated path params; base URL comes from the applied service manifest | `path_traversal_and_injection_rejected`, `header_and_query_allowlists_enforced` (absolute URL in a query param) |
 | T20 | **Gateway: host spoofing / Host header** | M | `Host` derived from manifest base URL; agent-supplied headers limited to a per-operation allowlist; `Host`, `Authorization`, `Cookie`, `Proxy-*`, hop-by-hop headers always rejected | `header_and_query_allowlists_enforced` |
@@ -104,7 +104,7 @@ Legend: **M** = mitigated (control + test), **P** = partially mitigated, **O** =
 | T29 | **Gateway: resource exhaustion** | M | Request body ≤ 1 MiB (configurable lower), response ≤ 4 MiB, 30 s timeout, per-session token bucket, global concurrency semaphore | `rate_limit_applies_per_session`, `size_limits_enforced` |
 | T30 | **MCP: identity spoofing** (agent claims to be "admin") | M | MCP never accepts an identity argument; identity comes from the session token in the server process environment, validated against the registry; no token ⇒ `unknown` principal ⇒ denied | `unauthenticated_and_revoked_sessions_denied` |
 | T31 | **MCP: metadata over-exposure** | M | Search/describe results filtered to the session's project/environment scope; paths shown relative to roots; hard result limits | `scoped_session_sees_less`, `search_is_metadata_only_and_policy_filtered` |
-| T32 | **Studio IPC abuse** (XSS → invoke commands) | M | Strict CSP (no remote scripts, no `unsafe-eval`), only AEGIS commands exposed, no shell/fs/http plugins, no secret value reveal command in v1 | `studio/src-tauri/capabilities/default.json` |
+| T32 | **Studio abuse** (injected content drives the app) | L | Native app: no webview, scripts or IPC bridge; requests are the typed `Req` enum; value and profile-run requests are refused outside the `values` module | `studio/crates/aegis-studio-core/tests/contract.rs`, `tests/surface.rs` |
 | T33 | **Metadata disclosure** (paths/names reveal infra) | P | `registry.db` 0600 inside 0700 `AEGIS_HOME`; remote URLs stored with credentials stripped; MCP filtering (T31) | `home_permissions` |
 | T34 | **Discovery executes config** | M | Parsers are pure; no `source`, no shell, no `docker compose config`, no `terraform` invocation | code review, parser tests |
 | T35 | **Predictable-value dedup leaks** (hash of a weak secret) | M | Dedup fingerprints are HMAC-SHA256 with a random 256-bit key stored encrypted in the vault; plain hashes of values are never stored | `fingerprint_is_keyed` |
@@ -157,8 +157,9 @@ Legend: **M** = mitigated (control + test), **P** = partially mitigated, **O** =
 * **Compare-then-write in `sync apply`.** Providers offer no compare-and-set. A change at
   the destination between `plan` and `push` is overwritten; the audit log records the
   push.
-* **Revealed values are on screen.** Studio's Show puts a value in the webview for 30 s
-  because the owner asked to see it. Copy never does: the value goes from the custodian to
+* **Revealed values are on screen.** Studio's Show paints a value for 30 s because
+  the owner asked to see it, and drops it on Escape, navigation or when the window loses
+  focus; a value that arrives while Studio is in the background is never shown. Copy never does: the value goes from the custodian to
   the clipboard, concealed from history and cleared after 1–300 s if still there. Screen
   recording and clipboard managers that ignore the concealed type are outside the model.
 * No independent third-party audit has been performed. **AEGIS v1.0 is not certified for
