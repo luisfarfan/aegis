@@ -233,17 +233,7 @@ fn roots(_: &mut Studio, v: &Value, cx: &mut Context<Studio>) -> AnyElement {
                             r.opt("last_scan").unwrap_or("—".into())
                         ))))
                         .child(Button::new(SharedString::from(format!("rm-root-{}", r.n("id"))), "Remove").ghost().small().on_click(Studio::click(cx, move |s, w, cx| {
-                            s.confirm_act(
-                                "Stop reading this directory?",
-                                format!("AEGIS will no longer read {}. Its indexed names are purged at the next scan. Nothing on disk changes, and secrets already in the vault stay there.", forms::short_path(&p2)),
-                                "Remove directory",
-                                true,
-                                Req::RootRemove { path: p2.clone() },
-                                "Directory removed.",
-                                |_, _, _, _| {},
-                                w,
-                                cx,
-                            )
+                            s.confirm_act(crate::app::Ask { title: ("Stop reading this directory?").into(), consequence: (format!("AEGIS will no longer read {}. Its indexed names are purged at the next scan. Nothing on disk changes, and secrets already in the vault stay there.", forms::short_path(&p2))).into(), button: ("Remove directory").into(), destructive: true }, Req::RootRemove { path: p2.clone() }, "Directory removed.", |_, _, _, _| {}, w, cx)
                         }))),
                 )
         }))

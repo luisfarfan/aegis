@@ -67,6 +67,16 @@ pub struct ScanState {
     pub error: Option<SharedString>,
 }
 
+/// What a confirmation says before a write runs.
+#[derive(Clone)]
+pub struct Ask {
+    pub title: SharedString,
+    pub consequence: SharedString,
+    pub button: SharedString,
+    /// Danger tone, for writes that cannot be undone.
+    pub destructive: bool,
+}
+
 pub struct Studio {
     pub backend: Arc<dyn Backend>,
     pub route: Route,
@@ -360,13 +370,9 @@ impl Studio {
     }
 
     /// Run a write after a confirmation (danger tone for destructive ones).
-    #[allow(clippy::too_many_arguments)]
     pub fn confirm_act(
         &mut self,
-        title: impl Into<SharedString>,
-        consequence: impl Into<SharedString>,
-        button: impl Into<SharedString>,
-        destructive: bool,
+        ask: Ask,
         req: Req,
         ok: impl Into<SharedString>,
         then: impl Fn(&mut Studio, Value, &mut Window, &mut Context<Studio>) + Clone + 'static,
@@ -374,7 +380,12 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let this = cx.entity().downgrade();
-        let title: SharedString = title.into();
+        let Ask {
+            title,
+            consequence,
+            button,
+            destructive,
+        } = ask;
         let ok: SharedString = ok.into();
         confirm(
             window,

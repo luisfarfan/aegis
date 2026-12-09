@@ -149,6 +149,75 @@ fn detail(s: &mut Studio, id: String, window: &mut Window, cx: &mut Context<Stud
     ui::page(title, lede, vec![body], cx)
 }
 
+/// The project a detail page is about, as the bind and import sheets need it.
+struct Proj {
+    id: String,
+    name: String,
+    env: Option<String>,
+    envs: Vec<String>,
+    /// (path, branch, is main)
+    worktrees: Vec<(String, String, bool)>,
+}
+
+impl Proj {
+    fn new(id: &str, env: Option<String>, v: &Value) -> Self {
+        let p = &v["project"];
+        Proj {
+            id: id.to_string(),
+            name: p.s("name"),
+            env,
+            envs: p
+                .list("environments")
+                .iter()
+                .filter_map(|e| e.as_str().map(str::to_string))
+                .collect(),
+            worktrees: p
+                .list("worktrees")
+                .iter()
+                .map(|w| (w.s("path"), w.s("branch"), w.b("is_main")))
+                .collect(),
+        }
+    }
+
+    /// Worktrees as the bind sheet lists them: (path, branch label).
+    fn worktree_choices(&self) -> Vec<(String, String)> {
+        self.worktrees
+            .iter()
+            .map(|(p, b, m)| {
+                let label = if *m {
+                    format!("{} (main)", if b.is_empty() { "main" } else { b })
+                } else {
+                    b.clone()
+                };
+                (p.clone(), label)
+            })
+            .collect()
+    }
+
+    /// The branch a file's worktree is on, for the Files table.
+    fn branch_of(&self, worktree: &str) -> String {
+        self.worktrees
+            .iter()
+            .find(|(p, _, _)| p == worktree)
+            .map(|(_, b, m)| match (b.is_empty(), *m) {
+                (false, _) => b.clone(),
+                (true, true) => "main".to_string(),
+                (true, false) => "—".into(),
+            })
+            .unwrap_or("—".into())
+    }
+
+    fn bind(&self, variable: String) -> sheets::bind::BindTarget {
+        sheets::bind::BindTarget {
+            project: self.id.clone(),
+            name: self.name.clone(),
+            variable,
+            environments: self.envs.clone(),
+            worktrees: self.worktree_choices(),
+        }
+    }
+}
+
 fn detail_body(
     s: &mut Studio,
     id: &str,
@@ -158,17 +227,24 @@ fn detail_body(
     cx: &mut Context<Studio>,
 ) -> AnyElement {
     let sp = sp(cx);
-    let p = &v["project"];
-    let envs: Vec<String> = p
-        .list("environments")
-        .iter()
-        .filter_map(|e| e.as_str().map(str::to_string))
-        .collect();
-    let worktrees: Vec<(String, String, bool)> = p
-        .list("worktrees")
-        .iter()
-        .map(|w| (w.s("path"), w.s("branch"), w.b("is_main")))
-        .collect();
+    let pr = std::rc::Rc::new(Proj::new(id, env, v));
+    let mut parts = vec![header_bar(&pr, v, cx)];
+    if let Some(val) = &s.view.validation {
+        parts.push(validation_banner(val, cx));
+    }
+    parts.push(ui::section("Worktrees", None, cx));
+    parts.push(worktree_list(&pr, cx));
+    parts.extend(requirements(&pr, v, cx));
+    parts.extend(profiles(&pr, v, cx));
+    parts.push(ui::section("Files", None, cx));
+    parts.push(files(&pr, v, cx));
+    stack(sp.lg).children(parts).into_any_element()
+}
+
+/// Back, the environment switch and Validate.
+fn header_bar(pr: &Proj, v: &Value, cx: &mut Context<Studio>) -> AnyElement {
+    let sp = sp(cx);
+    let (id, env, envs) = (pr.id.as_str(), pr.env.clone(), &pr.envs);
     let mut bar = ui::row(sp.sm).child(
         Button::new("all-projects", "All projects")
             .ghost()
@@ -220,43 +296,47 @@ fn detail_body(
                 })),
         );
     }
-    let mut parts = vec![bar.into_any_element()];
-    if let Some(val) = &s.view.validation {
-        let r = &val["resolved"];
-        let ok = val.b("ok");
-        let issues = r.list("issues");
-        let mut b = Banner::new(
-            if ok { Status::Success } else { Status::Danger },
-            if ok {
-                "aegis.yaml is valid"
-            } else {
-                "aegis.yaml has problems"
-            },
-        )
-        .message(format!(
-            "For {}: {} entries checked against the registry.",
-            r.s("environment"),
-            r.list("entries").len()
-        ));
-        if !issues.is_empty() {
-            b = b.action(stack(sp.xxs).children(issues.iter().map(|i| {
-                Text::caption(format!(
-                    "{} · {}{}",
-                    i.s("severity"),
-                    i.opt("key").map(|k| format!("{k}: ")).unwrap_or_default(),
-                    i.s("message")
-                ))
-            })));
-        }
-        parts.push(b.into_any_element());
+    bar.into_any_element()
+}
+
+fn validation_banner(val: &Value, cx: &mut Context<Studio>) -> AnyElement {
+    let sp = sp(cx);
+    let r = &val["resolved"];
+    let ok = val.b("ok");
+    let issues = r.list("issues");
+    let mut b = Banner::new(
+        if ok { Status::Success } else { Status::Danger },
+        if ok {
+            "aegis.yaml is valid"
+        } else {
+            "aegis.yaml has problems"
+        },
+    )
+    .message(format!(
+        "For {}: {} entries checked against the registry.",
+        r.s("environment"),
+        r.list("entries").len()
+    ));
+    if !issues.is_empty() {
+        b = b.action(stack(sp.xxs).children(issues.iter().map(|i| {
+            Text::caption(format!(
+                "{} · {}{}",
+                i.s("severity"),
+                i.opt("key").map(|k| format!("{k}: ")).unwrap_or_default(),
+                i.s("message")
+            ))
+        })));
     }
-    // Worktrees
-    parts.push(ui::section("Worktrees", None, cx));
-    parts.push(if worktrees.is_empty() {
+    b.into_any_element()
+}
+
+fn worktree_list(pr: &Proj, cx: &mut Context<Studio>) -> AnyElement {
+    let sp = sp(cx);
+    if pr.worktrees.is_empty() {
         Text::secondary("Not a git repository.").into_any_element()
     } else {
         stack(sp.xs)
-            .children(worktrees.iter().map(|(path, branch, main)| {
+            .children(pr.worktrees.iter().map(|(path, branch, main)| {
                 ui::row(sp.sm)
                     .child(Icon::new(IconName::GitBranch).tone(Tone::Secondary))
                     .child(Text::mono(forms::short_path(path)))
@@ -264,56 +344,31 @@ fn detail_body(
                     .children(main.then(|| Badge::new("main")))
             }))
             .into_any_element()
-    });
-    // Requirements
-    let pid = id.to_string();
-    let wt_choices: Vec<(String, String)> = worktrees
-        .iter()
-        .map(|(p, b, m)| {
-            (
-                p.clone(),
-                if *m {
-                    format!("{} (main)", if b.is_empty() { "main" } else { b })
-                } else {
-                    b.clone()
-                },
-            )
-        })
-        .collect();
-    let (pid2, envs2, wts2, pname) = (pid.clone(), envs.clone(), wt_choices.clone(), p.s("name"));
-    parts.push(ui::section(
+    }
+}
+
+/// What this project needs, with a Bind action for each unbound variable.
+fn requirements(pr: &std::rc::Rc<Proj>, v: &Value, cx: &mut Context<Studio>) -> Vec<AnyElement> {
+    let sp = sp(cx);
+    let more = pr.clone();
+    let mut parts = vec![ui::section(
         "What this project needs",
         Some(
             Button::new("bind-more", "Bind a variable…")
                 .ghost()
                 .icon(IconName::Link)
                 .on_click(Studio::click(cx, move |s, w, cx| {
-                    sheets::bind::open(
-                        s,
-                        pid2.clone(),
-                        pname.clone(),
-                        String::new(),
-                        envs2.clone(),
-                        wts2.clone(),
-                        w,
-                        cx,
-                    )
+                    sheets::bind::open(s, more.bind(String::new()), w, cx)
                 }))
                 .into_any_element(),
         ),
         cx,
-    ));
+    )];
     parts.push(
         stack(sp.xxs)
             .children(v.list("requirements").iter().map(|r| {
                 let name = r.s("name");
-                let (pid3, envs3, wts3, pname3, name3) = (
-                    pid.clone(),
-                    envs.clone(),
-                    wt_choices.clone(),
-                    p.s("name"),
-                    name.clone(),
-                );
+                let (pr3, name3) = (pr.clone(), name.clone());
                 let sources: Vec<String> = r
                     .list("sources")
                     .iter()
@@ -348,23 +403,20 @@ fn detail_body(
                             .ghost()
                             .small()
                             .on_click(Studio::click(cx, move |s, w, cx| {
-                                sheets::bind::open(
-                                    s,
-                                    pid3.clone(),
-                                    pname3.clone(),
-                                    name3.clone(),
-                                    envs3.clone(),
-                                    wts3.clone(),
-                                    w,
-                                    cx,
-                                )
+                                sheets::bind::open(s, pr3.bind(name3.clone()), w, cx)
                             }))
                             .into_any_element(),
                     })
             }))
             .into_any_element(),
     );
-    // Profiles
+    parts
+}
+
+/// Run profiles, each with Review for agents.
+fn profiles(pr: &Proj, v: &Value, cx: &mut Context<Studio>) -> Vec<AnyElement> {
+    let sp = sp(cx);
+    let mut parts = vec![];
     let profiles: Vec<String> = v
         .list("profiles")
         .iter()
@@ -376,7 +428,7 @@ fn detail_body(
         parts.push(
             stack(sp.xs)
                 .children(profiles.into_iter().map(|name| {
-                    let (pid4, env4, n4) = (pid.clone(), env.clone(), name.clone());
+                    let (pid4, env4, n4) = (pr.id.clone(), pr.env.clone(), name.clone());
                     ui::row(sp.md)
                         .child(Text::new(name.clone()).weight(prism_ui::tokens::Weight::MEDIUM))
                         .child(
@@ -404,82 +456,73 @@ fn detail_body(
                 .into_any_element(),
         );
     }
-    // Files
-    parts.push(ui::section("Files", None, cx));
-    parts.push(
-        stack(sp.xxs)
-            .children(v.list("files").iter().map(|f| {
-                let path = f.s("path");
-                let wt = f.s("worktree");
-                let shown = if !wt.is_empty() && path.starts_with(&format!("{wt}/")) {
-                    path[wt.len() + 1..].to_string()
-                } else {
-                    forms::short_path(&path)
-                };
-                let branch = worktrees
-                    .iter()
-                    .find(|(p, _, _)| *p == wt)
-                    .map(|(_, b, m)| {
-                        if b.is_empty() {
-                            if *m { "main".to_string() } else { "—".into() }
-                        } else {
-                            b.clone()
-                        }
-                    })
-                    .unwrap_or("—".into());
-                let importable = f.s("kind") == "dotenv" && !f.b("encrypted") && f.n("entries") > 0;
-                let (path2, pname5) = (path.clone(), p.s("name"));
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(sp.md))
-                    .py(px(sp.xxs))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            ui::row(sp.xs).child(Text::mono(shown).truncate()).children(
-                                f.b("encrypted")
-                                    .then(|| Badge::new("encrypted").status(Status::Success)),
-                            ),
+    parts
+}
+
+/// The project's config files, with Import for plain .env files.
+fn files(pr: &Proj, v: &Value, cx: &mut Context<Studio>) -> AnyElement {
+    let sp = sp(cx);
+    stack(sp.xxs)
+        .children(v.list("files").iter().map(|f| {
+            let path = f.s("path");
+            let wt = f.s("worktree");
+            let shown = if !wt.is_empty() && path.starts_with(&format!("{wt}/")) {
+                path[wt.len() + 1..].to_string()
+            } else {
+                forms::short_path(&path)
+            };
+            let branch = pr.branch_of(&wt);
+            let importable = f.s("kind") == "dotenv" && !f.b("encrypted") && f.n("entries") > 0;
+            let (path2, pname5) = (path.clone(), pr.name.clone());
+            div()
+                .flex()
+                .items_center()
+                .gap(px(sp.md))
+                .py(px(sp.xxs))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        ui::row(sp.xs).child(Text::mono(shown).truncate()).children(
+                            f.b("encrypted")
+                                .then(|| Badge::new("encrypted").status(Status::Success)),
                         ),
-                    )
-                    .child(div().w(px(sp.xxxl * 2.5)).child(Text::secondary(branch)))
-                    .child(
-                        div()
-                            .w(px(sp.xxxl * 2.))
-                            .child(Text::secondary(f.s("kind"))),
-                    )
-                    .child(
-                        div()
-                            .w(px(sp.xxxl * 2.))
-                            .child(Text::secondary(f.opt("environment").unwrap_or("—".into()))),
-                    )
-                    .child(
-                        div()
-                            .w(px(sp.xxxl * 1.5))
-                            .child(Text::secondary(format!("{} vars", f.n("entries")))),
-                    )
-                    .child(div().w(px(sp.xxxl * 2.)).child(if f.n("findings") > 0 {
-                        ui::badge(format!("{} findings", f.n("findings"))).into_any_element()
-                    } else {
-                        div().into_any_element()
-                    }))
-                    .child(div().w(px(sp.xxxl * 2.)).children(importable.then(|| {
-                        Button::new(SharedString::from(format!("imp-{path}")), "Import…")
-                            .ghost()
-                            .small()
-                            .on_click(Studio::click(cx, move |s, w, cx| {
-                                sheets::import::open(
-                                    s,
-                                    path2.clone(),
-                                    Some(pname5.clone()),
-                                    None,
-                                    w,
-                                    cx,
-                                )
-                            }))
-                    })))
-            }))
-            .into_any_element(),
-    );
-    stack(sp.lg).children(parts).into_any_element()
+                    ),
+                )
+                .child(div().w(px(sp.xxxl * 2.5)).child(Text::secondary(branch)))
+                .child(
+                    div()
+                        .w(px(sp.xxxl * 2.))
+                        .child(Text::secondary(f.s("kind"))),
+                )
+                .child(
+                    div()
+                        .w(px(sp.xxxl * 2.))
+                        .child(Text::secondary(f.opt("environment").unwrap_or("—".into()))),
+                )
+                .child(
+                    div()
+                        .w(px(sp.xxxl * 1.5))
+                        .child(Text::secondary(format!("{} vars", f.n("entries")))),
+                )
+                .child(div().w(px(sp.xxxl * 2.)).child(if f.n("findings") > 0 {
+                    ui::badge(format!("{} findings", f.n("findings"))).into_any_element()
+                } else {
+                    div().into_any_element()
+                }))
+                .child(div().w(px(sp.xxxl * 2.)).children(importable.then(|| {
+                    Button::new(SharedString::from(format!("imp-{path}")), "Import…")
+                        .ghost()
+                        .small()
+                        .on_click(Studio::click(cx, move |s, w, cx| {
+                            sheets::import::open(
+                                s,
+                                path2.clone(),
+                                Some(pname5.clone()),
+                                None,
+                                w,
+                                cx,
+                            )
+                        }))
+                })))
+        }))
+        .into_any_element()
 }
