@@ -1,0 +1,6 @@
+# Studio's own toolchain: GPUI Kit 0.13 (PRISM UI 0.3) needs Rust 1.100. The core, gateway,
+# MCP and CLI keep the repository's pin (1.99.1, MSRV 1.94) and never build this workspace.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
