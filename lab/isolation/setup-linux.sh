@@ -18,7 +18,17 @@
 # --remove stops the service and deletes the user. It keeps /var/lib/aegis (the vault)
 # unless --purge is given.
 set -euo pipefail
-AGENTS=(); OWNERS=(); APPLY=0; REMOVE=0; PURGE=0; REFRESH=0; BIN=${AEGIS_BIN:-/usr/local/bin/aegis}
+# Root runs this, and sudo may keep the caller's PATH and HOME (macOS does): nothing of the
+# caller's environment may pick a program (PATH, exported functions) or a configuration
+# (~/.curlrc, a proxy, a CA bundle, gh's login) for the download and the install.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+while read -r _ _ f; do unset -f "$f"; done < <(declare -F)
+unset CURL_HOME XDG_CONFIG_HOME GH_CONFIG_DIR GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GH_HOST \
+  SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE SSLKEYLOGFILE http_proxy https_proxy HTTP_PROXY \
+  HTTPS_PROXY ALL_PROXY all_proxy NO_PROXY no_proxy TAR_OPTIONS PERL5LIB PERL5OPT PERLLIB \
+  BASH_ENV ENV CDPATH LD_PRELOAD LD_LIBRARY_PATH DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH
+export HOME=/root TMPDIR=/tmp LC_ALL=C
+AGENTS=(); OWNERS=(); APPLY=0; REMOVE=0; PURGE=0; REFRESH=0; BIN=/usr/local/bin/aegis
 HOME_DIR=/var/lib/aegis; UNIT=/etc/systemd/system/aegis-gateway.service
 STABLE_DIR=/usr/local/libexec/aegis; STABLE=$STABLE_DIR/aegis
 VERSION=""; RELEASES=https://github.com/luisfarfan/aegis/releases/download; WHY=""
@@ -37,6 +47,8 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# it becomes part of a URL and a path
+if [ -n "$VERSION" ] && ! [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "--version must be X.Y.Z: refused"; exit 1; fi
 run() { echo "+ $*"; if [ $APPLY = 1 ]; then "$@"; fi; }
 if [ $APPLY = 1 ] && [ "$(id -u)" != 0 ]; then echo "--apply needs sudo"; exit 1; fi
 
@@ -56,14 +68,24 @@ root_chain() {
 # The gateway runs a binary as the custodian: nobody but root may be able to replace it.
 safe_bin() { root_chain "$1" || { echo "$WHY: an agent could replace the binary"; exit 1; }; }
 
-# Download aegis $VERSION for this platform as root into a root-only directory, check it
-# against the release's SHA256SUMS (and its attestation when gh is usable as root), unpack
-# it there. Sets FETCHED to the unpacked directory.
+# gh for the attestation, only from a root-owned path that is not a link (a Homebrew gh
+# lives in a Cellar the user owns) and with root's own login (HOME is root's).
+root_gh() {
+  local g
+  for g in /usr/bin/gh /usr/local/bin/gh /opt/homebrew/bin/gh; do
+    if [ -f "$g" ] && [ ! -L "$g" ] && root_chain "$g"; then echo "$g"; return 0; fi
+  done
+  return 1
+}
+
+# Download aegis $VERSION for this platform as root into a directory under $STABLE_DIR
+# (already checked root-owned), check it against the release's SHA256SUMS (and its
+# attestation when a root-owned gh is signed in for root), unpack it there. Sets FETCHED.
 fetch_release() {
-  local name=aegis-$VERSION-$TRIPLE base=$RELEASES/v$VERSION want got
-  W=$(mktemp -d); chmod 0700 "$W"; trap 'rm -rf "$W"' EXIT
-  if ! curl -fsSL --proto =https --proto-redir =https --max-time 600 -o "$W/SHA256SUMS" "$base/SHA256SUMS" ||
-     ! curl -fsSL --proto =https --proto-redir =https --max-time 600 -o "$W/$name.tar.gz" "$base/$name.tar.gz"; then
+  local name=aegis-$VERSION-$TRIPLE base=$RELEASES/v$VERSION want got gh
+  W=$(mktemp -d "$STABLE_DIR/.fetch.XXXXXX"); chmod 0700 "$W"; trap 'rm -rf "$W"' EXIT
+  if ! curl -q -fsSL --proto =https --proto-redir =https --max-time 600 -o "$W/SHA256SUMS" "$base/SHA256SUMS" ||
+     ! curl -q -fsSL --proto =https --proto-redir =https --max-time 600 -o "$W/$name.tar.gz" "$base/$name.tar.gz"; then
     echo "cannot download aegis $VERSION from $base (offline, or not a published release)."
     echo "Refused: the service only runs a verified release or a root-owned binary. Install aegis"
     echo "where only root can write (e.g. sudo install -m 0755 aegis /usr/local/bin/) and pass --bin."
@@ -73,11 +95,11 @@ fetch_release() {
   got=$(sha256sum "$W/$name.tar.gz" | awk '{ print $1 }')
   if [ ${#want} != 64 ] || [ "$want" != "$got" ]; then echo "$name.tar.gz does not match SHA256SUMS: refused"; exit 1; fi
   echo "sha256 ok ($name.tar.gz)"
-  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-    gh attestation verify "$W/$name.tar.gz" --repo luisfarfan/aegis >/dev/null || { echo "attestation verification failed: refused"; exit 1; }
+  if gh=$(root_gh) && "$gh" auth status >/dev/null 2>&1; then
+    "$gh" attestation verify "$W/$name.tar.gz" --repo luisfarfan/aegis >/dev/null || { echo "attestation verification failed: refused"; exit 1; }
     echo "attestation verified"
   else
-    echo "attestation: skipped (gh is not signed in for root)"
+    echo "attestation: skipped (no root-owned gh signed in for root; SHA256SUMS was checked)"
   fi
   mkdir "$W/x"; tar -xzf "$W/$name.tar.gz" -C "$W/x"
   if [ ! -d "$W/x/$name" ] || [ -L "$W/x/$name" ]; then echo "unexpected archive layout: refused"; exit 1; fi
@@ -91,6 +113,8 @@ fetch_release() {
 # Cellar, ~/.local/lib/aegis) is never copied: it could be swapped under sudo.
 install_bin() {
   local src="" from_dir f from
+  run install -d -m 0755 -o root -g root "$STABLE_DIR"
+  if [ $APPLY = 1 ]; then safe_bin "$STABLE_DIR"; fi
   if [ -f "$BIN" ] && root_chain "$BIN"; then
     src=$(cd "$(dirname "$BIN")" && pwd -P)/$(basename "$BIN")
     if [ "$src" = "$STABLE" ]; then echo "$STABLE is already the service's copy"; return; fi
@@ -103,12 +127,10 @@ install_bin() {
     if [ $APPLY = 1 ]; then
       fetch_release; from_dir=$FETCHED
     else
-      echo "+ download $RELEASES/v$VERSION/aegis-$VERSION-$TRIPLE.tar.gz and SHA256SUMS into a root-only directory, verify, unpack"
+      echo "+ download $RELEASES/v$VERSION/aegis-$VERSION-$TRIPLE.tar.gz and SHA256SUMS into $STABLE_DIR/.fetch.*, verify, unpack"
       from_dir="<release v$VERSION>"
     fi
   fi
-  run install -d -m 0755 -o root -g root "$STABLE_DIR"
-  if [ $APPLY = 1 ]; then safe_bin "$STABLE_DIR"; fi
   # shellcheck disable=SC2043 # one file on Linux (no presence helper)
   for f in aegis; do
     from=$from_dir/$f

@@ -24,8 +24,12 @@ problems came with Homebrew:
   every directory up to `/` is root-owned and not group/other-writable, and point the
   service there. The source is the binary being run only when its whole path is root-owned
   (a system copy); otherwise the scripts download the release of the CLI's own version as
-  root into a root-only temp directory, require its `SHA256SUMS` match, verify its
-  attestation when `gh` is usable as root, and unpack it there. A user-owned file is never
+  root into a directory under the already-checked `/usr/local/libexec/aegis`, require its
+  `SHA256SUMS` match, verify its attestation when a root-owned `gh` is signed in for root,
+  and unpack it there. Nothing of the caller's environment reaches that step (macOS sudo
+  keeps HOME and PATH): aegis runs `/bin/bash` with a cleared environment, and the scripts
+  pin PATH to the system directories, force root's HOME, drop exported functions and the
+  curl/gh/proxy/CA variables, call `curl -q`, and accept `--version` only as X.Y.Z. A user-owned file is never
   copied: an agent running as the administrator could swap it between `sudo` starting and
   the copy (time-of-check to time-of-use), and the custodian would then run agent code with
   the vault. Offline, with no root-owned source, setup refuses. `refresh`

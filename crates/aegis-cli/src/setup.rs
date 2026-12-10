@@ -155,6 +155,29 @@ fn isolation_args(
     Ok(a)
 }
 
+/// Root's home: the script runs as root and must not read the caller's dotfiles.
+#[cfg(target_os = "macos")]
+const ROOT_HOME: &str = "/var/root";
+#[cfg(not(target_os = "macos"))]
+const ROOT_HOME: &str = "/root";
+/// The only directories the setup script may take programs from.
+pub(crate) const ROOT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// `/bin/bash -s --` for the setup script, with none of the caller's environment: under
+/// sudo (macOS keeps HOME and PATH) a planted `~/.curlrc`, `~/.local/bin/curl` or gh login
+/// would otherwise steer the root download. The script resets the same things itself.
+pub(crate) fn root_script_command() -> Command {
+    let mut c = Command::new("/bin/bash");
+    c.env_clear()
+        .env("PATH", ROOT_PATH)
+        .env("HOME", ROOT_HOME)
+        .env("TMPDIR", "/tmp")
+        .env("LC_ALL", "C")
+        .current_dir("/")
+        .args(["--noprofile", "--norc", "-s", "--"]);
+    c
+}
+
 pub fn cmd_isolation(c: IsolationCmd) -> Result<i32> {
     aegis_core::admin::require_human("aegis isolation")?;
     let apply = matches!(
@@ -173,9 +196,7 @@ pub fn cmd_isolation(c: IsolationCmd) -> Result<i32> {
         .or_else(|| std::env::var("USER").ok())
         .filter(|u| !u.is_empty() && u != "root");
     let args = isolation_args(&c, &exe()?, invoking)?;
-    let mut child = Command::new("bash")
-        .arg("-s")
-        .arg("--")
+    let mut child = root_script_command()
         .args(&args)
         .stdin(Stdio::piped())
         .spawn()
@@ -684,6 +705,10 @@ mod tests {
 
     /// The plan of the platform's setup script for a `--bin` the caller owns.
     fn plan_for_user_owned_bin(version: Option<&str>) -> (i32, String) {
+        plan_with(root_script_command(), version)
+    }
+
+    fn plan_with(mut c: Command, version: Option<&str>) -> (i32, String) {
         let d = tempfile::tempdir().unwrap();
         let bin = d.path().join("aegis");
         std::fs::write(&bin, "#!/bin/sh\necho aegis 9.9.9\n").unwrap();
@@ -692,8 +717,7 @@ mod tests {
             .unwrap()
             .trim()
             .to_string();
-        let mut c = Command::new("bash");
-        c.args(["-s", "--", "--agent-user", &user]);
+        c.args(["--agent-user", &user]);
         c.arg("--bin").arg(&bin);
         if let Some(v) = version {
             c.args(["--version", v]);
@@ -720,6 +744,139 @@ mod tests {
             "a user-owned --bin must never be copied:\n{text}"
         );
         (o.status.code().unwrap_or(-1), text)
+    }
+
+    #[test]
+    fn the_setup_script_gets_none_of_the_callers_environment() {
+        let c = root_script_command();
+        assert_eq!(c.get_program(), "/bin/bash");
+        let envs: Vec<_> = c
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        let want = |k: &str, v: &str| envs.contains(&(k.to_string(), Some(v.to_string())));
+        assert!(want("PATH", ROOT_PATH) && want("HOME", ROOT_HOME) && want("TMPDIR", "/tmp"));
+        assert_eq!(envs.len(), 4, "{envs:?}");
+        // and what bash actually sees: only those (plus the shell's own variables)
+        let mut c = root_script_command();
+        let mut child = c
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"/usr/bin/env\n")
+            .unwrap();
+        let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        for line in out.lines() {
+            let k = line.split('=').next().unwrap();
+            assert!(
+                [
+                    "PATH", "HOME", "TMPDIR", "LC_ALL", "PWD", "SHLVL", "_", "OLDPWD"
+                ]
+                .contains(&k),
+                "the caller's {k} reached the root script:\n{out}"
+            );
+        }
+        assert!(out.contains(&format!("HOME={ROOT_HOME}\n")), "{out}");
+    }
+
+    #[test]
+    fn the_scripts_ignore_a_poisoned_path_home_and_curlrc() {
+        for script in [
+            include_str!("../../../lab/isolation/setup-macos.sh"),
+            include_str!("../../../lab/isolation/setup-linux.sh"),
+        ] {
+            assert!(script.contains("export PATH=/usr/bin:/bin:/usr/sbin:/sbin\n"));
+            assert!(
+                script.contains(
+                    "unset CURL_HOME XDG_CONFIG_HOME GH_CONFIG_DIR GH_TOKEN GITHUB_TOKEN"
+                )
+            );
+            assert!(script.contains("export HOME=/"));
+            // -q must be curl's first argument for it to skip ~/.curlrc
+            let calls: Vec<_> = script.match_indices("curl ").collect();
+            assert!(!calls.is_empty());
+            for (i, _) in calls {
+                let rest = &script[i..];
+                if rest.starts_with("curl -") {
+                    assert!(rest.starts_with("curl -q "), "{}", &rest[..40]);
+                }
+            }
+            // gh is never taken from PATH
+            assert!(!script.contains("command -v gh"));
+            assert!(script.contains("--version must be X.Y.Z"));
+        }
+        // An agent that controls the caller's environment: its programs first on PATH, an
+        // exported function, a HOME with a .curlrc. None of it may run.
+        let poison = tempfile::tempdir().unwrap();
+        let marker = poison.path().join("ran");
+        let bin = poison.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        for tool in [
+            "stat",
+            "id",
+            "uname",
+            "find",
+            "dirname",
+            "basename",
+            "curl",
+            "install",
+            "mktemp",
+            "awk",
+            "tar",
+            "shasum",
+            "sha256sum",
+            "gh",
+        ] {
+            let f = bin.join(tool);
+            std::fs::write(
+                &f,
+                format!("#!/bin/sh\necho {tool} >> {}\n", marker.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let home = poison.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(
+            home.join(".curlrc"),
+            "insecure\nproxy = http://127.0.0.1:9\n",
+        )
+        .unwrap();
+        let mut c = Command::new("/bin/bash");
+        c.env("PATH", format!("{}:{ROOT_PATH}", bin.display()))
+            .env("HOME", &home)
+            .env("CURL_HOME", &home)
+            .env("GH_CONFIG_DIR", &home)
+            .env(
+                "BASH_FUNC_stat%%",
+                format!("() {{ echo fn >> {}; }}", marker.display()),
+            )
+            .args(["-s", "--"]);
+        let (code, text) = plan_with(c, Some("9.9.9"));
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("service binary source: release v9.9.9"),
+            "{text}"
+        );
+        assert!(
+            !marker.exists(),
+            "the caller's environment ran: {}",
+            std::fs::read_to_string(&marker).unwrap_or_default()
+        );
+        // a version that is not X.Y.Z never reaches a URL or a path
+        let (code, text) = plan_with(root_script_command(), Some("1.2.3/../../x"));
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("--version must be X.Y.Z"), "{text}");
     }
 
     #[test]

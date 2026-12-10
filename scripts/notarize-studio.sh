@@ -29,7 +29,9 @@ security set-keychain-settings -lut 900 "$KC"
 security unlock-keychain -p "$KCPASS" "$KC"
 security import "$WORK/cert.p12" -k "$KC" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
 security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPASS" "$KC" >/dev/null
-security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+# keep the user's keychains in the search list, with ours first
+KCS=(); while read -r k; do KCS+=("$k"); done < <(security list-keychains -d user | tr -d '"' | awk '{ $1 = $1; print }')
+security list-keychains -d user -s "$KC" "${KCS[@]}"
 codesign --force --options runtime --timestamp --keychain "$KC" --sign "$APPLE_SIGNING_IDENTITY" "$APP"
 codesign --verify --strict --verbose=2 "$APP"
 ditto -c -k --keepParent "$APP" "$WORK/notarize.zip"

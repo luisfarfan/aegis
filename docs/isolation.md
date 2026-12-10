@@ -40,9 +40,14 @@ The examples below use the macOS values.
    source you cannot write:
    - the binary you run, only if every directory of its path is root-owned (a system copy
      such as `/usr/local/bin/aegis`);
-   - otherwise the release of the same version, downloaded as root into a root-only
-     directory, checked against the release's `SHA256SUMS` (always) and its attestation
-     (when `gh` is signed in for root), and unpacked there.
+   - otherwise the release of the same version, downloaded as root into a directory under
+     `/usr/local/libexec/aegis`, checked against the release's `SHA256SUMS` (always) and its
+     attestation (when a root-owned `gh` is signed in for root), and unpacked there.
+
+   That step uses none of your environment: aegis starts `/bin/bash` with a cleared one
+   (system PATH, root's HOME), and the script resets PATH and HOME itself and runs
+   `curl -q`, so a `~/.curlrc`, a proxy variable, a program early on your PATH or your
+   `gh` login cannot steer what root downloads. A Homebrew `gh` (owned by you) is not used.
 
    A file you own (Homebrew's Cellar, `~/.local/lib/aegis`) is never copied: an agent
    running as you could swap it between sudo starting and the copy. Offline, setup refuses
