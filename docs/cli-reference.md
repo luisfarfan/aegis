@@ -49,7 +49,8 @@ Commands:
   admin        Run an aegis command as the custodian of separate-user mode (uses sudo)
   client       Agent clients on this machine: session, token file and MCP registration
   owner        The owner plane: presence key, and values through the custodian (ADR 0019)
-  version      Print version information
+  version      Print version information (with --json: also the registry schema it supports)
+  self         This binary's life cycle: check for a release, update, roll back (docs/install.md)
   completions  Shell completions
   help         Print this message or the help of the given subcommand(s)
 
@@ -2166,10 +2167,12 @@ Separate-user mode: the custodian user and its gateway service (docs/isolation.m
 Usage: aegis isolation [OPTIONS] <COMMAND>
 
 Commands:
-  setup   Create the custodian user and the gateway service. Prints the plan; changes the system
-          only with --apply, under sudo. Safe to repeat
-  remove  Stop the service and delete the custodian user. Keeps the vault unless --purge
-  help    Print this message or the help of the given subcommand(s)
+  setup    Create the custodian user and the gateway service. Prints the plan; changes the system
+           only with --apply, under sudo. Safe to repeat
+  refresh  After an upgrade: copy this aegis to the gateway's root-owned path and restart the
+           service. Prints the plan; changes the system only with --apply, under sudo
+  remove   Stop the service and delete the custodian user. Keeps the vault unless --purge
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
       --json         Machine-readable JSON output
@@ -2203,6 +2206,29 @@ Options:
 ```
 
 ### `aegis isolation only`
+
+```text
+
+```
+
+### `aegis isolation refresh`
+
+```text
+After an upgrade: copy this aegis to the gateway's root-owned path and restart the service. Prints
+the plan; changes the system only with --apply, under sudo
+
+Usage: aegis isolation refresh [OPTIONS]
+
+Options:
+      --apply        
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis isolation service.`
 
 ```text
 
@@ -2537,7 +2563,7 @@ Options:
 ## `aegis version`
 
 ```text
-Print version information
+Print version information (with --json: also the registry schema it supports)
 
 Usage: aegis version [OPTIONS]
 
@@ -2545,6 +2571,85 @@ Options:
       --json         Machine-readable JSON output
       --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                      ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis self`
+
+```text
+This binary's life cycle: check for a release, update, roll back (docs/install.md)
+
+Usage: aegis self [OPTIONS] <COMMAND>
+
+Commands:
+  check     Is a newer release available, and how is this aegis installed? (cached for an hour)
+  update    Install a release: standalone installs are swapped in place after verification; Homebrew
+            and cargo get their own command (run with --yes). Never touches AEGIS_HOME
+  rollback  Go back to the version before the last `self update` (standalone installs)
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis self check`
+
+```text
+Is a newer release available, and how is this aegis installed? (cached for an hour)
+
+Usage: aegis self check [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --refresh      Ask the release source again instead of using the cached answer
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis self update`
+
+```text
+Install a release: standalone installs are swapped in place after verification; Homebrew and cargo
+get their own command (run with --yes). Never touches AEGIS_HOME
+
+Usage: aegis self update [OPTIONS]
+
+Options:
+      --json             Machine-readable JSON output
+      --version <X.Y.Z>  The version to install (default: the latest release)
+      --dry-run          Show what would happen; change nothing
+      --home <HOME>      AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                         ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --yes              Do not ask for confirmation (and, for Homebrew/cargo, run their command)
+  -h, --help             Print help
+```
+
+### `aegis self and`
+
+```text
+
+```
+
+### `aegis self rollback`
+
+```text
+Go back to the version before the last `self update` (standalone installs)
+
+Usage: aegis self rollback [OPTIONS]
+
+Options:
+      --dry-run      
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --yes          
   -h, --help         Print help
   -V, --version      Print version
 ```

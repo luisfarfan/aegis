@@ -63,11 +63,17 @@ them. **AEGIS assumes neither.**
 ### 1. Install and initialize
 
 ```bash
-cargo install --locked --path crates/aegis-cli --features aws   # or a release binary: docs/install.md
+brew install luisfarfan/tools/aegis        # macOS; other ways: docs/install.md
+brew install --cask luisfarfan/tools/aegis-studio   # optional desktop app
 aegis init                                 # creates your vault identity
 aegis roots add ~/code                     # authorize a folder ($HOME and / are refused)
 aegis scan                                 # find everything; values are never indexed
 ```
+
+Stay current with `aegis self check` (is there a release?), `brew upgrade luisfarfan/tools/aegis`
+or `aegis self update` (standalone installs, verified, with `aegis self rollback`), and
+`aegis doctor` (CLI, gateway service, presence helper and Studio versions agree). Lifecycle
+commands never touch the vault; uninstalling keeps it ([install.md](docs/install.md)).
 
 ### 2. Explore what you have
 

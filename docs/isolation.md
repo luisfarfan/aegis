@@ -33,15 +33,30 @@ The paths differ by system:
 
 The examples below use the macOS values.
 
-1. **Install** `aegis` in a directory only root can write, for example `/usr/local/bin`:
-   the gateway runs this binary as the custodian, and setup refuses one an agent could
-   replace.
+1. **Install** `aegis` any supported way (`brew install luisfarfan/tools/aegis`, the
+   standalone layout or a release archive: [install.md](install.md)). The gateway does not
+   run that file: setup copies it to `/usr/local/libexec/aegis/aegis` (root:wheel, 0755,
+   every parent root-owned), with `aegis-presence` beside it, and the service runs the copy.
+   An install you own (Homebrew's Cellar, `~/.local/lib/aegis`) is fine: an agent running as
+   you cannot replace what the custodian runs, and `brew cleanup` cannot delete it. Setup
+   refuses if the copy's directories are not root-owned.
 2. **Create the custodian and the gateway service.** Without `--apply` the command only
    prints its plan; read it, then run it again under `sudo`:
    ```bash
    aegis isolation setup
-   sudo aegis isolation setup --apply
+   sudo "$(command -v aegis)" isolation setup --apply
    ```
+   `sudo` runs the binary you name as root: check it is the one you installed (`brew` or
+   `aegis self update` verified it) before you give it to sudo.
+
+   **After every upgrade** (Homebrew, `aegis self update`, a new archive), refresh the
+   service's copy and restart it; `aegis doctor` prints this command when the versions
+   differ:
+   ```bash
+   sudo "$(command -v aegis)" isolation refresh --apply
+   ```
+   It is idempotent. An installation made before 2.3.0, whose service runs
+   `/usr/local/bin/aegis` in place, keeps working; `refresh` moves it to the copy.
    The agent account defaults to the user who runs it (repeat `--agent-user` for others).
    Running it again changes nothing that is already in place and restarts the gateway.
    `sudo aegis isolation remove --apply` stops the service and deletes the custodian user;
@@ -49,7 +64,8 @@ The examples below use the macOS values.
    command runs the script the release ships (`isolation/` in an archive, `lab/isolation/`
    in the repository), which you can also read and run directly.
 3. **Administer AEGIS as the custodian** with `aegis admin`, which is
-   `sudo -u _aegis env AEGIS_HOME=/var/aegis/home aegis …` spelled once. Give the custodian
+   `sudo -u _aegis env AEGIS_HOME=/var/aegis/home /usr/local/libexec/aegis/aegis …` spelled
+   once (the service's root-owned copy, so the custodian runs the gateway's version). Give the custodian
    read access to the code you register:
    ```bash
    aegis admin roots add /path/to/code
