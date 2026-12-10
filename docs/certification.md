@@ -88,7 +88,7 @@ credentials and created no paid resources.
 | MCP: Codex | the real client, 0.172.0, on a synthetic home | done |
 | MCP: Gemini CLI, Cursor | protocol tests only (not installed on the certification machine) | pending externally |
 | REIN | synthetic orchestrator, three concurrent worktrees, public interfaces only | pending externally (REIN not modified) |
-| PROXIMA | adoption guide only (final report §16) | pending externally (PROXIMA not modified) |
+| A downstream product monorepo | adoption guide only (final report §16) | pending externally (the product was not modified) |
 | Device transfer, Mac ↔ Lenovo | three independent local vaults on one machine | pending: two physical machines |
 | Separate-user isolation | real Linux users in CI | macOS setup script not executed (needs an administrator) |
 

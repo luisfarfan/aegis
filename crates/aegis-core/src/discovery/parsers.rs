@@ -885,8 +885,8 @@ mod tests {
     fn terraform_blocks() {
         let c = r#"
 variable "db_password" { sensitive = true }
-data "aws_ssm_parameter" "k" { name = "/proxima/prod/api/key" }
-resource "aws_secretsmanager_secret" "s" { name = "proxima/prod/db" }
+data "aws_ssm_parameter" "k" { name = "/acme/prod/api/key" }
+resource "aws_secretsmanager_secret" "s" { name = "acme/prod/db" }
 resource "github_actions_secret" "g" {
   repository  = "r"
   secret_name = "DEPLOY_KEY"
@@ -898,8 +898,8 @@ resource "github_actions_secret" "g" {
             n,
             vec![
                 "db_password",
-                "/proxima/prod/api/key",
-                "proxima/prod/db",
+                "/acme/prod/api/key",
+                "acme/prod/db",
                 "DEPLOY_KEY"
             ]
         );

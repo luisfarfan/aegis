@@ -397,12 +397,12 @@ mod tests {
             match target.as_str() {
                 "AmazonSSM.DescribeParameters" => {
                     let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
-                    assert_eq!(body["ParameterFilters"][0]["Values"][0], "/proxima/");
+                    assert_eq!(body["ParameterFilters"][0]["Values"][0], "/acme/");
                     Response::json(
                         200,
                         json!({"Parameters":[
-                        {"Name":"/proxima/prod/api/stripe","Type":"SecureString","Version":3,"LastModifiedDate":1.7e9},
-                        {"Name":"/proxima/dev/api/region","Type":"String","Version":1}]}),
+                        {"Name":"/acme/prod/api/stripe","Type":"SecureString","Version":3,"LastModifiedDate":1.7e9},
+                        {"Name":"/acme/dev/api/region","Type":"String","Version":1}]}),
                     )
                 }
                 "AmazonSSM.GetParameter" => {
@@ -410,16 +410,16 @@ mod tests {
                     assert_eq!(body["WithDecryption"], true);
                     Response::json(
                         200,
-                        json!({"Parameter":{"Name":"/proxima/prod/api/stripe","Type":"SecureString","Value":"AEGIS-CANARY-ssm00001","Version":3}}),
+                        json!({"Parameter":{"Name":"/acme/prod/api/stripe","Type":"SecureString","Value":"AEGIS-CANARY-ssm00001","Version":3}}),
                     )
                 }
                 "secretsmanager.ListSecrets" => Response::json(
                     200,
-                    json!({"SecretList":[{"Name":"proxima/dev/db","ARN":"arn:aws:secretsmanager:us-east-1:1:secret:proxima/dev/db","RotationEnabled":false}]}),
+                    json!({"SecretList":[{"Name":"acme/dev/db","ARN":"arn:aws:secretsmanager:us-east-1:1:secret:acme/dev/db","RotationEnabled":false}]}),
                 ),
                 "secretsmanager.GetSecretValue" => Response::json(
                     200,
-                    json!({"Name":"proxima/dev/db","SecretString":"AEGIS-CANARY-sm000001"}),
+                    json!({"Name":"acme/dev/db","SecretString":"AEGIS-CANARY-sm000001"}),
                 ),
                 _ => Response::json(400, json!({"__type":"UnknownOperation"})),
             }
@@ -427,7 +427,7 @@ mod tests {
         let ssm = ProviderConfig::AwsSsm {
             profile: None,
             region: "us-east-1".into(),
-            path_prefix: "/proxima/".into(),
+            path_prefix: "/acme/".into(),
             endpoint_url: Some(srv.url()),
         };
         let items = ssm_list(&ssm).await.unwrap();
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(items[0].environment.as_deref(), Some("production"));
         assert_eq!(items[0].item_kind, "parameter:SecureString");
         assert_eq!(
-            ssm_read(&ssm, "/proxima/prod/api/stripe")
+            ssm_read(&ssm, "/acme/prod/api/stripe")
                 .await
                 .unwrap()
                 .expose(),
@@ -445,13 +445,13 @@ mod tests {
         let sm = ProviderConfig::AwsSecretsManager {
             profile: None,
             region: "us-east-1".into(),
-            name_prefix: Some("proxima/".into()),
+            name_prefix: Some("acme/".into()),
             endpoint_url: Some(srv.url()),
         };
         let items = sm_list(&sm).await.unwrap();
         assert_eq!(items[0].name, "db");
         assert_eq!(
-            sm_read(&sm, "proxima/dev/db").await.unwrap().expose(),
+            sm_read(&sm, "acme/dev/db").await.unwrap().expose(),
             b"AEGIS-CANARY-sm000001"
         );
         // metadata listing never asked for decryption

@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn namespaces() {
-        assert_eq!(namespace_for(Some("proxima-billing")), "proxima-billing");
+        assert_eq!(namespace_for(Some("acme-billing")), "acme-billing");
         assert_eq!(namespace_for(Some("My App")), "my-app");
         assert_eq!(namespace_for(None), "app");
         assert_eq!(namespace_for(Some("###")), "app");

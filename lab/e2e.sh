@@ -65,19 +65,19 @@ EOF
 cat > "$OUT/providers-github.yaml" <<EOF
 kind: github
 owner: lab
-repo: proxima-sim
+repo: acme-sim
 api_base: http://127.0.0.1:$GH_PORT
 EOF
 cat > "$OUT/providers-ssm.yaml" <<EOF
 kind: aws-ssm
 region: us-east-1
-path_prefix: /proxima/
+path_prefix: /acme/
 endpoint_url: http://127.0.0.1:$AWS_PORT
 EOF
 cat > "$OUT/providers-sm.yaml" <<EOF
 kind: aws-secrets-manager
 region: us-east-1
-name_prefix: proxima/
+name_prefix: acme/
 endpoint_url: http://127.0.0.1:$AWS_PORT
 EOF
 human providers add bao --config "$OUT/providers-openbao.yaml" | log
@@ -102,19 +102,19 @@ human graph collisions --json | jq '.[0:5]' | log
 human graph export --focus "name:STRIPE_SECRET_KEY" --json | jq '{nodes: (.nodes|length), edges: (.edges|length)}' | log
 
 step import "Import it encrypted (source file untouched)"
-API=$CODE/proxima-sim/apps/api
+API=$CODE/acme-sim/apps/api
 sha_before=$(shasum -a 256 "$API/.env" | cut -d' ' -f1)
-human import dotenv "$API/.env" --map LLM_API_KEY=aegis://shared/dev/llm/api-key --map STRIPE_SECRET_KEY=aegis://proxima/dev/stripe/secret-key --dry-run | log
-human import dotenv "$API/.env" --map LLM_API_KEY=aegis://shared/dev/llm/api-key --map STRIPE_SECRET_KEY=aegis://proxima/dev/stripe/secret-key --yes | log
+human import dotenv "$API/.env" --map LLM_API_KEY=aegis://shared/dev/llm/api-key --map STRIPE_SECRET_KEY=aegis://acme/dev/stripe/secret-key --dry-run | log
+human import dotenv "$API/.env" --map LLM_API_KEY=aegis://shared/dev/llm/api-key --map STRIPE_SECRET_KEY=aegis://acme/dev/stripe/secret-key --yes | log
 [ "$(shasum -a 256 "$API/.env" | cut -d' ' -f1)" = "$sha_before" ] && echo "source .env unchanged (sha256 $sha_before)" | log
-human describe aegis://proxima/dev/stripe/secret-key --json | jq '{ref: .secret.ref, provider: .secret.provider, versions: [.versions[].version], plaintext_copies: (.same_value_locations|length)}' | log
+human describe aegis://acme/dev/stripe/secret-key --json | jq '{ref: .secret.ref, provider: .secret.provider, versions: [.versions[].version], plaintext_copies: (.same_value_locations|length)}' | log
 
 step reference "Create a reference for another project"
 SVC=$CODE/fleet/svc-007
-human bind STRIPE_SECRET_KEY aegis://proxima/dev/stripe/secret-key --dir "$SVC" | log
+human bind STRIPE_SECRET_KEY aegis://acme/dev/stripe/secret-key --dir "$SVC" | log
 cat "$SVC/aegis.yaml" | log
 human scan >/dev/null
-human graph impact aegis://proxima/dev/stripe/secret-key | log
+human graph impact aegis://acme/dev/stripe/secret-key | log
 
 step validate "Validate manifests (cross-project refs, broken refs, cycles, env isolation)"
 human validate --manifest "$SVC/aegis.yaml" --env development | log
@@ -124,9 +124,9 @@ echo "# production has no binding; there is no fallback to development:" | log
 expect_fail human run --manifest "$SVC/aegis.yaml" --env production -- true 2>&1 | log
 
 step run "Run a trusted application with injected configuration"
-echo "# the manifest of svc-007 uses the proxima namespace: refused until a human shares it (ADR 0016)" | log
+echo "# the manifest of svc-007 uses the acme namespace: refused until a human shares it (ADR 0016)" | log
 expect_fail human run --manifest "$SVC/aegis.yaml" --env development --dry-run 2>&1 < /dev/null | log
-human secret share proxima --with svc-007 | log
+human secret share acme --with svc-007 | log
 human run --manifest "$SVC/aegis.yaml" --env development --dry-run | log
 human run --manifest "$SVC/aegis.yaml" --env development -- sh -c 'test -n "$STRIPE_SECRET_KEY" && echo "app started: STRIPE_SECRET_KEY present (${#STRIPE_SECRET_KEY} chars), parent env not inherited: ${BAO_TOKEN:-<unset>}"' | log
 echo "# the same command from an agent environment is refused:" | log

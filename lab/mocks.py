@@ -127,12 +127,12 @@ class Aws(Base):
         log("aws", self, target=target)
         if target == "AmazonSSM.DescribeParameters":
             return self.send_json(200, {"Parameters": [
-                {"Name": "/proxima/prod/api/llm-key", "Type": "SecureString", "Version": 2},
-                {"Name": "/proxima/dev/api/region", "Type": "String", "Version": 1}]})
+                {"Name": "/acme/prod/api/llm-key", "Type": "SecureString", "Version": 2},
+                {"Name": "/acme/dev/api/region", "Type": "String", "Version": 1}]})
         if target == "AmazonSSM.GetParameter":
             return self.send_json(200, {"Parameter": {"Name": body.get("Name"), "Type": "SecureString", "Value": "AEGIS-CANARY-ssmlab00000001", "Version": 2}})
         if target == "secretsmanager.ListSecrets":
-            return self.send_json(200, {"SecretList": [{"Name": "proxima/prod/database", "ARN": "arn:aws:secretsmanager:us-east-1:000000000000:secret:proxima/prod/database"}]})
+            return self.send_json(200, {"SecretList": [{"Name": "acme/prod/database", "ARN": "arn:aws:secretsmanager:us-east-1:000000000000:secret:acme/prod/database"}]})
         if target == "secretsmanager.GetSecretValue":
             return self.send_json(200, {"Name": body.get("SecretId"), "SecretString": "AEGIS-CANARY-smlab000000001"})
         self.send_json(400, {"__type": "UnknownOperationException"})

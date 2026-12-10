@@ -548,7 +548,7 @@ rules:
     effect: allow
     principals: [{kind: agent, name: "claude-*"}]
     operations: [inventory.read, service.invoke, access.request]
-    projects: ["proxima-*"]
+    projects: ["acme-*"]
     environments: [dev]
     services: [gemini]
     require_approval: true
@@ -564,7 +564,7 @@ rules:
             principal_kind: Some(kind),
             principal: "claude-code".into(),
             operation: op.into(),
-            project: Some("proxima-studio".into()),
+            project: Some("acme-studio".into()),
             environment: Some(env.into()),
             service: Some("gemini".into()),
             ..Default::default()

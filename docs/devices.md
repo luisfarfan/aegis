@@ -24,17 +24,17 @@ aegis device add mac --card mac.card          # on the Lenovo
 Decide what may flow. Grants name a namespace and an environment; nothing else is sent:
 
 ```sh
-aegis device grant lenovo 'aegis://proxima/development/*'   # on the Mac
-aegis device grant mac 'aegis://proxima/development/*'      # on the Lenovo
+aegis device grant lenovo 'aegis://acme/development/*'   # on the Mac
+aegis device grant mac 'aegis://acme/development/*'      # on the Lenovo
 ```
 
 ## Each transfer
 
 ```sh
-aegis device export lenovo --out proxima-dev.age     # Mac: encrypted to the Lenovo, signed
+aegis device export lenovo --out acme-dev.age     # Mac: encrypted to the Lenovo, signed
 # move the file however you like (USB, AirDrop, a share)
-aegis device import proxima-dev.age --dry-run        # Lenovo: see the plan
-aegis device import proxima-dev.age                  # Lenovo: apply it
+aegis device import acme-dev.age --dry-run        # Lenovo: see the plan
+aegis device import acme-dev.age                  # Lenovo: apply it
 ```
 
 An import refuses a package that:
