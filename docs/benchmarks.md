@@ -23,7 +23,7 @@ this laptop: compare orders of magnitude, not single digits.
 
 **Dataset (synthetic):**
 
-- 1,000 fleet services, plus PROXIMA-, REIN- and FORMA-like projects and their worktrees;
+- 1,000 fleet services, plus a product monorepo, an agent orchestrator and an infrastructure repo and their worktrees;
 - 6,298 files, of which 4,057 are dotenv files;
 - a scan sees 6,092 files, indexes 5,069 and records 32,603 variable occurrences;
 - `registry.db` ends at 13 MiB.

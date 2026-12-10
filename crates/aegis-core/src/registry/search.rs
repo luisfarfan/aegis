@@ -40,6 +40,10 @@ pub struct SearchHit {
 impl Registry {
     /// Rebuild the FTS index from the relational tables. Values never enter the index.
     pub fn rebuild_search_index(&self) -> Result<()> {
+        self.atomic(|| self.fill_search_index())
+    }
+
+    fn fill_search_index(&self) -> Result<()> {
         let c = &self.conn;
         c.execute("DELETE FROM search", [])?;
         // variable: one row per (name, project, environment) with classification + kinds

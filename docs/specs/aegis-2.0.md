@@ -181,9 +181,9 @@ identities without tokens), with tests.
 - `cargo fmt`, `clippy -D warnings`, `cargo deny`, gitleaks, fuzz smoke for the new parsers
   (PEM and SA JSON checks).
 
-## 6. PROXIMA adoption (after 2.0 is certified)
+## 6. Adoption in a downstream product (after 2.0 is certified)
 
-Tracked in `proxima-engineering`, not here. The coverage matrix classifies every credential
+Tracked in that product's repository, not here. The coverage matrix classifies every credential
 as `discovered | imported | linked | synced | pending` with its reason. Rules:
 - production values move only provider → vault or vault → provider;
 - each production credential needs the owner's per-secret authorization (D74 gates P1–P6);

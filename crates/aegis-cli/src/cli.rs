@@ -260,8 +260,11 @@ pub enum Command {
     /// The owner plane: presence key, and values through the custodian (ADR 0019)
     #[command(subcommand)]
     Owner(OwnerCmd),
-    /// Print version information
+    /// Print version information (with --json: also the registry schema it supports)
     Version,
+    /// This binary's life cycle: check for a release, update, roll back (docs/install.md)
+    #[command(name = "self", subcommand)]
+    SelfCmd(SelfCmd),
     /// Shell completions
     Completions { shell: clap_complete::Shell },
 }
@@ -871,6 +874,12 @@ pub enum IsolationCmd {
         #[arg(long)]
         apply: bool,
     },
+    /// After an upgrade: copy this aegis to the gateway's root-owned path and restart the
+    /// service. Prints the plan; changes the system only with --apply, under sudo
+    Refresh {
+        #[arg(long)]
+        apply: bool,
+    },
     /// Stop the service and delete the custodian user. Keeps the vault unless --purge
     Remove {
         #[arg(long)]
@@ -978,4 +987,35 @@ mod tests {
         use clap::CommandFactory;
         super::Cli::command().debug_assert();
     }
+}
+
+#[derive(Subcommand)]
+pub enum SelfCmd {
+    /// Is a newer release available, and how is this aegis installed? (cached for an hour)
+    Check {
+        /// Ask the release source again instead of using the cached answer
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Install a release: standalone installs are swapped in place after verification;
+    /// Homebrew and cargo get their own command (run with --yes). Never touches AEGIS_HOME
+    #[command(disable_version_flag = true)]
+    Update {
+        /// The version to install (default: the latest release)
+        #[arg(long, value_name = "X.Y.Z")]
+        version: Option<String>,
+        /// Show what would happen; change nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// Do not ask for confirmation (and, for Homebrew/cargo, run their command)
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Go back to the version before the last `self update` (standalone installs)
+    Rollback {
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        yes: bool,
+    },
 }

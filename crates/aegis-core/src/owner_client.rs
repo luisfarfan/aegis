@@ -236,19 +236,44 @@ pub fn key_file() -> Result<PathBuf, String> {
     Ok(base.join("aegis").join("owner-presence.key"))
 }
 
-/// `AEGIS_PRESENCE_HELPER`, else `aegis-presence` next to `beside` (the running binary),
-/// else `/usr/local/bin/aegis-presence`.
+/// Where the presence helper is looked for, in order, after `AEGIS_PRESENCE_HELPER`:
+/// - next to `beside` (the running binary: a release archive, a standalone or Homebrew
+///   install keep both binaries together);
+/// - the root-owned copy `aegis isolation setup|refresh` installs for the gateway, which
+///   is what Studio (an app bundle without the helper) finds in separate-user mode;
+/// - Homebrew's bin directory, then the legacy `/usr/local/bin`.
+pub fn presence_candidates(beside: Option<&Path>) -> Vec<PathBuf> {
+    beside
+        .map(|b| b.with_file_name("aegis-presence"))
+        .into_iter()
+        .chain(
+            [
+                "/usr/local/libexec/aegis/aegis-presence",
+                "/opt/homebrew/bin/aegis-presence",
+                "/usr/local/bin/aegis-presence",
+            ]
+            .map(PathBuf::from),
+        )
+        .collect()
+}
+
+/// `AEGIS_PRESENCE_HELPER`, else the first of [`presence_candidates`] that exists. One
+/// next to the running binary is that install's own; one elsewhere is used only when only
+/// root can replace it ([`crate::paths::root_owned_chain`]): `/opt/homebrew/bin` is
+/// skipped on a Mac where Homebrew belongs to a user.
 pub fn presence_helper(beside: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("AEGIS_PRESENCE_HELPER").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    beside
-        .map(|b| b.with_file_name("aegis-presence"))
-        .into_iter()
-        .chain(std::iter::once(PathBuf::from(
-            "/usr/local/bin/aegis-presence",
-        )))
-        .find(|p| p.is_file())
+    pick_helper(presence_candidates(beside), beside.is_some())
+}
+
+/// The first usable candidate; the first one is adjacent when `adjacent_first`.
+fn pick_helper(candidates: Vec<PathBuf>, adjacent_first: bool) -> Option<PathBuf> {
+    candidates.into_iter().enumerate().find_map(|(i, p)| {
+        let ok = p.is_file() && ((adjacent_first && i == 0) || crate::paths::root_owned_chain(&p));
+        ok.then_some(p)
+    })
 }
 
 /// Sign a challenge with the helper. The helper builds its Touch ID prompt from the summary
@@ -289,5 +314,56 @@ pub fn helper_sign(
             "presence helper failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presence_helper_lookup_order() {
+        let c = presence_candidates(Some(Path::new(
+            "/Applications/AEGIS Studio.app/Contents/MacOS/aegis-studio",
+        )));
+        let c: Vec<_> = c.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            c,
+            [
+                "/Applications/AEGIS Studio.app/Contents/MacOS/aegis-presence",
+                "/usr/local/libexec/aegis/aegis-presence",
+                "/opt/homebrew/bin/aegis-presence",
+                "/usr/local/bin/aegis-presence",
+            ]
+        );
+        assert_eq!(presence_candidates(None).len(), 3);
+    }
+
+    #[test]
+    fn presence_helpers_elsewhere_must_be_root_owned() {
+        let d = tempfile::tempdir().unwrap();
+        let mine = d.path().join("aegis-presence");
+        std::fs::write(&mine, "#!/bin/sh\n").unwrap();
+        // a user-owned file is not taken unless it sits next to the running binary
+        assert_eq!(pick_helper(vec![mine.clone()], false), None);
+        assert_eq!(pick_helper(vec![mine.clone()], true), Some(mine.clone()));
+        // a root-owned one is (a system file stands in for it)
+        let system = PathBuf::from("/bin/sh");
+        if crate::paths::root_owned_chain(&system) {
+            assert_eq!(pick_helper(vec![mine, system.clone()], false), Some(system));
+        }
+    }
+
+    #[test]
+    fn presence_helper_beside_the_binary_wins() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("aegis");
+        std::fs::write(d.path().join("aegis-presence"), "#!/bin/sh\n").unwrap();
+        if std::env::var_os("AEGIS_PRESENCE_HELPER").is_none() {
+            assert_eq!(
+                presence_helper(Some(&bin)),
+                Some(d.path().join("aegis-presence"))
+            );
+        }
     }
 }

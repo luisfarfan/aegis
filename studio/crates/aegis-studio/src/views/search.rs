@@ -127,7 +127,7 @@ pub fn render(
         );
     let body = if q.trim().is_empty() {
         EmptyState::new(IconName::Search, "Search the inventory")
-            .message("Type a name or part of one. Prefixes work: “stri” finds STRIPE_SECRET_KEY. Several words narrow the results: “proxima stripe”. Press ⌘K anywhere to search without leaving the page.")
+            .message("Type a name or part of one. Prefixes work: “stri” finds STRIPE_SECRET_KEY. Several words narrow the results: “acme stripe”. Press ⌘K anywhere to search without leaving the page.")
             .into_any_element()
     } else {
         let req = Req::Search {

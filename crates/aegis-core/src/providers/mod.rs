@@ -764,7 +764,7 @@ mod tests {
             assert!(!c.rotate, "{k} must not claim rotate");
         }
         assert_eq!(
-            infer_env("/proxima/prod/api/key").as_deref(),
+            infer_env("/acme/prod/api/key").as_deref(),
             Some("production")
         );
         assert_eq!(infer_env("svc/dev/db").as_deref(), Some("development"));

@@ -1,1 +1,5 @@
 target/
+# leftovers of the Tauri/web Studio (before 2.2.0) in old checkouts
+/src-tauri/
+/dist/
+/test-results/

@@ -138,7 +138,7 @@ mod tests {
         fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::write(
             main.join(".git/config"),
-            "[remote \"origin\"]\n\turl = https://tok:x@github.com/acme/proxima-api.git\n",
+            "[remote \"origin\"]\n\turl = https://tok:x@github.com/acme/acme-api.git\n",
         )
         .unwrap();
         let wt = t.path().join("wt-feat");
@@ -161,8 +161,8 @@ mod tests {
         assert_eq!(b.branch.as_deref(), Some("feat/x"));
         assert_eq!(
             a.remote.as_deref(),
-            Some("https://github.com/acme/proxima-api.git")
+            Some("https://github.com/acme/acme-api.git")
         );
-        assert_eq!(repo_name(&a), "proxima-api");
+        assert_eq!(repo_name(&a), "acme-api");
     }
 }

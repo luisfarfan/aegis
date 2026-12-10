@@ -33,15 +33,43 @@ The paths differ by system:
 
 The examples below use the macOS values.
 
-1. **Install** `aegis` in a directory only root can write, for example `/usr/local/bin`:
-   the gateway runs this binary as the custodian, and setup refuses one an agent could
-   replace.
+1. **Install** `aegis` any supported way (`brew install luisfarfan/tools/aegis`, the
+   standalone layout or a release archive: [install.md](install.md)). The gateway does not
+   run that file. The service runs `/usr/local/libexec/aegis/aegis` (root:wheel, 0755, every
+   parent root-owned, `aegis-presence` beside it), whose bytes setup obtains as root from a
+   source you cannot write:
+   - the binary you run, only if every directory of its path is root-owned (a system copy
+     such as `/usr/local/bin/aegis`);
+   - otherwise the release of the same version, downloaded as root into a directory under
+     `/usr/local/libexec/aegis`, checked against the release's `SHA256SUMS` (always) and its
+     attestation (when a root-owned `gh` is signed in for root), and unpacked there.
+
+   That step uses none of your environment: aegis starts `/bin/bash` with a cleared one
+   (system PATH, root's HOME), and the script resets PATH and HOME itself and runs
+   `curl -q`, so a `~/.curlrc`, a proxy variable, a program early on your PATH or your
+   `gh` login cannot steer what root downloads. A Homebrew `gh` (owned by you) is not used.
+
+   A file you own (Homebrew's Cellar, `~/.local/lib/aegis`) is never copied: an agent
+   running as you could swap it between sudo starting and the copy. Offline, setup refuses
+   unless the binary you run is root-owned. `brew cleanup` cannot delete the copy.
 2. **Create the custodian and the gateway service.** Without `--apply` the command only
    prints its plan; read it, then run it again under `sudo`:
    ```bash
    aegis isolation setup
-   sudo aegis isolation setup --apply
+   sudo "$(command -v aegis)" isolation setup --apply
    ```
+   `sudo` runs the binary you name as root: check it is the one you installed (`brew` or
+   `aegis self update` verified it) before you give it to sudo. Agent-environment checks
+   cannot see through sudo (it drops the environment): your sudo password is the guard.
+
+   **After every upgrade** (Homebrew, `aegis self update`, a new archive), refresh the
+   service's copy and restart it; `aegis doctor` prints this command when the versions
+   differ:
+   ```bash
+   sudo "$(command -v aegis)" isolation refresh --apply
+   ```
+   It is idempotent. An installation made before 2.3.0, whose service runs
+   `/usr/local/bin/aegis` in place, keeps working; `refresh` moves it to the copy.
    The agent account defaults to the user who runs it (repeat `--agent-user` for others).
    Running it again changes nothing that is already in place and restarts the gateway.
    `sudo aegis isolation remove --apply` stops the service and deletes the custodian user;
@@ -49,7 +77,8 @@ The examples below use the macOS values.
    command runs the script the release ships (`isolation/` in an archive, `lab/isolation/`
    in the repository), which you can also read and run directly.
 3. **Administer AEGIS as the custodian** with `aegis admin`, which is
-   `sudo -u _aegis env AEGIS_HOME=/var/aegis/home aegis …` spelled once. Give the custodian
+   `sudo -u _aegis env AEGIS_HOME=/var/aegis/home /usr/local/libexec/aegis/aegis …` spelled
+   once (the service's root-owned copy, so the custodian runs the gateway's version). Give the custodian
    read access to the code you register:
    ```bash
    aegis admin roots add /path/to/code

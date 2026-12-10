@@ -56,9 +56,13 @@ pub fn scan(
             return Err(e);
         }
     };
-    let synced = sync_manifests(reg)?;
-    graph::rebuild_edges(reg)?;
-    reg.rebuild_search_index()?;
+    // one transaction: readers see the old derived state or the new one, never a mix
+    let synced = reg.atomic(|| {
+        let n = sync_manifests(reg)?;
+        graph::rebuild_edges(reg)?;
+        reg.rebuild_search_index()?;
+        Ok(n)
+    })?;
     if let Some(p) = progress {
         p.finish();
     }
@@ -71,6 +75,10 @@ pub fn scan(
 
 /// Load bindings from every discovered `aegis.yaml` (for each declared environment).
 pub fn sync_manifests(reg: &Registry) -> Result<usize> {
+    reg.atomic(|| load_manifest_bindings(reg))
+}
+
+fn load_manifest_bindings(reg: &Registry) -> Result<usize> {
     let mut st = reg.conn.prepare("SELECT f.path, f.project_id FROM files f WHERE f.kind='aegis_manifest' AND f.deleted=0 AND f.project_id IS NOT NULL ORDER BY f.path")?;
     let rows: Vec<(String, i64)> = st
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -424,6 +432,14 @@ pub struct ProjectDetail {
 }
 
 pub fn project_detail(
+    reg: &Registry,
+    project_id: i64,
+    environment: Option<&str>,
+) -> Result<ProjectDetail> {
+    reg.snapshot(|| read_project_detail(reg, project_id, environment))
+}
+
+fn read_project_detail(
     reg: &Registry,
     project_id: i64,
     environment: Option<&str>,

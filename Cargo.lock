@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-cli"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "aegis-core",
  "aegis-gateway",
@@ -33,12 +33,14 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "clap_complete",
+ "hex",
  "libc",
  "predicates",
  "rpassword",
  "serde",
  "serde_json",
  "serde_norway",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tracing-subscriber",
@@ -47,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-core"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "aegis-core",
  "age",
@@ -91,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-gateway"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "aegis-core",
  "base64 0.22.1",
@@ -112,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-mcp"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "aegis-core",
  "aegis-gateway",

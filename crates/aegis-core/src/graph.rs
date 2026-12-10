@@ -13,6 +13,10 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn rebuild_edges(reg: &Registry) -> Result<()> {
+    reg.atomic(|| fill_edges(reg))
+}
+
+fn fill_edges(reg: &Registry) -> Result<()> {
     let c = &reg.conn;
     c.execute("DELETE FROM edges", [])?;
     // project requires NAME (examples, manifest requirements → confirmed; code refs → inferred)

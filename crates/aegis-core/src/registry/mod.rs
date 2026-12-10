@@ -308,6 +308,84 @@ impl Registry {
         &mut self.conn
     }
 
+    /// The schema version of the registry at `path`, without migrating, locking or writing
+    /// anything (`aegis self` uses it for its downgrade guard). With no pending write-ahead
+    /// log the file is read as immutable, so SQLite creates no side file in AEGIS_HOME;
+    /// otherwise through a read-only connection, which sees the log. None: no registry.
+    /// Run `f` as one transaction, so that a concurrent reader sees the state before or after
+    /// it, never in between. The derived tables (manifest bindings, edges, the search index)
+    /// are rebuilt by deleting and re-inserting: outside a transaction a reader could see them
+    /// empty or half-filled (a scan in one worktree hid another worktree's bindings).
+    /// Nests: inside a transaction it is a savepoint. Outermost it takes the write lock up
+    /// front (`BEGIN IMMEDIATE`), so a read-then-write never fails on a stale snapshot.
+    pub fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let outer = self.conn.is_autocommit();
+        let (begin, commit, rollback) = if outer {
+            ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
+        } else {
+            (
+                "SAVEPOINT aegis_atomic",
+                "RELEASE aegis_atomic",
+                "ROLLBACK TO aegis_atomic; RELEASE aegis_atomic",
+            )
+        };
+        self.conn.execute_batch(begin)?;
+        let done = f().and_then(|v| {
+            self.conn.execute_batch(commit)?;
+            Ok(v)
+        });
+        if done.is_err() {
+            let _ = self.conn.execute_batch(rollback);
+        }
+        done
+    }
+
+    /// Run the reads in `f` against one snapshot: a scan that commits between two of its
+    /// queries cannot make them disagree (requirements from before, bindings from after).
+    pub fn snapshot<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            return f();
+        }
+        self.conn.execute_batch("BEGIN DEFERRED")?;
+        let done = f();
+        let end = self
+            .conn
+            .execute_batch(if done.is_ok() { "COMMIT" } else { "ROLLBACK" });
+        let v = done?;
+        end?;
+        Ok(v)
+    }
+
+    pub fn schema_version_at(path: &Path) -> Result<Option<i64>> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let wal = path.with_file_name(format!(
+            "{}-wal",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let pending = std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0);
+        let conn = if pending {
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        } else {
+            let mut uri = url::Url::from_file_path(path)
+                .map_err(|_| Error::invalid("the registry path is not absolute"))?;
+            uri.set_query(Some("immutable=1"));
+            Connection::open_with_flags(
+                uri.as_str(),
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+            )?
+        };
+        let v: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(v.and_then(|v| v.parse().ok()))
+    }
+
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -353,6 +431,29 @@ pub fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_version_is_read_without_side_files() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("registry.db");
+        assert_eq!(Registry::schema_version_at(&db).unwrap(), None);
+        drop(Registry::open_path(&db, false).unwrap());
+        let names = |d: &Path| -> Vec<String> {
+            let mut v: Vec<_> = std::fs::read_dir(d)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        let before = names(d.path());
+        assert_eq!(
+            Registry::schema_version_at(&db).unwrap(),
+            Some(SCHEMA_VERSION)
+        );
+        assert_eq!(names(d.path()), before);
+    }
+
     #[test]
     fn migrates_in_memory() {
         let r = Registry::in_memory().unwrap();

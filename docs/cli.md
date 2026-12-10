@@ -16,9 +16,10 @@ The complete, generated reference for every command and flag is
   `access approve`, `profile approve`, `policy apply`, `service apply|remove`,
   `providers add|remove`, `providers leases --revoke`, `key *`, `backup`, `restore`,
   `device card|add|grant|export|import`, `findings --triage`, `gateway serve`,
-  `isolation`, `client`. Markers are a speed bump against agents that follow instructions or act by
+  `isolation`, `client`, `self update|rollback` (except `--dry-run`). Markers are a speed bump against agents that follow instructions or act by
   accident, **not a security boundary**: a same-user process can unset them. Separate-user
-  isolation is the boundary (docs/isolation.md). The refusal does not name the markers it
+  isolation is the boundary (docs/isolation.md). Under `sudo` the markers are gone (sudo
+  resets the environment): for `sudo aegis isolation …` the sudo password is the guard. The refusal does not name the markers it
   found.
   Commands that only *reduce* access (`session revoke`, `access deny`) are allowed anywhere.
 - **Destructive or access-granting commands** ask for confirmation on a TTY. Pass `--yes` in
@@ -44,11 +45,18 @@ The complete, generated reference for every command and flag is
 
 `aegis run` returns the child's exit code.
 
+`aegis self …` follows the toolchain lifecycle contract shared with the other tools: exit 2
+when the release source cannot be reached (`"code": "Offline"`), 3 when an update or
+rollback is refused because aegis is in use or the registry schema is newer than the target
+supports (`"code": "Refused"`). Its other errors use the codes above (a checksum mismatch
+is 8).
+
 ## Common tasks
 
 | Task | Command |
 |---|---|
 | Set up | `aegis init`, `aegis roots add ~/code`, `aegis scan` |
+| Keep aegis current | `aegis self check`, `aegis self update`, `aegis self rollback`, `aegis doctor` ([install.md](install.md#keeping-it-up-to-date)) |
 | What is here? | `aegis status`, `aegis projects`, `aegis projects payments-api --env production` |
 | Find a credential | `aegis search stripe`, `aegis search --kind secret --env production stripe` |
 | Where is it used? | `aegis describe STRIPE_SECRET_KEY`, `aegis graph impact aegis://payments/production/stripe/secret-key` |

@@ -5,27 +5,161 @@
 #
 #   setup-linux.sh --agent-user <user> [--agent-user <user>…]        # print the plan
 #   sudo setup-linux.sh --agent-user <user> --apply                  # do it (safe to repeat)
+#   sudo setup-linux.sh --refresh --version <X.Y.Z> --apply         # after an upgrade
 #   sudo setup-linux.sh --remove [--purge] --apply                   # undo it
+#
+# The service runs a root-owned copy in /usr/local/libexec/aegis. Its bytes come from --bin
+# only when every directory of --bin's path is root-owned (a system install); otherwise the
+# release --version is downloaded as root, checked against SHA256SUMS and unpacked in a
+# root-only directory. A file you own (Homebrew, ~/.local/lib/aegis) is never copied: an
+# agent running as you could swap it while sudo runs. --refresh does the same for a new
+# version and restarts the service.
 #
 # --remove stops the service and deletes the user. It keeps /var/lib/aegis (the vault)
 # unless --purge is given.
 set -euo pipefail
-AGENTS=(); OWNERS=(); APPLY=0; REMOVE=0; PURGE=0; BIN=${AEGIS_BIN:-/usr/local/bin/aegis}
+# Root runs this, and sudo may keep the caller's PATH and HOME (macOS does): nothing of the
+# caller's environment may pick a program (PATH, exported functions) or a configuration
+# (~/.curlrc, a proxy, a CA bundle, gh's login) for the download and the install.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+while read -r _ _ f; do unset -f "$f"; done < <(declare -F)
+unset CURL_HOME XDG_CONFIG_HOME GH_CONFIG_DIR GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GH_HOST \
+  SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE SSLKEYLOGFILE http_proxy https_proxy HTTP_PROXY \
+  HTTPS_PROXY ALL_PROXY all_proxy NO_PROXY no_proxy TAR_OPTIONS PERL5LIB PERL5OPT PERLLIB \
+  BASH_ENV ENV CDPATH LD_PRELOAD LD_LIBRARY_PATH DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH
+export HOME=/root TMPDIR=/tmp LC_ALL=C
+AGENTS=(); OWNERS=(); APPLY=0; REMOVE=0; PURGE=0; REFRESH=0; BIN=/usr/local/bin/aegis
 HOME_DIR=/var/lib/aegis; UNIT=/etc/systemd/system/aegis-gateway.service
+STABLE_DIR=/usr/local/libexec/aegis; STABLE=$STABLE_DIR/aegis
+VERSION=""; RELEASES=https://github.com/luisfarfan/aegis/releases/download; WHY=""
+case $(uname -m) in x86_64) TRIPLE=x86_64-unknown-linux-gnu ;; aarch64) TRIPLE=aarch64-unknown-linux-gnu ;; *) TRIPLE="" ;; esac
 while [ $# -gt 0 ]; do
   case $1 in
     --agent-user) AGENTS+=("$2"); shift ;;
     --owner-user) OWNERS+=("$2"); shift ;;
     --bin) BIN=$2; shift ;;
+    --version) VERSION=$2; shift ;;
     --apply) APPLY=1 ;;
+    --refresh) REFRESH=1 ;;
     --remove) REMOVE=1 ;;
     --purge) PURGE=1 ;;
     *) echo "unknown: $1"; exit 2 ;;
   esac
   shift
 done
+# it becomes part of a URL and a path
+if [ -n "$VERSION" ] && ! [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "--version must be X.Y.Z: refused"; exit 1; fi
 run() { echo "+ $*"; if [ $APPLY = 1 ]; then "$@"; fi; }
 if [ $APPLY = 1 ] && [ "$(id -u)" != 0 ]; then echo "--apply needs sudo"; exit 1; fi
+
+# Is every directory from / down to $1, and $1, owned by root and not writable by group
+# or others? Sets WHY when not.
+root_chain() {
+  local d p
+  d=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || { WHY="$1 does not exist"; return 1; }
+  p=$d/$(basename "$1")
+  [ -e "$p" ] || { WHY="$p does not exist"; return 1; }
+  while :; do
+    [ "$(stat -c %u "$p")" = 0 ] || { WHY="$p is not owned by root"; return 1; }
+    [ -z "$(find "$p" -maxdepth 0 -perm /022 2>/dev/null)" ] || { WHY="$p is writable by group or others"; return 1; }
+    [ "$p" = / ] && break; p=$(dirname "$p")
+  done
+}
+# The gateway runs a binary as the custodian: nobody but root may be able to replace it.
+safe_bin() { root_chain "$1" || { echo "$WHY: an agent could replace the binary"; exit 1; }; }
+
+# gh for the attestation, only from a root-owned path that is not a link (a Homebrew gh
+# lives in a Cellar the user owns) and with root's own login (HOME is root's).
+root_gh() {
+  local g
+  for g in /usr/bin/gh /usr/local/bin/gh /opt/homebrew/bin/gh; do
+    if [ -f "$g" ] && [ ! -L "$g" ] && root_chain "$g"; then echo "$g"; return 0; fi
+  done
+  return 1
+}
+
+# Download aegis $VERSION for this platform as root into a directory under $STABLE_DIR
+# (already checked root-owned), check it against the release's SHA256SUMS (and its
+# attestation when a root-owned gh is signed in for root), unpack it there. Sets FETCHED.
+fetch_release() {
+  local name=aegis-$VERSION-$TRIPLE base=$RELEASES/v$VERSION want got gh
+  W=$(mktemp -d "$STABLE_DIR/.fetch.XXXXXX"); chmod 0700 "$W"; trap 'rm -rf "$W"' EXIT
+  if ! curl -q -fsSL --proto =https --proto-redir =https --max-time 600 -o "$W/SHA256SUMS" "$base/SHA256SUMS" ||
+     ! curl -q -fsSL --proto =https --proto-redir =https --max-time 600 -o "$W/$name.tar.gz" "$base/$name.tar.gz"; then
+    echo "cannot download aegis $VERSION from $base (offline, or not a published release)."
+    echo "Refused: the service only runs a verified release or a root-owned binary. Install aegis"
+    echo "where only root can write (e.g. sudo install -m 0755 aegis /usr/local/bin/) and pass --bin."
+    exit 1
+  fi
+  want=$(awk -v f="$name.tar.gz" '$2 == f || $2 == "*" f { print $1 }' "$W/SHA256SUMS")
+  got=$(sha256sum "$W/$name.tar.gz" | awk '{ print $1 }')
+  if [ ${#want} != 64 ] || [ "$want" != "$got" ]; then echo "$name.tar.gz does not match SHA256SUMS: refused"; exit 1; fi
+  echo "sha256 ok ($name.tar.gz)"
+  if gh=$(root_gh) && "$gh" auth status >/dev/null 2>&1; then
+    "$gh" attestation verify "$W/$name.tar.gz" --repo luisfarfan/aegis >/dev/null || { echo "attestation verification failed: refused"; exit 1; }
+    echo "attestation verified"
+  else
+    echo "attestation: skipped (no root-owned gh signed in for root; SHA256SUMS was checked)"
+  fi
+  mkdir "$W/x"; tar -xzf "$W/$name.tar.gz" -C "$W/x"
+  if [ ! -d "$W/x/$name" ] || [ -L "$W/x/$name" ]; then echo "unexpected archive layout: refused"; exit 1; fi
+  FETCHED=$W/x/$name
+}
+
+# Install the service's copy in $STABLE_DIR (root:root, 0755, temp file + rename: a running
+# gateway keeps its old file until it restarts). The bytes come from a source no one but
+# root can write: $BIN if its whole path is root-owned (a system install), else the release
+# of this aegis's version, downloaded and verified as root. A file you own (Homebrew's
+# Cellar, ~/.local/lib/aegis) is never copied: it could be swapped under sudo.
+install_bin() {
+  local src="" from_dir f from
+  run install -d -m 0755 -o root -g root "$STABLE_DIR"
+  if [ $APPLY = 1 ]; then safe_bin "$STABLE_DIR"; fi
+  if [ -f "$BIN" ] && root_chain "$BIN"; then
+    src=$(cd "$(dirname "$BIN")" && pwd -P)/$(basename "$BIN")
+    if [ "$src" = "$STABLE" ]; then echo "$STABLE is already the service's copy"; return; fi
+    from_dir=$(dirname "$src")
+    echo "service binary source: $src (root-owned)"
+  else
+    [ -n "$VERSION" ] || { echo "$WHY, and no --version to download: refused"; exit 1; }
+    [ -n "$TRIPLE" ] || { echo "no release archive for $(uname -m): pass a root-owned --bin"; exit 1; }
+    echo "service binary source: release v$VERSION, downloaded and verified as root ($BIN is not used: $WHY)"
+    if [ $APPLY = 1 ]; then
+      fetch_release; from_dir=$FETCHED
+    else
+      echo "+ download $RELEASES/v$VERSION/aegis-$VERSION-$TRIPLE.tar.gz and SHA256SUMS into $STABLE_DIR/.fetch.*, verify, unpack"
+      from_dir="<release v$VERSION>"
+    fi
+  fi
+  # shellcheck disable=SC2043 # one file on Linux (no presence helper)
+  for f in aegis; do
+    from=$from_dir/$f
+    if [ -n "$src" ] && ! root_chain "$from"; then
+      if [ $f = aegis ]; then echo "$WHY: refused"; exit 1; fi
+      echo "skipping $from: $WHY"; continue
+    fi
+    if [ $APPLY = 1 ] && { [ ! -f "$from" ] || [ -L "$from" ]; }; then
+      if [ $f = aegis ]; then echo "no regular file $from: refused"; exit 1; fi
+      continue
+    fi
+    run install -m 0755 -o root -g root "$from" "$STABLE_DIR/.$f.new"
+    run mv -f "$STABLE_DIR/.$f.new" "$STABLE_DIR/$f"
+  done
+  if [ $APPLY = 1 ]; then safe_bin "$STABLE"; echo "service binary: $STABLE ($("$STABLE" --version))"; fi
+}
+
+if [ $REFRESH = 1 ]; then
+  [ -e $UNIT ] || { echo "separate-user mode is not set up ($UNIT is missing): run aegis isolation setup"; exit 1; }
+  install_bin
+  if ! grep -q "^ExecStart=$STABLE " $UNIT; then
+    # an install from before 2.3.0 runs its binary in place: point the unit at the copy
+    echo "+ point $UNIT at $STABLE"
+    if [ $APPLY = 1 ]; then sed -i "s#^ExecStart=[^ ]*#ExecStart=$STABLE#" $UNIT; fi
+    run systemctl daemon-reload
+  fi
+  run systemctl restart aegis-gateway
+  exit 0
+fi
 
 if [ $REMOVE = 1 ]; then
   if [ -e $UNIT ]; then
@@ -33,6 +167,7 @@ if [ $REMOVE = 1 ]; then
     run rm -f $UNIT
     run systemctl daemon-reload
   fi
+  run rm -rf "$STABLE_DIR"
   if id aegis >/dev/null 2>&1; then run userdel aegis; fi
   if [ $PURGE = 1 ]; then run rm -rf $HOME_DIR
   else
@@ -57,17 +192,8 @@ if [ ${#OWNERS[@]} -gt 0 ]; then
     ALLOW+=(--owner-user "$o")
   done
 fi
-[ -x "$BIN" ] || { echo "no aegis binary at $BIN (install it first, or pass --bin)"; exit 1; }
-# The gateway runs this binary as the custodian: nobody but root may be able to replace it.
-safe_bin() {
-  local p; p=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
-  while :; do
-    [ "$(stat -c %u "$p")" = 0 ] || { echo "$p is not owned by root: an agent could replace the binary"; exit 1; }
-    [ -z "$(find "$p" -maxdepth 0 -perm /022 2>/dev/null)" ] || { echo "$p is writable by group or others"; exit 1; }
-    [ "$p" = / ] && break; p=$(dirname "$p")
-  done
-}
-safe_bin "$BIN"
+install_bin
+BIN=$STABLE
 
 if ! id aegis >/dev/null 2>&1; then
   run useradd --system --create-home --home-dir $HOME_DIR --shell /usr/sbin/nologin aegis

@@ -2,7 +2,7 @@
 """Synthetic certification lab for AEGIS (spec §28).
 
 Creates fictitious repositories that resemble the shapes of real projects (a product
-monorepo like PROXIMA, an agent orchestrator like REIN, an infrastructure repo like FORMA)
+monorepo, an agent orchestrator, an infrastructure repo)
 plus a fleet of small services with hundreds of dotenv files. Every credential is a
 fictitious canary listed in out/canaries.txt; none is real and none works anywhere.
 
@@ -56,46 +56,46 @@ def commit_all(path, msg):
 GITIGNORE = ".env\n.env.*\n!.env.example\nnode_modules/\ntarget/\n"
 
 
-def proxima(root, shared):
+def acme(root, shared):
     """Product monorepo: API, web, billing worker, CDK infra, edge worker, CI."""
-    r = os.path.join(root, "proxima-sim")
-    init_repo(r, "https://example.invalid/lab/proxima-sim.git")
+    r = os.path.join(root, "acme-sim")
+    init_repo(r, "https://example.invalid/lab/acme-sim.git")
     w(f"{r}/.gitignore", GITIGNORE)
     # api (node)
-    w(f"{r}/apps/api/package.json", json.dumps({"name": "proxima-api", "version": "1.0.0"}))
+    w(f"{r}/apps/api/package.json", json.dumps({"name": "acme-api", "version": "1.0.0"}))
     w(f"{r}/apps/api/src/server.ts", "const db = process.env.DATABASE_URL;\nconst stripe = process.env.STRIPE_SECRET_KEY;\nconst llm = process.env.LLM_API_KEY;\nconst port = process.env.PORT ?? '8080';\nconst flags = process.env.FEATURE_FLAGS_URL;\n")
     w(f"{r}/apps/api/.env.example", "DATABASE_URL=\nSTRIPE_SECRET_KEY=\nLLM_API_KEY=\nPORT=8080\nFEATURE_FLAGS_URL=\n")
-    w(f"{r}/apps/api/.env", f"DATABASE_URL=postgres://api:{canary('pxdb')}@localhost:5432/proxima\nSTRIPE_SECRET_KEY={shared['stripe_dev']}\nLLM_API_KEY={shared['llm_dev']}\nPORT=8080\n")
-    w(f"{r}/apps/api/.env.production", f"DATABASE_URL=postgres://api:{canary('pxdbprod')}@db.internal:5432/proxima\nSTRIPE_SECRET_KEY={shared['stripe_prod']}\nLLM_API_KEY={canary('pxllmprod')}\nPORT=8080\n")
+    w(f"{r}/apps/api/.env", f"DATABASE_URL=postgres://api:{canary('pxdb')}@localhost:5432/acme\nSTRIPE_SECRET_KEY={shared['stripe_dev']}\nLLM_API_KEY={shared['llm_dev']}\nPORT=8080\n")
+    w(f"{r}/apps/api/.env.production", f"DATABASE_URL=postgres://api:{canary('pxdbprod')}@db.internal:5432/acme\nSTRIPE_SECRET_KEY={shared['stripe_prod']}\nLLM_API_KEY={canary('pxllmprod')}\nPORT=8080\n")
     # web (vite)
-    w(f"{r}/apps/web/package.json", json.dumps({"name": "proxima-web"}))
+    w(f"{r}/apps/web/package.json", json.dumps({"name": "acme-web"}))
     w(f"{r}/apps/web/src/main.ts", "const api = import.meta.env.VITE_API_URL;\nconst maps = import.meta.env.VITE_MAPS_KEY;\n")
     w(f"{r}/apps/web/.env.local", f"VITE_API_URL=http://localhost:8080\nVITE_MAPS_KEY={canary('pxmaps')}\n")
     # billing (python) — same Stripe key as the API (duplicate value)
-    w(f"{r}/services/billing/pyproject.toml", "[project]\nname = \"proxima-billing\"\nversion = \"1.0.0\"\n")
+    w(f"{r}/services/billing/pyproject.toml", "[project]\nname = \"acme-billing\"\nversion = \"1.0.0\"\n")
     w(f"{r}/services/billing/billing/main.py", "import os\nSTRIPE = os.environ[\"STRIPE_SECRET_KEY\"]\nWEBHOOK = os.getenv(\"STRIPE_WEBHOOK_SECRET\")\nDB = os.environ.get(\"DATABASE_URL\")\n")
     w(f"{r}/services/billing/.env", f"STRIPE_SECRET_KEY={shared['stripe_dev']}\nSTRIPE_WEBHOOK_SECRET={canary('pxwh')}\nDATABASE_URL=postgres://billing:{canary('pxbilldb')}@localhost:5432/billing\n")
     # infra (CDK reading SSM / Secrets Manager)
-    w(f"{r}/infra/package.json", json.dumps({"name": "proxima-infra", "dependencies": {"aws-cdk-lib": "^2"}}))
+    w(f"{r}/infra/package.json", json.dumps({"name": "acme-infra", "dependencies": {"aws-cdk-lib": "^2"}}))
     w(f"{r}/infra/lib/stack.ts", "import * as ssm from 'aws-cdk-lib/aws-ssm';\nimport * as sm from 'aws-cdk-lib/aws-secretsmanager';\n"
-      "const p = ssm.StringParameter.valueForStringParameter(this, '/proxima/prod/api/llm-key');\n"
-      "const s = sm.Secret.fromSecretNameV2(this, 'Db', 'proxima/prod/database');\n")
+      "const p = ssm.StringParameter.valueForStringParameter(this, '/acme/prod/api/llm-key');\n"
+      "const s = sm.Secret.fromSecretNameV2(this, 'Db', 'acme/prod/database');\n")
     # edge worker (wrangler)
-    w(f"{r}/edge/wrangler.toml", "name = \"proxima-edge\"\nmain = \"src/index.ts\"\n[vars]\nPUBLIC_ORIGIN = \"https://example.invalid\"\n[[kv_namespaces]]\nbinding = \"CACHE\"\nid = \"lab\"\n[env.production.vars]\nPUBLIC_ORIGIN = \"https://prod.example.invalid\"\n")
-    w(f"{r}/edge/package.json", json.dumps({"name": "proxima-edge"}))
+    w(f"{r}/edge/wrangler.toml", "name = \"acme-edge\"\nmain = \"src/index.ts\"\n[vars]\nPUBLIC_ORIGIN = \"https://example.invalid\"\n[[kv_namespaces]]\nbinding = \"CACHE\"\nid = \"lab\"\n[env.production.vars]\nPUBLIC_ORIGIN = \"https://prod.example.invalid\"\n")
+    w(f"{r}/edge/package.json", json.dumps({"name": "acme-edge"}))
     w(f"{r}/edge/src/index.ts", "export default { fetch(req: Request, env: any) { return fetch(env.PUBLIC_ORIGIN, { headers: { authorization: env.EDGE_TOKEN } }); } };\n")
     # compose + CI
     w(f"{r}/docker-compose.yml", "services:\n  api:\n    build: apps/api\n    env_file: apps/api/.env\n    environment:\n      - PORT=8080\n      - DATABASE_URL=${DATABASE_URL}\n      - REDIS_URL\n")
     w(f"{r}/.github/workflows/deploy.yml", "on: push\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./deploy.sh\n        env:\n          AWS_ROLE: ${{ vars.AWS_DEPLOY_ROLE }}\n          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}\n")
     w(f"{r}/.mcp.json", json.dumps({"mcpServers": {"aegis": {"command": "aegis", "args": ["mcp"], "env": {"AEGIS_SESSION_TOKEN": "${AEGIS_SESSION_TOKEN}"}}}}, indent=2))
-    commit_all(r, "proxima-sim: initial")
+    commit_all(r, "acme-sim: initial")
     # worktrees with their own untracked env files (same names, sometimes different values)
-    wt_root = os.path.join(root, "proxima-sim-worktrees")
+    wt_root = os.path.join(root, "acme-sim-worktrees")
     os.makedirs(wt_root, exist_ok=True)
     for i, branch in enumerate(["feature/checkout", "fix/billing-retry", "exp/edge-cache"]):
         wt = os.path.join(wt_root, branch.split("/")[-1])
         git(r, "worktree", "add", "-q", "-b", branch, wt)
-        w(f"{wt}/apps/api/.env", f"DATABASE_URL=postgres://api:{canary('pxwt%d' % i)}@localhost:5432/proxima_{i}\nSTRIPE_SECRET_KEY={shared['stripe_dev']}\nLLM_API_KEY={shared['llm_dev']}\nPORT={8081 + i}\n")
+        w(f"{wt}/apps/api/.env", f"DATABASE_URL=postgres://api:{canary('pxwt%d' % i)}@localhost:5432/acme_{i}\nSTRIPE_SECRET_KEY={shared['stripe_dev']}\nLLM_API_KEY={shared['llm_dev']}\nPORT={8081 + i}\n")
     return r
 
 
@@ -194,7 +194,7 @@ def main():
     code = os.path.join(out, "code")
     os.makedirs(code)
     shared = {"stripe_dev": canary("stripe"), "stripe_prod": canary("stripeprod"), "llm_dev": canary("llm"), "sentry": canary("sentry")}
-    proxima(code, shared)
+    acme(code, shared)
     rein(code, shared)
     forma(code, shared)
     fleet(code, n, shared)

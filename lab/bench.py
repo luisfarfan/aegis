@@ -91,7 +91,7 @@ def main():
     run(aegis("secret", "put", "aegis://shared/development/llm/api-key"), stdin=shared["llm_dev"].encode())
     # 1.1: a project uses another namespace only after a human share (ADR 0016). The command
     # does not exist on 1.0, where cross-namespace use needed nothing; the result is ignored.
-    for ns in ("proxima", "shared"):
+    for ns in ("acme", "shared"):
         subprocess.run(aegis("secret", "share", ns, "--with", "svc-007"), env=ENV, capture_output=True)
     # a representative manifest: vault refs, an import from a shared project, plain values
     manifest = os.path.join(code, "fleet", "svc-007", "aegis.yaml")
@@ -100,12 +100,12 @@ def main():
                 "  SENTRY_DSN: {ref: aegis://shared/development/sentry/dsn, access: runtime}\n")
     with open(manifest, "w") as f:
         f.write("version: 1\nproject: svc-007\nenvironment: development\nimports: [{path: ../svc-001}]\nconfiguration:\n"
-                "  STRIPE_SECRET_KEY: {ref: aegis://proxima/development/stripe/secret-key, access: runtime}\n"
-                "  DATABASE_URL: {ref: aegis://proxima/development/db/url, access: runtime}\n"
+                "  STRIPE_SECRET_KEY: {ref: aegis://acme/development/stripe/secret-key, access: runtime}\n"
+                "  DATABASE_URL: {ref: aegis://acme/development/db/url, access: runtime}\n"
                 "  LLM_API_KEY: {ref: aegis://shared/development/llm/api-key, access: brokered, service: llm-bench}\n"
                 "  PORT: {value: 8080, type: port}\n  LOG_LEVEL: {default: info}\n  APP_ENV: {value: development}\n")
-    for ref, val in (("aegis://proxima/development/stripe/secret-key", shared.get("stripe_dev", "AEGIS-CANARY-benchstripe01")),
-                     ("aegis://proxima/development/db/url", "AEGIS-CANARY-benchdburl0001"),
+    for ref, val in (("aegis://acme/development/stripe/secret-key", shared.get("stripe_dev", "AEGIS-CANARY-benchstripe01")),
+                     ("aegis://acme/development/db/url", "AEGIS-CANARY-benchdburl0001"),
                      ("aegis://shared/development/sentry/dsn", "AEGIS-CANARY-benchsentry001")):
         run(aegis("secret", "put", ref), stdin=val.encode())
 
@@ -134,11 +134,11 @@ def main():
 
     # ---- search, describe, resolution, graph
     bench("search STRIPE_SECRET_KEY", aegis("--json", "search", "STRIPE_SECRET_KEY"))
-    bench("search fuzzy 'proxima stripe'", aegis("--json", "search", "proxima", "stripe"))
+    bench("search fuzzy 'acme stripe'", aegis("--json", "search", "acme", "stripe"))
     bench("describe variable", aegis("--json", "describe", "STRIPE_SECRET_KEY"))
     bench("validate (resolve aegis.yaml)", aegis("--json", "validate", "--manifest", manifest), note="3 vault refs, 1 import, 1 brokered entry, 3 plain values")
     bench("run --dry-run (resolve + plan injection)", aegis("--json", "run", "--manifest", manifest, "--dry-run"))
-    bench("graph impact (secret ref)", aegis("--json", "graph", "impact", "aegis://proxima/development/stripe/secret-key"))
+    bench("graph impact (secret ref)", aegis("--json", "graph", "impact", "aegis://acme/development/stripe/secret-key"))
     bench("graph duplicates", aegis("--json", "graph", "duplicates"))
     bench("status / overview", aegis("--json", "status"))
 

@@ -172,8 +172,8 @@ mod tests {
     #[test]
     fn parse_keeps_slashes_in_refs_and_aliases() {
         assert_eq!(
-            Route::parse("#/secrets/aegis://proxima/production/stripe/secret-key"),
-            Route::Secrets(Some("aegis://proxima/production/stripe/secret-key".into()))
+            Route::parse("#/secrets/aegis://acme/production/stripe/secret-key"),
+            Route::Secrets(Some("aegis://acme/production/stripe/secret-key".into()))
         );
         assert_eq!(Route::parse("sessions"), Route::Agents);
         assert_eq!(Route::parse("settings"), Route::Health);

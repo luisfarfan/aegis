@@ -937,7 +937,7 @@ mod tests {
 
     const BASE: &str = r#"
 version: 1
-project: proxima-studio
+project: acme-studio
 environment: development
 environments: [development, production]
 configuration:
@@ -950,8 +950,8 @@ configuration:
   DATABASE_URL:
     type: url
     environments:
-      development: { ref: aegis://proxima/dev/studio/database, access: runtime }
-      production: { ref: aegis://proxima/prod/studio/database, access: runtime }
+      development: { ref: aegis://acme/dev/studio/database, access: runtime }
+      production: { ref: aegis://acme/prod/studio/database, access: runtime }
   LOG_LEVEL:
     default: info
   OLD_DB:
@@ -968,7 +968,7 @@ configuration:
         assert_eq!(
             db.resolution,
             Resolution::Ref {
-                reference: "aegis://proxima/development/studio/database".into(),
+                reference: "aegis://acme/development/studio/database".into(),
                 access: Access::Runtime,
                 service: None
             }
