@@ -6,22 +6,30 @@
 #
 #   setup-macos.sh --agent-user <user> [--owner-user <user>]…       # print the plan
 #   sudo setup-macos.sh --agent-user <user> --apply                  # do it (safe to repeat)
+#   sudo setup-macos.sh --refresh --bin <new aegis> --apply          # after an upgrade
 #   sudo setup-macos.sh --remove [--purge] --apply                   # undo it
+#
+# The service never runs --bin in place: it runs a root-owned copy in /usr/local/libexec/aegis,
+# so a Homebrew or standalone install (owned by you, removed by upgrades) works, and an agent
+# running as you cannot replace the binary the custodian runs. --refresh copies a new --bin
+# there and restarts the service.
 #
 # The agent user is the account your coding agents run as. A separate macOS account is the
 # strongest choice; with your own account, the vault is still out of reach of your agents.
 # --remove stops the service and deletes the user. It keeps /var/aegis (the vault) unless
 # --purge is given.
 set -euo pipefail
-AGENTS=(); OWNERS=(); APPLY=0; REMOVE=0; PURGE=0; BIN=${AEGIS_BIN:-/usr/local/bin/aegis}
+AGENTS=(); OWNERS=(); APPLY=0; REMOVE=0; PURGE=0; REFRESH=0; BIN=${AEGIS_BIN:-/usr/local/bin/aegis}
 HOME_DIR=/var/aegis; RUN_DIR=/var/aegis-run; LABEL=dev.aegis.gateway
 PLIST=/Library/LaunchDaemons/$LABEL.plist
+STABLE_DIR=/usr/local/libexec/aegis; STABLE=$STABLE_DIR/aegis
 while [ $# -gt 0 ]; do
   case $1 in
     --agent-user) AGENTS+=("$2"); shift ;;
     --owner-user) OWNERS+=("$2"); shift ;;
     --bin) BIN=$2; shift ;;
     --apply) APPLY=1 ;;
+    --refresh) REFRESH=1 ;;
     --remove) REMOVE=1 ;;
     --purge) PURGE=1 ;;
     *) echo "unknown: $1"; exit 2 ;;
@@ -32,9 +40,66 @@ run() { echo "+ $*"; if [ $APPLY = 1 ]; then "$@"; fi; }
 if [ $APPLY = 1 ] && [ "$(id -u)" != 0 ]; then echo "--apply needs sudo"; exit 1; fi
 loaded() { launchctl print system/$LABEL >/dev/null 2>&1; }
 
+# The gateway runs a binary as the custodian: nobody but root may be able to replace it.
+safe_bin() {
+  local p; p=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+  while :; do
+    [ "$(stat -f %u "$p")" = 0 ] || { echo "$p is not owned by root: an agent could replace the binary"; exit 1; }
+    [ -z "$(find "$p" -maxdepth 0 -perm +022 2>/dev/null)" ] || { echo "$p is writable by group or others"; exit 1; }
+    [ "$p" = / ] && break; p=$(dirname "$p")
+  done
+}
+# Copy $BIN (and aegis-presence beside it) to $STABLE_DIR, root:wheel 0755, through a temp
+# file and a rename: a running gateway keeps its old file until it restarts.
+install_bin() {
+  [ -x "$BIN" ] || { echo "no aegis binary at $BIN (install it first, or pass --bin)"; exit 1; }
+  local src; src=$(cd "$(dirname "$BIN")" && pwd -P)/$(basename "$BIN")
+  [ "$src" = "$STABLE" ] && { echo "$STABLE is already the service's copy"; return; }
+  [ -d /usr/local/libexec ] || run install -d -m 0755 -o root -g wheel /usr/local/libexec
+  run install -d -m 0755 -o root -g wheel "$STABLE_DIR"
+  for f in aegis aegis-presence; do
+    local from; from=$(dirname "$src")/$f; [ $f = aegis ] && from=$src
+    [ -f "$from" ] || continue
+    run install -m 0755 -o root -g wheel "$from" "$STABLE_DIR/.$f.new"
+    run mv -f "$STABLE_DIR/.$f.new" "$STABLE_DIR/$f"
+  done
+  if [ $APPLY = 1 ]; then safe_bin "$STABLE"; fi
+  echo "service binary: $STABLE ($("$src" --version 2>/dev/null || echo "version unknown"))"
+}
+reload() {
+  if loaded; then
+    run launchctl bootout system/$LABEL
+    if [ $APPLY = 1 ]; then for _ in 1 2 3 4 5 6 7 8 9 10; do loaded || break; sleep 1; done; fi
+  fi
+  run launchctl bootstrap system "$PLIST"
+}
+
+if [ $REFRESH = 1 ]; then
+  [ -e "$PLIST" ] || { echo "separate-user mode is not set up ($PLIST is missing): run aegis isolation setup"; exit 1; }
+  install_bin
+  CUR=$(plutil -extract ProgramArguments.0 raw -o - "$PLIST")
+  if [ "$CUR" != "$STABLE" ]; then
+    # an install from before 2.3.0 runs $CUR in place: point the service at the copy
+    echo "+ point $PLIST at $STABLE (was $CUR)"
+    if [ $APPLY = 1 ]; then
+      T=$(mktemp); cp "$PLIST" "$T"
+      plutil -replace ProgramArguments.0 -string "$STABLE" "$T"
+      plutil -lint "$T" >/dev/null || { echo "rewritten plist is not valid"; rm -f "$T"; exit 1; }
+      install -m 0644 -o root -g wheel "$T" "$PLIST"; rm -f "$T"
+    fi
+    reload
+  elif loaded; then
+    run launchctl kickstart -k system/$LABEL
+  else
+    run launchctl bootstrap system "$PLIST"
+  fi
+  exit 0
+fi
+
 if [ $REMOVE = 1 ]; then
   if loaded; then run launchctl bootout system/$LABEL; fi
   run rm -f $PLIST
+  run rm -rf "$STABLE_DIR"
   if id _aegis >/dev/null 2>&1; then run dscl . -delete /Users/_aegis; fi
   if dscl . -read /Groups/_aegis >/dev/null 2>&1; then run dscl . -delete /Groups/_aegis; fi
   run rm -rf $RUN_DIR
@@ -61,17 +126,8 @@ if [ ${#OWNERS[@]} -gt 0 ]; then
     ALLOW="$ALLOW<string>--owner-user</string><string>$o</string>"
   done
 fi
-[ -x "$BIN" ] || { echo "no aegis binary at $BIN (install it first, or pass --bin)"; exit 1; }
-# The gateway runs this binary as the custodian: nobody but root may be able to replace it.
-safe_bin() {
-  local p; p=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
-  while :; do
-    [ "$(stat -f %u "$p")" = 0 ] || { echo "$p is not owned by root: an agent could replace the binary"; exit 1; }
-    [ -z "$(find "$p" -maxdepth 0 -perm +022 2>/dev/null)" ] || { echo "$p is writable by group or others"; exit 1; }
-    [ "$p" = / ] && break; p=$(dirname "$p")
-  done
-}
-safe_bin "$BIN"
+install_bin
+BIN=$STABLE
 
 if ! id _aegis >/dev/null 2>&1; then
   # a free id below 500 (the hidden system range), for both the user and its group
@@ -125,11 +181,7 @@ if [ $APPLY = 1 ]; then
   plutil -lint "$T" >/dev/null || { echo "generated plist is not valid"; rm -f "$T"; exit 1; }
   install -m 0644 -o root -g wheel "$T" "$PLIST"; rm -f "$T"
 fi
-if loaded; then
-  run launchctl bootout system/$LABEL
-  if [ $APPLY = 1 ]; then for _ in 1 2 3 4 5 6 7 8 9 10; do loaded || break; sleep 1; done; fi
-fi
-run launchctl bootstrap system "$PLIST"
+reload
 cat <<T
 
 Administer (as an administrator):

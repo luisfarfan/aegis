@@ -6,7 +6,9 @@
 
 mod cli;
 mod human;
+mod install;
 mod owner_cmd;
+mod selfcmd;
 mod setup;
 
 use aegis_core::Result;
@@ -175,7 +177,7 @@ fn progress_reporter(
     })
 }
 
-fn confirm(prompt: &str, yes: bool) -> Result<()> {
+pub(crate) fn confirm(prompt: &str, yes: bool) -> Result<()> {
     if yes {
         return Ok(());
     }
@@ -530,7 +532,8 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             Ok(if fail { 1 } else { 0 })
         }
         Command::Doctor { connect: None } => {
-            let checks = aegis_core::ops::doctor(&ctx.home);
+            let mut checks = install::checks();
+            checks.extend(aegis_core::ops::doctor(&ctx.home));
             let fail = checks.iter().any(|c| c.status == "fail");
             ctx.emit(&checks, human::doctor)?;
             Ok(if fail { 1 } else { 0 })
@@ -686,9 +689,18 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
         Command::Client(c) => setup::cmd_client(ctx.json, ctx.home.root(), ctx.explicit_home, c),
         Command::Owner(c) => owner_cmd::cmd_owner(ctx.json, c),
         Command::Version => {
-            let v = json!({"name": "aegis", "version": aegis_core::VERSION, "mcp_protocols": aegis_mcp::supported_versions()});
+            let v = json!({"name": "aegis", "version": aegis_core::VERSION, "registry_schema": aegis_core::registry::SCHEMA_VERSION, "mcp_protocols": aegis_mcp::supported_versions()});
             ctx.emit(&v, |_| println!("aegis {}", aegis_core::VERSION))?;
             Ok(0)
+        }
+        Command::SelfCmd(SelfCmd::Check { refresh }) => selfcmd::cmd_check(ctx.json, refresh),
+        Command::SelfCmd(SelfCmd::Update {
+            version,
+            dry_run,
+            yes,
+        }) => selfcmd::cmd_update(ctx.json, &ctx.home, version, dry_run, yes),
+        Command::SelfCmd(SelfCmd::Rollback { dry_run, yes }) => {
+            selfcmd::cmd_rollback(ctx.json, &ctx.home, dry_run, yes)
         }
         Command::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "aegis", &mut std::io::stdout());

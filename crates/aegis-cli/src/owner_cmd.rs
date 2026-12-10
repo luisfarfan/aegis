@@ -109,7 +109,7 @@ pub fn cmd_owner(json_out: bool, c: OwnerCmd) -> Result<i32> {
                 "presence key created in {}; enrolling it with the custodian (sudo)",
                 key.display()
             );
-            let mut cmd = custodian_command(&exe()?);
+            let mut cmd = custodian_command(&crate::setup::custodian_bin()?);
             cmd.args([
                 "owner",
                 "register",

@@ -10,6 +10,7 @@
 //   aegis-presence sign <key-file>       read {"message"} JSON on stdin (an AEGIS-OWNER-V2
 //                                        challenge), prompt with its summary line, print
 //                                        the DER signature (base64)
+//   aegis-presence --version             print "aegis-presence <version>" (`aegis doctor`)
 //
 // Exit codes: 0 ok, 2 usage, 3 not available, 4 cancelled or failed authentication,
 // 5 other error. Nothing secret is ever printed.
@@ -22,7 +23,14 @@ func fail(_ code: Int32, _ msg: String) -> Never {
     exit(code)
 }
 
+// The AEGIS release this helper ships with (kept equal to Cargo.toml by a test).
+let aegisVersion = "2.3.0"
+
 let args = CommandLine.arguments
+if args.count == 2 && args[1] == "--version" {
+    print("aegis-presence \(aegisVersion)")
+    exit(0)
+}
 guard args.count == 3 else { fail(2, "usage: aegis-presence create|public|sign <key-file>") }
 let path = URL(fileURLWithPath: args[2])
 guard SecureEnclave.isAvailable else { fail(3, "this Mac has no Secure Enclave") }

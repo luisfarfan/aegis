@@ -49,6 +49,27 @@ pub(crate) fn exe() -> Result<PathBuf> {
         .map_err(|e| Error::new(Code::Io, format!("cannot locate the aegis binary: {e}")))
 }
 
+/// The binary the custodian runs (`aegis admin`, sessions for clients, owner enrolment):
+/// the root-owned copy of the gateway service when there is one, which is the gateway's
+/// version and executable by the custodian whatever your home directory's mode; else this
+/// one.
+pub(crate) fn custodian_bin() -> Result<PathBuf> {
+    let stable = Path::new(crate::install::STABLE_DIR).join("aegis");
+    if stable.is_file() { Ok(stable) } else { exe() }
+}
+
+/// The path a client registration names: the bin link or the path aegis was started from
+/// (`/opt/homebrew/bin/aegis`, `~/.local/bin/aegis`), not the versioned file behind it,
+/// which an upgrade removes.
+fn command_path() -> Result<PathBuf> {
+    let p = crate::install::detect().command_path().to_path_buf();
+    if p.is_absolute() && p.is_file() {
+        Ok(p)
+    } else {
+        exe()
+    }
+}
+
 fn user_exists(name: &str) -> bool {
     let Ok(c) = std::ffi::CString::new(name) else {
         return false;
@@ -106,6 +127,12 @@ fn isolation_args(
             a.push(bin.into());
             *apply
         }
+        IsolationCmd::Refresh { apply } => {
+            a.push("--refresh".into());
+            a.push("--bin".into());
+            a.push(bin.into());
+            *apply
+        }
         IsolationCmd::Remove { purge, apply } => {
             a.push("--remove".into());
             if *purge {
@@ -124,7 +151,9 @@ pub fn cmd_isolation(c: IsolationCmd) -> Result<i32> {
     aegis_core::admin::require_human("aegis isolation")?;
     let apply = matches!(
         c,
-        IsolationCmd::Setup { apply: true, .. } | IsolationCmd::Remove { apply: true, .. }
+        IsolationCmd::Setup { apply: true, .. }
+            | IsolationCmd::Refresh { apply: true }
+            | IsolationCmd::Remove { apply: true, .. }
     );
     if apply && !is_root() {
         return Err(Error::denied("--apply changes the system and needs root")
@@ -197,7 +226,7 @@ pub fn cmd_admin(json: bool, args: Vec<OsString>) -> Result<i32> {
         return Err(Error::invalid("give the command to run as the custodian")
             .with_hint("for example: aegis admin status"));
     }
-    let mut c = custodian_command(&exe()?);
+    let mut c = custodian_command(&custodian_bin()?);
     if json {
         c.arg("--json");
     }
@@ -316,7 +345,7 @@ impl Admin {
     /// captured (it may carry a session token); stderr and the terminal stay the user's.
     fn json(&self, args: &[&str]) -> Result<Value> {
         let mut c = match &self.mode {
-            Mode::Isolated => custodian_command(&self.bin),
+            Mode::Isolated => custodian_command(&custodian_bin()?),
             Mode::Local { home, .. } => {
                 let mut c = Command::new(&self.bin);
                 c.arg("--home").arg(home);
@@ -496,7 +525,7 @@ pub fn cmd_client(json: bool, home: &Path, explicit_home: bool, c: ClientCmd) ->
                 let file = dir.join(format!("{name}.token"));
                 v["mcp"] = json!(register(
                     &name,
-                    &mcp_command(&admin.bin, &admin.mode, &file)
+                    &mcp_command(&command_path()?, &admin.mode, &file)
                 ));
             }
             done.push(v);
@@ -608,6 +637,37 @@ mod tests {
             strs(&isolation_args(&c, Path::new("/x"), None).unwrap()),
             ["--remove"]
         );
+    }
+
+    #[test]
+    fn refresh_hands_over_this_binary() {
+        let c = IsolationCmd::Refresh { apply: true };
+        let a = isolation_args(
+            &c,
+            Path::new("/opt/homebrew/Cellar/aegis/2.3.0/bin/aegis"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            strs(&a),
+            [
+                "--refresh",
+                "--bin",
+                "/opt/homebrew/Cellar/aegis/2.3.0/bin/aegis",
+                "--apply"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_scripts_install_a_root_owned_copy_for_the_service() {
+        for script in [
+            include_str!("../../../lab/isolation/setup-macos.sh"),
+            include_str!("../../../lab/isolation/setup-linux.sh"),
+        ] {
+            assert!(script.contains(&format!("STABLE_DIR={}", crate::install::STABLE_DIR)));
+            assert!(script.contains("--refresh) REFRESH=1"));
+        }
     }
 
     #[test]
