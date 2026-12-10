@@ -111,7 +111,7 @@ Legend: **M** = mitigated (control + test), **P** = partially mitigated, **O** =
 | T36 | **Implicit dev→prod fallback** sends prod creds to dev (or vice versa) | M | Resolver never falls back across environments; refs carry their environment; mismatch is a hard error | `no_cross_env_fallback` |
 | T37 | **Ambiguous credential selection** | M | Resolver errors when a name matches several candidates without an explicit ref | `imports_shared_and_ambiguity` |
 | T38 | **Offline guessing against file digests** (registry.db stores a keyed digest of each scanned file for change detection) | P | Digests are HMAC-SHA256 with a random 256-bit key in `keys/scan.key` (0600). The key is not encrypted, so that scans work without unlocking the vault: an attacker holding **both** `registry.db` and `scan.key` could confirm a guess of an entire file's contents. Backups contain neither the scan key nor the identity. Value-level dedup uses the separate, vault-encrypted fingerprint key (T35). | `fingerprint_is_keyed`, design note |
-| T39 | **Tampered or replaced binary** through an update, a mirror, or an install the user owns | M (standalone update, isolation service) / P (managers, `sudo` on a user-owned file) | `aegis self update` installs only an archive whose SHA-256 is listed in the release's `SHA256SUMS`, verifies the build provenance attestation when `gh` is signed in (mandatory with `AEGIS_REQUIRE_ATTESTATION=1`), smoke-tests it and swaps atomically; it is human-only and never uses sudo. The isolation gateway runs a root-owned copy in `/usr/local/libexec/aegis` whose every parent is root-owned (ADR 0023), never the user-owned install. Homebrew and cargo are trusted for what they install | CLI `a_corrupt_checksum_is_refused`, `agents_cannot_swap_the_binary`, `the_scripts_install_a_root_owned_copy_for_the_service` |
+| T39 | **Tampered or replaced binary** through an update, a mirror, or an install the user owns | M (standalone update, isolation service) / P (managers, `sudo` on a user-owned file) | `aegis self update` installs only an archive whose SHA-256 is listed in the release's `SHA256SUMS`, verifies the build provenance attestation when `gh` is signed in (mandatory with `AEGIS_REQUIRE_ATTESTATION=1`), smoke-tests it and swaps atomically; it is human-only and never uses sudo. The isolation gateway runs a root-owned copy in `/usr/local/libexec/aegis` whose every parent is root-owned (ADR 0023), never the user-owned install; its bytes come from a binary whose whole path is root-owned, or from the release of the same version downloaded as root into a root-only directory and checked against `SHA256SUMS` (and the attestation when `gh` works for root), never from a user-writable file. Presence helpers outside the running binary's directory, and the custodian's copy for `aegis admin`, are used only with a root-owned path. Rollback re-checks the SHA-256 recorded at install time. Homebrew and cargo are trusted for what they install | CLI `a_corrupt_checksum_is_refused`, `agents_cannot_swap_the_binary`, `rollback_refuses_a_previous_version_that_changed`, `an_archive_whose_top_directory_is_a_symlink_is_refused`, `setup_never_copies_a_binary_the_caller_owns`; core `presence_helpers_elsewhere_must_be_root_owned` |
 | T40 | **Downgrade** to a binary that cannot read (or mis-reads) the registry | M | Registry migrations are forward-only and a newer schema is refused on open; `self update --version` and `self rollback` refuse a target whose `registry_schema` is older than the registry's | CLI `a_downgrade_below_the_registry_schema_is_refused` |
 
 ## 4. Explicitly out of the security model
@@ -165,9 +165,17 @@ Legend: **M** = mitigated (control + test), **P** = partially mitigated, **O** =
   the clipboard, concealed from history and cleared after 1–300 s if still there. Screen
   recording and clipboard managers that ignore the concealed type are outside the model.
 * **`sudo` runs the file you name.** `sudo aegis isolation setup|refresh --apply` with a
-  Homebrew or standalone install runs a user-writable binary as root, and copies it for the
-  gateway. A process running as the administrator could replace that file beforehand. Check
-  it (`brew`, `aegis self update` verify on install) before handing it to sudo (ADR 0023).
+  Homebrew or standalone install runs a user-writable binary as root. A process running as
+  the administrator could replace that file beforehand. The gateway's copy does not come
+  from it (T39), but the command itself runs as root: check the file (`brew`,
+  `aegis self update` verify on install) before handing it to sudo (ADR 0023). Agent
+  markers do not survive sudo, so `require_human` cannot refuse there: the sudo password is
+  the guard.
+* **The presence key is bound to the user's presence, not to the helper.** The Secure
+  Enclave key is created with `.userPresence` only: any process of the owner's account that
+  holds the key handle can ask for a signature, with a genuine Touch ID prompt whose text
+  is the signed summary (ADR 0019). A replaced helper cannot change what is signed, but the
+  owner must still refuse prompts they did not trigger.
 * **Release source overrides.** `AEGIS_RELEASES_API` / `AEGIS_RELEASES_URL` point
   `aegis self` elsewhere; the checksum then comes from that source too, so only the
   attestation (with `gh`) ties the archive to this repository. aegis prints a note when

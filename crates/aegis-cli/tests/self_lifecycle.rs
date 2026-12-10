@@ -320,7 +320,10 @@ fn a_downgrade_below_the_registry_schema_is_refused() {
     std::fs::create_dir_all(fx.p("state/self")).unwrap();
     std::fs::write(
         fx.p("state/self/history.json"),
-        format!(r#"{{"schema":"aegis.self-history.v1","previous":"1.9.0","current":"{CUR}"}}"#),
+        format!(
+            r#"{{"schema":"aegis.self-history.v1","previous":"1.9.0","current":"{CUR}","files":{{"1.9.0":{{"aegis":"{}"}}}}}}"#,
+            hex::encode(Sha256::digest(std::fs::read(old.join("aegis")).unwrap()))
+        ),
     )
     .unwrap();
     let o = fx.aegis(&["self", "rollback", "--yes"]);
@@ -410,4 +413,68 @@ fn doctor_has_an_installation_section() {
         method["detail"].as_str().unwrap().starts_with("standalone"),
         "{method}"
     );
+}
+
+#[test]
+fn rollback_refuses_a_previous_version_that_changed() {
+    let fx = fx();
+    release(&fx, "99.0.0", Some(4), false);
+    assert_eq!(code(&fx.aegis(&["self", "update", "--yes"])), 0);
+    release(&fx, "98.0.0", Some(4), false);
+    let o = fx.aegis(&["self", "update", "--version", "98.0.0", "--yes"]);
+    assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
+    // 99.0.0 is the previous version now; change it behind aegis's back
+    let prev = fx.root().join("99.0.0/aegis");
+    let mut bytes = std::fs::read(&prev).unwrap();
+    bytes.extend_from_slice(b"# tampered\n");
+    std::fs::write(&prev, bytes).unwrap();
+    let o = fx.aegis(&["self", "rollback", "--yes"]);
+    assert_eq!(code(&o), 8, "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("changed since it was installed"));
+    assert_eq!(fx.linked(), fx.root().join("98.0.0/aegis"));
+    // a version with no recorded checksum is refused too
+    std::fs::write(
+        fx.p("state/self/history.json"),
+        r#"{"schema":"aegis.self-history.v1","previous":"99.0.0","current":"98.0.0"}"#,
+    )
+    .unwrap();
+    let o = fx.aegis(&["self", "rollback", "--yes"]);
+    assert_eq!(code(&o), 8, "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(fx.linked(), fx.root().join("98.0.0/aegis"));
+}
+
+#[test]
+fn an_archive_whose_top_directory_is_a_symlink_is_refused() {
+    let fx = fx();
+    let version = "99.0.0";
+    let name = format!("aegis-{version}-{}", triple());
+    let work = fx.p("work-link");
+    std::fs::create_dir_all(work.join("elsewhere")).unwrap();
+    script(&work.join("elsewhere/aegis"), version, Some(4));
+    std::os::unix::fs::symlink("elsewhere", work.join(&name)).unwrap();
+    let out = fx.p(&format!("rel/v{version}"));
+    std::fs::create_dir_all(&out).unwrap();
+    let archive = out.join(format!("{name}.tar.gz"));
+    let st = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&work)
+        .arg(&name)
+        .arg("elsewhere")
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let sum = hex::encode(Sha256::digest(std::fs::read(&archive).unwrap()));
+    std::fs::write(out.join("SHA256SUMS"), format!("{sum}  {name}.tar.gz\n")).unwrap();
+    std::fs::write(
+        fx.p("rel/latest.json"),
+        format!("{{\"tag_name\":\"v{version}\"}}"),
+    )
+    .unwrap();
+    let o = fx.aegis(&["self", "update", "--yes"]);
+    assert_eq!(code(&o), 8, "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("is not a directory"));
+    assert_eq!(fx.linked(), fx.real());
+    assert!(!fx.root().join(version).exists());
 }

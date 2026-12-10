@@ -45,14 +45,18 @@ are the public interface. A breaking change to any of them requires a new major 
 
 - **Separate-user mode runs a root-owned copy of aegis** in `/usr/local/libexec/aegis`
   (with `aegis-presence`), installed by `aegis isolation setup|refresh`, instead of the
-  installed file in place. Homebrew and standalone installs, owned by the user and replaced
+  installed file in place. Its bytes come from the running binary only when its whole path
+  is root-owned; otherwise from the release of the same version, downloaded and checked
+  against `SHA256SUMS` as root. A user-owned file is never copied; offline without a
+  root-owned binary, setup refuses. Homebrew and standalone installs, owned by the user and replaced
   by upgrades, now work with isolation. Services set up before 2.3.0 keep running
   `/usr/local/bin/aegis` until `refresh` moves them. `aegis admin`, `aegis client` and
   `aegis owner init` run that copy as the custodian, and client registrations name the
   bin link (`/opt/homebrew/bin/aegis`, `~/.local/bin/aegis`) instead of a versioned path
   an upgrade removes.
 - The presence helper is also looked for in `/usr/local/libexec/aegis` and
-  `/opt/homebrew/bin`, so AEGIS Studio finds it without bundling a copy.
+  `/opt/homebrew/bin`, so AEGIS Studio finds it without bundling a copy; a helper not next
+  to the running binary is used only when its whole path is root-owned.
 - Install docs and README: Homebrew (`brew install luisfarfan/tools/aegis`,
   `brew install --cask luisfarfan/tools/aegis-studio`), the standalone layout, isolation
   with Homebrew, and an uninstall that says what is kept (the vault, keys, owner key) and

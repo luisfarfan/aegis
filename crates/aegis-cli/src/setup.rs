@@ -55,7 +55,11 @@ pub(crate) fn exe() -> Result<PathBuf> {
 /// one.
 pub(crate) fn custodian_bin() -> Result<PathBuf> {
     let stable = Path::new(crate::install::STABLE_DIR).join("aegis");
-    if stable.is_file() { Ok(stable) } else { exe() }
+    if stable.is_file() && aegis_core::paths::root_owned_chain(&stable) {
+        Ok(stable)
+    } else {
+        exe()
+    }
 }
 
 /// The path a client registration names: the bin link or the path aegis was started from
@@ -125,12 +129,16 @@ fn isolation_args(
             }
             a.push("--bin".into());
             a.push(bin.into());
+            a.push("--version".into());
+            a.push(aegis_core::VERSION.into());
             *apply
         }
         IsolationCmd::Refresh { apply } => {
             a.push("--refresh".into());
             a.push("--bin".into());
             a.push(bin.into());
+            a.push("--version".into());
+            a.push(aegis_core::VERSION.into());
             *apply
         }
         IsolationCmd::Remove { purge, apply } => {
@@ -592,7 +600,9 @@ mod tests {
                 "--agent-user",
                 "dev",
                 "--bin",
-                "/usr/local/bin/aegis"
+                "/usr/local/bin/aegis",
+                "--version",
+                aegis_core::VERSION
             ]
         );
         assert!(isolation_args(&c, Path::new("/x"), None).is_err());
@@ -654,6 +664,8 @@ mod tests {
                 "--refresh",
                 "--bin",
                 "/opt/homebrew/Cellar/aegis/2.3.0/bin/aegis",
+                "--version",
+                aegis_core::VERSION,
                 "--apply"
             ]
         );
@@ -668,6 +680,62 @@ mod tests {
             assert!(script.contains(&format!("STABLE_DIR={}", crate::install::STABLE_DIR)));
             assert!(script.contains("--refresh) REFRESH=1"));
         }
+    }
+
+    /// The plan of the platform's setup script for a `--bin` the caller owns.
+    fn plan_for_user_owned_bin(version: Option<&str>) -> (i32, String) {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("aegis");
+        std::fs::write(&bin, "#!/bin/sh\necho aegis 9.9.9\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_string();
+        let mut c = Command::new("bash");
+        c.args(["-s", "--", "--agent-user", &user]);
+        c.arg("--bin").arg(&bin);
+        if let Some(v) = version {
+            c.args(["--version", v]);
+        }
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(LAYOUT.script.as_bytes())
+            .unwrap();
+        let o = child.wait_with_output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert!(
+            !text.contains(&format!("{} {}", "-g wheel", bin.display()))
+                && !text.contains(&format!("{} {}", "-g root", bin.display())),
+            "a user-owned --bin must never be copied:\n{text}"
+        );
+        (o.status.code().unwrap_or(-1), text)
+    }
+
+    #[test]
+    fn setup_never_copies_a_binary_the_caller_owns() {
+        let (code, text) = plan_for_user_owned_bin(Some("9.9.9"));
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("service binary source: release v9.9.9"),
+            "{text}"
+        );
+        assert!(text.contains("is not owned by root"), "{text}");
+        assert!(text.contains("/v9.9.9/aegis-9.9.9-"), "{text}");
+        // nothing to download from: refused
+        let (code, text) = plan_for_user_owned_bin(None);
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("refused"), "{text}");
     }
 
     #[test]

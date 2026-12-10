@@ -257,14 +257,23 @@ pub fn presence_candidates(beside: Option<&Path>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `AEGIS_PRESENCE_HELPER`, else the first of [`presence_candidates`] that exists.
+/// `AEGIS_PRESENCE_HELPER`, else the first of [`presence_candidates`] that exists. One
+/// next to the running binary is that install's own; one elsewhere is used only when only
+/// root can replace it ([`crate::paths::root_owned_chain`]): `/opt/homebrew/bin` is
+/// skipped on a Mac where Homebrew belongs to a user.
 pub fn presence_helper(beside: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("AEGIS_PRESENCE_HELPER").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    presence_candidates(beside)
-        .into_iter()
-        .find(|p| p.is_file())
+    pick_helper(presence_candidates(beside), beside.is_some())
+}
+
+/// The first usable candidate; the first one is adjacent when `adjacent_first`.
+fn pick_helper(candidates: Vec<PathBuf>, adjacent_first: bool) -> Option<PathBuf> {
+    candidates.into_iter().enumerate().find_map(|(i, p)| {
+        let ok = p.is_file() && ((adjacent_first && i == 0) || crate::paths::root_owned_chain(&p));
+        ok.then_some(p)
+    })
 }
 
 /// Sign a challenge with the helper. The helper builds its Touch ID prompt from the summary
@@ -328,6 +337,21 @@ mod tests {
             ]
         );
         assert_eq!(presence_candidates(None).len(), 3);
+    }
+
+    #[test]
+    fn presence_helpers_elsewhere_must_be_root_owned() {
+        let d = tempfile::tempdir().unwrap();
+        let mine = d.path().join("aegis-presence");
+        std::fs::write(&mine, "#!/bin/sh\n").unwrap();
+        // a user-owned file is not taken unless it sits next to the running binary
+        assert_eq!(pick_helper(vec![mine.clone()], false), None);
+        assert_eq!(pick_helper(vec![mine.clone()], true), Some(mine.clone()));
+        // a root-owned one is (a system file stands in for it)
+        let system = PathBuf::from("/bin/sh");
+        if crate::paths::root_owned_chain(&system) {
+            assert_eq!(pick_helper(vec![mine, system.clone()], false), Some(system));
+        }
     }
 
     #[test]

@@ -18,13 +18,22 @@ problems came with Homebrew:
 
 ## Decision
 
-- **The service runs a copy.** `isolation setup` and the new `isolation refresh` copy the
-  binary they run (and `aegis-presence` beside it) to `/usr/local/libexec/aegis`,
-  root:wheel 0755, through a temp file and a rename, check that every directory up to `/`
-  is root-owned and not group/other-writable, and point the service there. `refresh`
+- **The service runs a copy whose bytes no user could have changed.** `isolation setup` and
+  the new `isolation refresh` install `/usr/local/libexec/aegis/aegis` (and
+  `aegis-presence`), root:wheel 0755, through a temp file and a rename, after checking that
+  every directory up to `/` is root-owned and not group/other-writable, and point the
+  service there. The source is the binary being run only when its whole path is root-owned
+  (a system copy); otherwise the scripts download the release of the CLI's own version as
+  root into a root-only temp directory, require its `SHA256SUMS` match, verify its
+  attestation when `gh` is usable as root, and unpack it there. A user-owned file is never
+  copied: an agent running as the administrator could swap it between `sudo` starting and
+  the copy (time-of-check to time-of-use), and the custodian would then run agent code with
+  the vault. Offline, with no root-owned source, setup refuses. `refresh`
   rewrites the program path of an older service and restarts it; it is idempotent.
 - **The presence helper** is looked for next to the running binary, then in
-  `/usr/local/libexec/aegis`, `/opt/homebrew/bin` and `/usr/local/bin`. Studio does not
+  `/usr/local/libexec/aegis`, `/opt/homebrew/bin` and `/usr/local/bin`; a candidate not next
+  to the running binary is used only if its whole path is root-owned (so a user-owned
+  Homebrew is skipped). `aegis admin` uses the service's copy under the same condition. Studio does not
   bundle one: a second copy in the app would need its own signing and could drift from the
   CLI's, and the owner plane (the only user of the helper) exists only in separate-user
   mode, where the root-owned copy is always present.
@@ -53,10 +62,13 @@ problems came with Homebrew:
 - Homebrew and standalone installs work with separate-user mode; after every upgrade the
   administrator runs `sudo aegis isolation refresh --apply` (`doctor` and `self update`
   print the exact command). Until then the gateway keeps running the old copy.
-- `sudo aegis …` runs whatever file the administrator names as root. With Homebrew that file
-  is user-writable, so an agent running as the administrator could have replaced it before
-  the command; this was already true of any `sudo` on a user-owned binary, and is a residual
-  risk in THREAT_MODEL (§5). The copy it makes is root-owned from then on.
+- `sudo aegis …` still runs whatever file the administrator names as root. With Homebrew that
+  file is user-writable, so an agent running as the administrator could have replaced it
+  before the command; this is true of any `sudo` on a user-owned binary and is a residual
+  risk in THREAT_MODEL (§5). What the custodian runs no longer depends on it: the service's
+  bytes come from a root-owned source or a verified release.
+- Standalone rollback re-checks the SHA-256 recorded for the previous version when it was
+  installed, and refuses a version whose files changed or were never recorded.
 - A release whose assets are not attested is still installable when `gh` is absent; the
   checksum comes from the same release. `AEGIS_REQUIRE_ATTESTATION=1` closes that.
 - Developer ID signing and notarization remain unavailable (no Apple Developer account);

@@ -359,7 +359,13 @@ struct History {
     previous: Option<String>,
     current: Option<String>,
     at: Option<String>,
+    /// SHA-256 of each installed version's files, recorded when it was installed (or, for
+    /// the version an update replaced, when it was replaced). Rollback re-checks them.
+    #[serde(default)]
+    files: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
 }
+
+const FILES: [&str; 2] = ["aegis", "aegis-presence"];
 
 fn history_path() -> Result<PathBuf> {
     Ok(state_dir()?.join("self").join("history.json"))
@@ -373,18 +379,70 @@ fn read_history() -> History {
         .unwrap_or_default()
 }
 
-fn write_history(previous: Option<&str>, current: &str) -> Result<()> {
+fn hash_dir(dir: &Path) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut m = std::collections::BTreeMap::new();
+    for f in FILES {
+        let p = dir.join(f);
+        if std::fs::symlink_metadata(&p).is_ok() {
+            m.insert(f.to_string(), sha256_file(&p)?);
+        }
+    }
+    Ok(m)
+}
+
+/// Record `previous` and `current`. `current` is hashed now when `fresh` (it was just
+/// verified and installed); otherwise, like `previous`, its recorded hashes are kept and
+/// only computed when none exist.
+fn write_history(root: &Path, previous: Option<&str>, current: &str, fresh: bool) -> Result<()> {
     let p = history_path()?;
     if let Some(d) = p.parent() {
         aegis_core::paths::ensure_private_dir(d)?;
+    }
+    let old = read_history();
+    let mut files = std::collections::BTreeMap::new();
+    for (v, renew) in [(previous, false), (Some(current), fresh)] {
+        let Some(v) = v else { continue };
+        let m = match old.files.get(v) {
+            Some(m) if !renew => m.clone(),
+            _ => hash_dir(&root.join(v))?,
+        };
+        files.insert(v.to_string(), m);
     }
     let h = History {
         schema: "aegis.self-history.v1".into(),
         previous: previous.map(str::to_string),
         current: Some(current.into()),
         at: Some(aegis_core::paths::now_rfc3339()),
+        files,
     };
     aegis_core::paths::write_atomic(&p, &serde_json::to_vec_pretty(&h)?)
+}
+
+/// The files of `version` are the ones recorded when it was installed.
+fn verify_recorded(h: &History, root: &Path, version: &str) -> Result<()> {
+    let Some(want) = h.files.get(version).filter(|m| m.contains_key("aegis")) else {
+        return Err(Error::new(
+            Code::Crypto,
+            format!("no checksum was recorded for aegis {version}: not rolling back to it"),
+        )
+        .with_hint(format!(
+            "`aegis self update --version {version}` installs it again, verified"
+        )));
+    };
+    let got = hash_dir(&root.join(version))?;
+    if &got != want {
+        return Err(Error::new(
+            Code::Crypto,
+            format!(
+                "{} changed since it was installed (its SHA-256 differs from the recorded one): refused",
+                root.join(version).display()
+            ),
+        )
+        .with_hint(format!(
+            "`aegis self update --version {version}` installs it again, verified"
+        )));
+    }
+    Ok(())
 }
 
 /// The version the bin link points at (`<root>/<version>/aegis`).
@@ -561,6 +619,15 @@ fn fetch_release(
         .map_err(|e| Error::new(Code::Io, format!("cannot run tar: {}", e.kind())))?;
     if !st.success() {
         return Err(Error::new(Code::Io, format!("cannot unpack {archive_name}")).into());
+    }
+    // the archive's top directory must be a directory, not a link to somewhere else
+    let top = x.join(&name);
+    if !std::fs::symlink_metadata(&top).is_ok_and(|m| m.file_type().is_dir()) {
+        return Err(Error::new(
+            Code::Crypto,
+            format!("{name}/ in {archive_name} is not a directory: refused"),
+        )
+        .into());
     }
     let stage = tmp.path().join("stage");
     std::fs::create_dir(&stage)
@@ -879,7 +946,7 @@ pub fn cmd_update(
     let dir = install_staged(&root, &target, tmp.path(), &stage)?;
     drop(tmp);
     point_links(&link, &dir)?;
-    write_history(current.as_deref(), &target)?;
+    write_history(&root, current.as_deref(), &target, true)?;
     let mut keep = vec![target.as_str()];
     if let Some(c) = current.as_deref() {
         keep.push(c);
@@ -930,6 +997,7 @@ pub fn cmd_rollback(json: bool, home: &AegisHome, dry_run: bool, yes: bool) -> R
         );
     };
     let dir = root.join(&prev);
+    verify_recorded(&h, &root, &prev)?;
     smoke(&dir.join("aegis"), &prev).map_err(|e| {
         e.with_hint(format!(
             "the previous version is gone or broken: `aegis self update --version {prev}` installs it again"
@@ -969,7 +1037,7 @@ pub fn cmd_rollback(json: bool, home: &AegisHome, dry_run: bool, yes: bool) -> R
     }
     crate::confirm(&format!("Roll aegis back {from} -> {prev}?"), yes)?;
     point_links(&link, &dir)?;
-    write_history(current.as_deref(), &prev)?;
+    write_history(&root, current.as_deref(), &prev, false)?;
     if json {
         println!(
             "{}",

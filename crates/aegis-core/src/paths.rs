@@ -166,6 +166,18 @@ pub fn open_nofollow(path: &Path) -> std::io::Result<fs::File> {
         .open(path)
 }
 
+/// Is `path`, and every directory above it, owned by root and not writable by group or
+/// others? Only root can then replace what it names (symlinks are resolved first). Used
+/// before running a helper or binary found outside the running binary's own directory.
+pub fn root_owned_chain(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(p) = path.canonicalize() else {
+        return false;
+    };
+    p.ancestors()
+        .all(|a| fs::metadata(a).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0))
+}
+
 pub fn set_private_file(path: &Path) -> Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
         .map_err(|e| io_ctx(e, "cannot chmod", path))

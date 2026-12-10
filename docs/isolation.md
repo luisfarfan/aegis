@@ -35,11 +35,18 @@ The examples below use the macOS values.
 
 1. **Install** `aegis` any supported way (`brew install luisfarfan/tools/aegis`, the
    standalone layout or a release archive: [install.md](install.md)). The gateway does not
-   run that file: setup copies it to `/usr/local/libexec/aegis/aegis` (root:wheel, 0755,
-   every parent root-owned), with `aegis-presence` beside it, and the service runs the copy.
-   An install you own (Homebrew's Cellar, `~/.local/lib/aegis`) is fine: an agent running as
-   you cannot replace what the custodian runs, and `brew cleanup` cannot delete it. Setup
-   refuses if the copy's directories are not root-owned.
+   run that file. The service runs `/usr/local/libexec/aegis/aegis` (root:wheel, 0755, every
+   parent root-owned, `aegis-presence` beside it), whose bytes setup obtains as root from a
+   source you cannot write:
+   - the binary you run, only if every directory of its path is root-owned (a system copy
+     such as `/usr/local/bin/aegis`);
+   - otherwise the release of the same version, downloaded as root into a root-only
+     directory, checked against the release's `SHA256SUMS` (always) and its attestation
+     (when `gh` is signed in for root), and unpacked there.
+
+   A file you own (Homebrew's Cellar, `~/.local/lib/aegis`) is never copied: an agent
+   running as you could swap it between sudo starting and the copy. Offline, setup refuses
+   unless the binary you run is root-owned. `brew cleanup` cannot delete the copy.
 2. **Create the custodian and the gateway service.** Without `--apply` the command only
    prints its plan; read it, then run it again under `sudo`:
    ```bash
@@ -47,7 +54,8 @@ The examples below use the macOS values.
    sudo "$(command -v aegis)" isolation setup --apply
    ```
    `sudo` runs the binary you name as root: check it is the one you installed (`brew` or
-   `aegis self update` verified it) before you give it to sudo.
+   `aegis self update` verified it) before you give it to sudo. Agent-environment checks
+   cannot see through sudo (it drops the environment): your sudo password is the guard.
 
    **After every upgrade** (Homebrew, `aegis self update`, a new archive), refresh the
    service's copy and restart it; `aegis doctor` prints this command when the versions

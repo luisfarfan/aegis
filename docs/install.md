@@ -125,7 +125,8 @@ session, keeps the token in a 0600 file and registers the MCP server in the clie
 If AI agents run on this machine as your user, put the vault out of their reach instead:
 `sudo "$(command -v aegis)" isolation setup --apply` creates a custodian user and its
 gateway service, and `aegis admin <command>` administers it ([isolation.md](isolation.md)).
-This works with Homebrew: the service runs a root-owned copy in `/usr/local/libexec/aegis`.
+This works with Homebrew: the service runs a root-owned copy in `/usr/local/libexec/aegis`,
+which setup downloads and verifies as root rather than copying your user-owned binary.
 
 `AEGIS_HOME` defaults to `$XDG_DATA_HOME/aegis` or `~/.local/share/aegis`. Override it with
 `--home` or `AEGIS_HOME`. AEGIS refuses to use `/` or your home directory as a discovery root
@@ -137,9 +138,9 @@ unless you pass `--force`.
 |---|---|
 | `aegis self check [--refresh] [--json]` | Asks GitHub for the latest release (3 s timeout, cached 1 h in `~/.local/state/aegis/self-check.json`; `GITHUB_TOKEN` is used if set). Prints the version, how this copy is installed (`homebrew`, `cargo`, `standalone`, `system`, `unknown`) and the command that updates it. Exit 0 also when an update exists; 2 when offline. |
 | `aegis self update [--version X.Y.Z] [--dry-run] [--yes]` | Homebrew / cargo: prints their command, and runs it with `--yes`. Standalone: downloads the archive and `SHA256SUMS`, refuses on a checksum mismatch, verifies the attestation when `gh` is installed and signed in (required with `AEGIS_REQUIRE_ATTESTATION=1`), unpacks into `~/.local/lib/aegis/<version>/`, runs it once, then swaps the links atomically. Keeps the current and previous versions. System / unknown: prints instructions, changes nothing. |
-| `aegis self rollback [--dry-run] [--yes]` | Standalone: points the links back at the previous version. |
+| `aegis self rollback [--dry-run] [--yes]` | Standalone: points the links back at the previous version, after checking its files against the SHA-256 recorded when it was installed. |
 | `aegis doctor` | `install.*` checks: version, method, path, the gateway service's binary and version, the presence helper, AEGIS Studio's version. No network. |
-| `sudo "$(command -v aegis)" isolation refresh --apply` | Separate-user mode, after any upgrade: copies the new binary to `/usr/local/libexec/aegis` and restarts the gateway. |
+| `sudo "$(command -v aegis)" isolation refresh --apply` | Separate-user mode, after any upgrade: installs this version in `/usr/local/libexec/aegis` (from a root-owned binary, or the release downloaded and verified as root; needs the network otherwise) and restarts the gateway. |
 
 Safety rules of the lifecycle commands:
 

@@ -18,7 +18,8 @@ The complete, generated reference for every command and flag is
   `device card|add|grant|export|import`, `findings --triage`, `gateway serve`,
   `isolation`, `client`, `self update|rollback` (except `--dry-run`). Markers are a speed bump against agents that follow instructions or act by
   accident, **not a security boundary**: a same-user process can unset them. Separate-user
-  isolation is the boundary (docs/isolation.md). The refusal does not name the markers it
+  isolation is the boundary (docs/isolation.md). Under `sudo` the markers are gone (sudo
+  resets the environment): for `sudo aegis isolation …` the sudo password is the guard. The refusal does not name the markers it
   found.
   Commands that only *reduce* access (`session revoke`, `access deny`) are allowed anywhere.
 - **Destructive or access-granting commands** ask for confirmation on a TTY. Pass `--yes` in
