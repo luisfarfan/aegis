@@ -64,6 +64,14 @@ are the public interface. A breaking change to any of them requires a new major 
   how to remove the gateway service.
 - Fixtures, lab data and the Studio search hint use neutral names (`acme`).
 
+### Fixed
+
+- A scan replaces manifest bindings, edges and the search index in one transaction, and
+  `projects <name>` reads them from one snapshot. Before, another process reading during a
+  scan (an orchestrator in a second worktree) could see a project with none or only some of
+  its bindings, and a scan failing midway left them that way. This was the intermittent
+  REIN lab failure `[b] 3. requires ['DOCS_API_KEY']`.
+
 ## [2.2.0] - 2026-12-09
 
 ### Changed

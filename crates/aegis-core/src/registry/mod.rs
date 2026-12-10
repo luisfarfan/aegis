@@ -312,6 +312,50 @@ impl Registry {
     /// anything (`aegis self` uses it for its downgrade guard). With no pending write-ahead
     /// log the file is read as immutable, so SQLite creates no side file in AEGIS_HOME;
     /// otherwise through a read-only connection, which sees the log. None: no registry.
+    /// Run `f` as one transaction, so that a concurrent reader sees the state before or after
+    /// it, never in between. The derived tables (manifest bindings, edges, the search index)
+    /// are rebuilt by deleting and re-inserting: outside a transaction a reader could see them
+    /// empty or half-filled (a scan in one worktree hid another worktree's bindings).
+    /// Nests: inside a transaction it is a savepoint. Outermost it takes the write lock up
+    /// front (`BEGIN IMMEDIATE`), so a read-then-write never fails on a stale snapshot.
+    pub fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let outer = self.conn.is_autocommit();
+        let (begin, commit, rollback) = if outer {
+            ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
+        } else {
+            (
+                "SAVEPOINT aegis_atomic",
+                "RELEASE aegis_atomic",
+                "ROLLBACK TO aegis_atomic; RELEASE aegis_atomic",
+            )
+        };
+        self.conn.execute_batch(begin)?;
+        let done = f().and_then(|v| {
+            self.conn.execute_batch(commit)?;
+            Ok(v)
+        });
+        if done.is_err() {
+            let _ = self.conn.execute_batch(rollback);
+        }
+        done
+    }
+
+    /// Run the reads in `f` against one snapshot: a scan that commits between two of its
+    /// queries cannot make them disagree (requirements from before, bindings from after).
+    pub fn snapshot<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            return f();
+        }
+        self.conn.execute_batch("BEGIN DEFERRED")?;
+        let done = f();
+        let end = self
+            .conn
+            .execute_batch(if done.is_ok() { "COMMIT" } else { "ROLLBACK" });
+        let v = done?;
+        end?;
+        Ok(v)
+    }
+
     pub fn schema_version_at(path: &Path) -> Result<Option<i64>> {
         if !path.exists() {
             return Ok(None);

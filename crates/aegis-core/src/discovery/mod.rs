@@ -641,8 +641,10 @@ pub fn scan(reg: &mut Registry, opts: &ScanOptions) -> Result<ScanReport> {
     if let Some(p) = prog {
         p.set_phase(3);
     }
-    crate::graph::rebuild_edges(reg)?;
-    reg.rebuild_search_index()?;
+    reg.atomic(|| {
+        crate::graph::rebuild_edges(reg)?;
+        reg.rebuild_search_index()
+    })?;
     report.repositories = count(reg, "SELECT COUNT(*) FROM repositories")?;
     report.worktrees = count(reg, "SELECT COUNT(*) FROM worktrees WHERE missing=0")?;
     report.projects = count(reg, "SELECT COUNT(*) FROM projects")?;
