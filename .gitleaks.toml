@@ -13,7 +13,7 @@ regexes = [
   '''AEGIS-CANARY-[A-Za-z0-9]+''',
   '''AKIA[A-Z]*GHIJKLMNOP''',
   '''sk_(live|test)_[A-Za-z0-9]*ghijklmnop[0-9]*''',
-  '''^acme/(dev|prod)/[a-z]+$''',  # secret *names* in AWS mock ARNs, not values
+  '''^(acme|proxima)/(dev|prod)/[a-z]+$''',  # secret *names* in AWS mock ARNs, not values (proxima: fixtures in git history)
 ]
 paths = [
   '''(^|/)target/''',
