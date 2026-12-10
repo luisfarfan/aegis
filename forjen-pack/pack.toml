@@ -1,0 +1,8 @@
+# AEGIS skills as a FORJEN pack: `forjen pack add forjen-pack`, then list `aegis` in a
+# repository's packs. Data only; FORJEN never runs anything from it, and AEGIS does not
+# depend on FORJEN. The same skill is at skills/ (a link here) for agents that read it
+# from a checkout.
+name = "aegis"
+version = "2.3.0"
+description = "How agents install, check, update, roll back and diagnose AEGIS with its official commands."
+license = "Apache-2.0"
