@@ -5,8 +5,14 @@
 #
 # Prints the path of "AEGIS Studio.app". Signing is ad hoc (codesign -s -) unless --no-sign.
 # Releases ship this ad hoc signed bundle (Studio was source-only until 2.1.0): there is no
-# Developer ID signing or notarization yet (docs/install.md tells users how to open it). No
-# network access beyond cargo.
+# Developer ID signing or notarization yet (docs/install.md tells users how to open it;
+# scripts/notarize-studio.sh is the hook for the day there is). No network access beyond
+# cargo.
+#
+# The bundle does not carry aegis-presence: Studio finds the helper of the CLI install
+# (owner_client::presence_candidates), and in separate-user mode the root-owned copy that
+# `aegis isolation setup|refresh` puts in /usr/local/libexec/aegis. One helper per machine,
+# updated with the CLI, and no second binary in the app to sign and keep in step.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

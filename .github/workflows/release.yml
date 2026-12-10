@@ -58,6 +58,19 @@ jobs:
         run: |
           (cd studio && for i in 1 2 3 4 5; do rustup toolchain install && break; sleep $((i * 10)); done)
           scripts/package-studio.sh
+      # Disabled until the project has an Apple Developer account (none exists: Studio ships
+      # ad hoc signed, docs/install.md). Without the APPLE_* secrets the script exits 0 and
+      # changes nothing. The secrets reach this step only, after the Studio build.
+      - name: AEGIS Studio.app Developer ID signing and notarization (skipped without APPLE_* secrets)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: scripts/notarize-studio.sh
       - name: build and package
         run: scripts/package.sh
       - name: the archive is for this target, and its binary runs
@@ -65,7 +78,12 @@ jobs:
           a="dist/aegis-${GITHUB_REF_NAME#v}-${{ matrix.target }}.tar.gz"
           tar -xzf "$a" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/aegis-${GITHUB_REF_NAME#v}-${{ matrix.target }}/aegis" version
-          if [ "$RUNNER_OS" = macOS ]; then test -x "$RUNNER_TEMP/aegis-${GITHUB_REF_NAME#v}-${{ matrix.target }}/aegis-presence"; fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            test -x "$RUNNER_TEMP/aegis-${GITHUB_REF_NAME#v}-${{ matrix.target }}/aegis-presence"
+            "$RUNNER_TEMP/aegis-${GITHUB_REF_NAME#v}-${{ matrix.target }}/aegis-presence" --version | grep -qx "aegis-presence ${GITHUB_REF_NAME#v}"
+            # the name the Homebrew cask downloads
+            test -f "dist/AEGIS-Studio-${GITHUB_REF_NAME#v}-aarch64-apple-darwin.app.zip"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.target }}
@@ -95,6 +113,9 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/SHA256SUMS
+      # Release assets are immutable: `gh release create` fails if the release exists, and
+      # nothing here uploads to an existing release (no `gh release upload --clobber`). A
+      # broken release is fixed with a new version, never by replacing its files.
       - name: publish the release
         env:
           GH_TOKEN: ${{ github.token }}
