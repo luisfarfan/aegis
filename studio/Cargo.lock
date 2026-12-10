@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-core"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "age",
  "anyhow",
@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-studio"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "aegis-core",
  "aegis-studio-core",
@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-studio-core"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "aegis-core",
  "base64 0.22.1",

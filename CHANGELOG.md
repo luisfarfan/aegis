@@ -13,6 +13,52 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+## [2.3.0] - Unreleased
+
+### Added
+
+- **`aegis self check|update|rollback`**, the binary's life cycle (ADR 0023,
+  docs/install.md). `self check` reports the latest release, how this copy is installed
+  (`homebrew`, `cargo`, `standalone`, `system`, `unknown`) and the command that updates it
+  (`--json`: schema `aegis.self-check.v1`; cached for an hour; exit 2 when offline).
+  `self update` hands Homebrew and cargo their own command (run with `--yes`); a standalone
+  install (`~/.local/lib/aegis/<version>/` linked from `~/.local/bin`) is downloaded,
+  checked against `SHA256SUMS`, attestation-verified when `gh` is signed in, smoke-tested
+  and swapped atomically, keeping the previous version for `self rollback`. Both refuse
+  (exit 3) while an `aegis run` is active or the home is locked, and refuse a version whose
+  registry schema is older than this machine's. They never touch `AEGIS_HOME`, never use
+  sudo, and are human-only.
+- **`aegis isolation refresh`**: after an upgrade, copies the new binary to the gateway
+  service's root-owned path and restarts the service (idempotent).
+- **`aegis doctor` installation section** (`install.*`): CLI version and registry schema,
+  install method and path, the gateway service's binary and whether its version agrees
+  (with the exact refresh command), the presence helper and its version, AEGIS Studio's
+  version. No network.
+- `aegis --json version` reports `registry_schema`; `aegis-presence --version`.
+- An `aegis-maintain` skill (`skills/`), also packaged for FORJEN (`forjen-pack/`): how
+  agents install, check, update, roll back and diagnose AEGIS with these commands.
+- Release: a disabled Developer ID signing and notarization hook for Studio
+  (`scripts/notarize-studio.sh`), active only if `APPLE_*` secrets ever exist. The release
+  job now also checks the presence helper's version and the Studio zip's name.
+
+### Changed
+
+- **Separate-user mode runs a root-owned copy of aegis** in `/usr/local/libexec/aegis`
+  (with `aegis-presence`), installed by `aegis isolation setup|refresh`, instead of the
+  installed file in place. Homebrew and standalone installs, owned by the user and replaced
+  by upgrades, now work with isolation. Services set up before 2.3.0 keep running
+  `/usr/local/bin/aegis` until `refresh` moves them. `aegis admin`, `aegis client` and
+  `aegis owner init` run that copy as the custodian, and client registrations name the
+  bin link (`/opt/homebrew/bin/aegis`, `~/.local/bin/aegis`) instead of a versioned path
+  an upgrade removes.
+- The presence helper is also looked for in `/usr/local/libexec/aegis` and
+  `/opt/homebrew/bin`, so AEGIS Studio finds it without bundling a copy.
+- Install docs and README: Homebrew (`brew install luisfarfan/tools/aegis`,
+  `brew install --cask luisfarfan/tools/aegis-studio`), the standalone layout, isolation
+  with Homebrew, and an uninstall that says what is kept (the vault, keys, owner key) and
+  how to remove the gateway service.
+- Fixtures, lab data and the Studio search hint use neutral names (`acme`).
+
 ## [2.2.0] - 2026-12-09
 
 ### Changed
