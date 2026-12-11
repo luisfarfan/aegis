@@ -1,6 +1,11 @@
 <div align="center">
 
-# 🛡️ AEGIS
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/logo/aegis-horizontal-dark.svg">
+  <img src="brand/logo/aegis-horizontal.svg" alt="AEGIS" height="72">
+</picture>
+</h1>
 
 ### Tus agentes de IA usan tus APIs. Nunca ven tus claves.
 
@@ -224,6 +229,6 @@ Apache-2.0. Consulta [LICENSE](LICENSE) y los [avisos de terceros](THIRD_PARTY_N
 
 <div align="center">
 
-**🛡️ AEGIS: deja que los agentes hagan el trabajo, sin entregarles las llaves.**
+**AEGIS: deja que los agentes hagan el trabajo, sin entregarles las llaves.**
 
 </div>

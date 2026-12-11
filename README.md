@@ -1,6 +1,11 @@
 <div align="center">
 
-# 🛡️ AEGIS
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/logo/aegis-horizontal-dark.svg">
+  <img src="brand/logo/aegis-horizontal.svg" alt="AEGIS" height="72">
+</picture>
+</h1>
 
 ### Your AI agents use your APIs. They never see your keys.
 
@@ -221,6 +226,6 @@ Apache-2.0. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES
 
 <div align="center">
 
-**🛡️ AEGIS: let agents do the work, without handing them the keys.**
+**AEGIS: let agents do the work, without handing them the keys.**
 
 </div>

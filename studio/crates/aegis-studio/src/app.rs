@@ -594,11 +594,7 @@ impl Studio {
             .width(232.)
             .header(
                 ui::row(s.sm)
-                    .child(
-                        Icon::new(IconName::ShieldCheck)
-                            .size(18.)
-                            .tone(Tone::Accent),
-                    )
+                    .child(crate::brand::mark(20., cx))
                     .child(Text::headline("AEGIS Studio")),
             )
             .footer(
