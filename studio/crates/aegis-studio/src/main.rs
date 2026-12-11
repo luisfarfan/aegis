@@ -9,6 +9,7 @@
 
 mod app;
 mod bench;
+mod brand;
 mod graph;
 mod settings;
 mod sheets;

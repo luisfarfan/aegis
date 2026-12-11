@@ -122,6 +122,6 @@ pub fn render(s: &mut Studio, _window: &mut Window, cx: &mut Context<Studio>) ->
 
 fn ui_mark(cx: &Context<Studio>) -> impl IntoElement {
     crate::ui::row(sp(cx).sm)
-        .child(Icon::new(IconName::ShieldCheck).tone(Tone::Accent))
+        .child(crate::brand::mark(32., cx))
         .child(Text::headline("AEGIS Studio"))
 }
