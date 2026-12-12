@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 574" role="img" aria-label="AEGIS 1.1.0 performance on the synthetic lab" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<title>AEGIS 1.1.0 performance on the synthetic lab</title><desc>Gateway throughput for 1, 4 and 16 clients compared with 1.0.0, and the median time of everyday CLI commands.</desc>
+<rect x=".5" y=".5" width="799" height="573" rx="16" fill="#FFFFFF" stroke="#E3DACC"/>
+<text x="32" y="46" font-size="22" fill="#14110E" text-anchor="start" font-weight="650">Gateway throughput</text>
+<text x="32" y="71" font-size="15" fill="#665D52" text-anchor="start" font-weight="400">Brokered calls per second, loopback upstream · higher is better</text>
+<rect x="32" y="88" width="13" height="13" rx="3" fill="#665D52" stroke="#665D52" stroke-width="1"/>
+<text x="52" y="100" font-size="15" fill="#665D52" text-anchor="start" font-weight="400">1.0.0</text>
+<rect x="112" y="88" width="13" height="13" rx="3" fill="#A9733A" stroke="#A9733A" stroke-width="1"/>
+<text x="132" y="100" font-size="15" fill="#665D52" text-anchor="start" font-weight="400">1.1.0</text>
+<text x="32" y="149" font-size="16" fill="#14110E" text-anchor="start" font-weight="600">1 client</text>
+<path d="M150 122h61.3q4 0 4 4v12q0 4 -4 4h-61.3z" fill="#665D52"/>
+<text x="224.33860465116277" y="138" font-size="15" fill="#14110E" text-anchor="start" font-weight="400">540</text>
+<path d="M150 144h79.5q4 0 4 4v12q0 4 -4 4h-79.5z" fill="#A9733A"/>
+<text x="242.51441860465115" y="160" font-size="15" fill="#14110E" text-anchor="start" font-weight="650">691</text>
+<text x="32" y="209" font-size="16" fill="#14110E" text-anchor="start" font-weight="600">4 clients</text>
+<path d="M150 182h135.1q4 0 4 4v12q0 4 -4 4h-135.1z" fill="#665D52"/>
+<text x="298.0576744186046" y="198" font-size="15" fill="#14110E" text-anchor="start" font-weight="400">1,150</text>
+<path d="M150 204h239.6q4 0 4 4v12q0 4 -4 4h-239.6z" fill="#A9733A"/>
+<text x="402.56558139534883" y="220" font-size="15" fill="#14110E" text-anchor="start" font-weight="650">2,014</text>
+<text x="32" y="269" font-size="16" fill="#14110E" text-anchor="start" font-weight="600">16 clients</text>
+<path d="M150 242h119.2q4 0 4 4v12q0 4 -4 4h-119.2z" fill="#665D52"/>
+<text x="282.1795348837209" y="258" font-size="15" fill="#14110E" text-anchor="start" font-weight="400">1,019</text>
+<path d="M150 264h489.2q4 0 4 4v12q0 4 -4 4h-489.2z" fill="#A9733A"/>
+<text x="652.1655813953489" y="280" font-size="15" fill="#14110E" text-anchor="start" font-weight="650">4,078</text>
+<text x="32" y="332" font-size="22" fill="#14110E" text-anchor="start" font-weight="650">Everyday commands</text>
+<text x="32" y="357" font-size="15" fill="#665D52" text-anchor="start" font-weight="400">Median of 20 to 50 runs, process start included, 1.1.0, in ms · lower is better</text>
+<text x="32" y="392" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">aegis version</text>
+<path d="M190 376h83.5q4 0 4 4v10q0 4 -4 4h-83.5z" fill="#A9733A"/>
+<text x="286.5" y="391" font-size="15" fill="#14110E" text-anchor="start" font-weight="650">5.3</text>
+<text x="32" y="419" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">aegis search</text>
+<path d="M190 403h113.0q4 0 4 4v10q0 4 -4 4h-113.0z" fill="#A9733A"/>
+<text x="316.0" y="418" font-size="15" fill="#14110E" text-anchor="start" font-weight="650">7.0</text>
+<text x="32" y="446" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">aegis describe</text>
+<path d="M190 430h127.2q4 0 4 4v10q0 4 -4 4h-127.2z" fill="#A9733A"/>
+<text x="330.1666666666667" y="445" font-size="15" fill="#14110E" text-anchor="start" font-weight="650">7.9</text>
+<text x="32" y="473" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">aegis validate</text>
+<path d="M190 457h150.2q4 0 4 4v10q0 4 -4 4h-150.2z" fill="#A9733A"/>
+<text x="353.1666666666667" y="472" font-size="15" fill="#14110E" text-anchor="start" font-weight="650">9.3</text>
+<text x="32" y="500" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">aegis status</text>
+<path d="M190 484h439.3q4 0 4 4v10q0 4 -4 4h-439.3z" fill="#A9733A"/>
+<text x="642.3333333333334" y="499" font-size="15" fill="#14110E" text-anchor="start" font-weight="650">26.6</text>
+<text x="32" y="535" font-size="13.5" fill="#665D52" text-anchor="start" font-weight="400">Apple M5 Pro, macOS 27.2.1. 1,000 synthetic services, 32,603 indexed variables. At 16 clients, 2 of 1,600</text>
+<text x="32" y="554" font-size="13.5" fill="#665D52" text-anchor="start" font-weight="400">calls failed (3 on 1.0.0): the mock upstream refused connections. Runs of one build vary by 10–25 %.</text>
+</svg>

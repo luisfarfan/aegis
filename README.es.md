@@ -3,232 +3,224 @@
 <h1>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/logo/aegis-horizontal-dark.svg">
-  <img src="brand/logo/aegis-horizontal.svg" alt="AEGIS" height="72">
+  <img src="brand/logo/aegis-horizontal.svg" alt="AEGIS" height="76">
 </picture>
 </h1>
 
-### Tus agentes de IA usan tus APIs. Nunca ven tus claves.
+### Da acceso a tus agentes. No tus secretos.
 
-**Un gestor de secretos y configuración local-first, pensado para la era de los agentes de código.**
+Un gestor local de secretos y configuración para quienes trabajan con agentes de código.<br>
+Los agentes llaman a tus API a través de AEGIS. La clave se queda en AEGIS.
 
-[![CI](https://github.com/luisfarfan/aegis/actions/workflows/ci.yml/badge.svg)](https://github.com/luisfarfan/aegis/actions/workflows/ci.yml)
-![Versión](https://img.shields.io/badge/versi%C3%B3n-1.1.0-2b6cb0)
-![Licencia](https://img.shields.io/badge/licencia-Apache--2.0-green)
-![Rust](https://img.shields.io/badge/rust-%E2%89%A51.94-orange)
-![Plataformas](https://img.shields.io/badge/plataformas-macOS%20%7C%20Linux-lightgrey)
-![MCP](https://img.shields.io/badge/MCP-2026--07--28-8a2be2)
+[![Versión](https://img.shields.io/github/v/release/luisfarfan/aegis?label=versi%C3%B3n&color=A9733A)](https://github.com/luisfarfan/aegis/releases/latest)
+[![CI](https://github.com/luisfarfan/aegis/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/luisfarfan/aegis/actions/workflows/ci.yml)
+[![Licencia](https://img.shields.io/github/license/luisfarfan/aegis?label=licencia&color=A9733A)](LICENSE)
+![Plataformas](https://img.shields.io/badge/plataformas-macOS%20%7C%20Linux-A9733A)
 
-[🇬🇧 English](README.md) · 🇪🇸 Español
+[**Instalación**](#instalación) · [**Primeros pasos**](#primeros-pasos) · [**Cómo funciona**](#cómo-usa-un-agente-una-clave-que-nunca-recibe) · [**Seguridad**](#estado-de-seguridad) · [**Documentación**](#documentación) · [**Versiones**](https://github.com/luisfarfan/aegis/releases)
 
-<img src="docs/evidence/2.2.0/studio-native/liquid-glass-light-overview.png" alt="Vista general de AEGIS Studio" width="820">
+[English](README.md) · Español
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/overview-dark.webp">
+  <img src="docs/assets/readme/overview-light.webp" alt="AEGIS Studio, vista general: proyectos, variables y hallazgos de un laboratorio sintético" width="100%">
+</picture>
+
+<sub>AEGIS Studio. Todas las capturas muestran un laboratorio sintético; en ninguna aparece un secreto real.</sub>
 
 </div>
 
----
+## Por qué ya no basta con un vault
 
-## 🤔 El problema
+Un gestor de secretos clásico guarda un valor hasta que alguien lo pide, y entonces lo entrega. Eso funcionaba cuando
+quien lo pedía eras tú. Un agente de código tiene una shell, trabaja en la carpeta donde vive tu `.env` y deja en una
+conversación lo que lee. Cuando ya tiene la clave, el vault no puede hacer nada más.
 
-Tus archivos `.env` están repartidos por decenas de repos y worktrees, y la misma clave de
-Stripe vive con tres nombres distintos. Ahora, además, un agente de código con shell trabaja en
-esas carpetas: basta un `cat .env` para que tu clave de producción acabe en una conversación.
+Y hay un problema anterior: tus secretos todavía no están en el vault. Están repartidos por decenas de repositorios y
+worktrees, y la misma clave tiene tres nombres.
 
-La mayoría de los gestores de secretos suponen dos cosas: que ya sabes dónde están tus secretos
-y que solo los usan personas. **AEGIS no supone ninguna de las dos.**
+AEGIS empieza por ahí. Encuentra lo que ya tienes y después deja que los agentes **usen** una credencial sin
+**recibirla**.
 
-## ✨ Qué hace AEGIS
+## Qué hace
 
 | | |
-|---|---|
-| 🔍 **Descubrir** | Recorre las carpetas que autorices y construye un inventario de **nombres, ubicaciones y relaciones**: proyectos, worktrees de git, `.env`, compose, workflows de CI, Terraform, CDK, Wrangler y configuraciones MCP. Nunca indexa valores. |
-| 🧠 **Entender** | ¿Quién usa `STRIPE_SECRET_KEY`? ¿Qué proyectos copian el mismo valor con otro nombre? ¿Qué referencias no apuntan a nada? La búsqueda y el grafo de dependencias responden en milisegundos. |
-| 🔐 **Proteger** | Importa los valores a un vault local cifrado con [age](https://age-encryption.org), en modo híbrido post-cuántico. Tus archivos originales no se tocan. |
-| 🧩 **Configurar** | Cada proyecto declara lo que necesita en `aegis.yaml`, con referencias `aegis://`. Nunca se cae de desarrollo a producción en silencio. |
-| ▶️ **Ejecutar** | `aegis run -- npm start` inyecta exactamente las variables correctas en un proceso, sin shell y sin filtrar el entorno del padre. |
-| 🤖 **Intermediar** | Los agentes llaman a las APIs por **MCP**. El gateway de AEGIS añade la credencial, bloquea SSRF y borra cualquier eco de la clave. **El agente nunca la recibe.** |
-| ⚖️ **Gobernar** | Política de denegación por defecto, sesiones cortas y revocables, aprobación humana por operación y una auditoría encadenada por hash. |
-| 💻 **Studio** | Una app de escritorio nativa en Rust (GPUI + PRISM, sin WebView) para hacer todo esto de forma visual. Los valores quedan sellados; solo los muestras tú, 30 s. |
+| --- | --- |
+| **Encuentra lo que tienes** | Recorre las carpetas que autorizas: `.env`, Compose, workflows de CI, Terraform, CDK, Wrangler, configuraciones MCP y más. Indexa nombres, lugares y relaciones, nunca valores. |
+| **Muestra lo que está mal** | El mismo valor con varios nombres, un nombre con valores en conflicto, referencias que no llevan a nada, credenciales en claro. |
+| **Guarda los valores cifrados** | Un vault local cifrado con [age](https://age-encryption.org), híbrido poscuántico por defecto. Al importar, tus archivos originales no se tocan. |
+| **Declara la configuración** | Cada proyecto enumera lo que necesita en `aegis.yaml`. Si falta un valor de desarrollo, nunca se usa el de producción en silencio. |
+| **Inyecta, y nada más** | `aegis run -- npm start` da a un proceso exactamente sus variables, sin shell y sin todo tu entorno. |
+| **Llama a las API por el agente** | Por MCP, el agente nombra un servicio y una operación. AEGIS aplica la política, añade la clave, llama a la API y limpia la respuesta. |
+| **Te deja al mando** | Todo denegado por defecto, sesiones cortas que puedes revocar, aprobación de una operación cada vez y una auditoría encadenada por hash. |
 
-## 🔄 Cómo funciona
+## Cómo usa un agente una clave que nunca recibe
 
-```text
-        👤 tú                                      🤖 agente de IA (Claude Code, Codex, …)
-          │                                              │  MCP
-   CLI aegis / AEGIS Studio                         aegis mcp   ← solo metadatos, sin get_secret
-          │                                              │  services_invoke
- ┌────────┴─────────────────┐                 ┌──────────┴───────────┐
- │ 🗂️  registro (SQLite)     │◄── política ──►│ 🚪 gateway de aegis   │──► 🌐 API externa
- │ nombres · grafo · audit. │    sesiones     │ añade la credencial  │   (la clave se añade
- └────────┬─────────────────┘                 └──────────────────────┘    aquí y se borra al volver)
-          │
-  🔒 vault/ (valores cifrados con age; identidad en el Keychain o en un archivo 0600)
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/gateway-es-dark.svg">
+  <img src="docs/assets/readme/gateway-es-light.svg" alt="El agente habla MCP con aegis mcp, que no tiene ninguna herramienta para leer secretos. El gateway de AEGIS comprueba la sesión, la política y la aprobación, añade la credencial del vault, llama al host fijo de la API, limpia la respuesta y registra la llamada" width="100%">
+</picture>
 
-## 🚀 Empieza en 5 minutos
+| Un agente puede | Un agente no puede, con las herramientas MCP |
+| --- | --- |
+| Buscar nombres, referencias y proyectos | Leer un valor: esa herramienta no existe |
+| Comprobar que la configuración de su proyecto está completa | Ver una clave que la API devuelva por accidente: se borran las codificaciones conocidas |
+| Llamar a las operaciones que declaraste | Elegir la URL: cada servicio tiene un host fijo |
+| Ejecutar un comando que aprobó una persona, como `npm test` | Abrir su propia sesión o aprobar su propia solicitud |
+| Pedir acceso a una persona | Llegar a producción, salvo que tu política lo permita |
 
-### 1. Instala e inicializa
+En el modo de mismo usuario, un agente con shell puede saltarse la comprobación de la CLI de que quien pide es una persona. Y una
+API que transforme la clave antes de devolverla puede burlar el borrado. El [modelo de amenazas](THREAT_MODEL.md) trata ambos casos.
 
-```bash
-brew install luisfarfan/tools/aegis        # macOS; otras formas: docs/install.md
-brew install --cask luisfarfan/tools/aegis-studio   # app de escritorio (opcional)
-aegis init                                 # crea la identidad de tu vault
-aegis roots add ~/code                     # autoriza una carpeta ($HOME y / se rechazan)
-aegis scan                                 # encuentra todo; los valores nunca se indexan
-```
+## AEGIS Studio
 
-Mantente al día con `aegis self check` (¿hay una versión nueva?), `brew upgrade luisfarfan/tools/aegis`
-o `aegis self update` (instalaciones standalone, verificadas, con `aegis self rollback`) y
-`aegis doctor` (versiones de la CLI, el servicio gateway, el helper de presencia y Studio).
-Estos comandos nunca tocan el vault; desinstalar lo conserva ([install.md](docs/install.md)).
+El mismo motor en una app de escritorio nativa: Rust, GPUI y [PRISM UI](https://github.com/luisfarfan/prism-ui), sin
+WebView. Los valores quedan sellados hasta que pides ver uno.
 
-### 2. Explora lo que tienes
+<table>
+<tr>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/secrets-dark.webp"><img src="docs/assets/readme/secrets-light.webp" alt="Secretos: referencias, su entorno y su origen, con los valores sellados"></picture><br><sub><b>Secretos.</b> Referencias y dónde se guardan, con los valores sellados.</sub></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp"><img src="docs/assets/readme/graph-light.webp" alt="Grafo de dependencias: proyectos y los nombres de variables que comparten"></picture><br><sub><b>Dependencias.</b> Cómo se conectan los proyectos y los nombres de variables.</sub></td>
+</tr>
+<tr>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agents-dark.webp"><img src="docs/assets/readme/agents-light.webp" alt="Agentes: sesiones y solicitudes pendientes de aprobación"></picture><br><sub><b>Agentes.</b> Sesiones, y solicitudes que te esperan.</sub></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/policy-dark.webp"><img src="docs/assets/readme/policy-light.webp" alt="Política: qué puede hacer cada agente"></picture><br><sub><b>Permisos.</b> Qué pueden hacer los agentes, y dónde.</sub></td>
+</tr>
+<tr>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/audit-dark.webp"><img src="docs/assets/readme/audit-light.webp" alt="Auditoría: 60 eventos con quién, acción, objetivo y resultado, y la cadena de hashes verificada"></picture><br><sub><b>Auditoría.</b> Quién hizo qué, en una cadena de hashes verificada.</sub></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/preferences-dark.webp"><img src="docs/assets/readme/preferences-light.webp" alt="Preferencias: apariencia y comportamiento de Studio"></picture><br><sub><b>Configuración.</b> Cuatro lenguajes visuales, en claro u oscuro.</sub></td>
+</tr>
+</table>
 
-```bash
-aegis status                               # proyectos, variables y credenciales encontradas
-aegis search stripe                        # búsqueda de texto completo en todo
-aegis describe STRIPE_SECRET_KEY           # dónde se define, quién la usa y sus copias
-aegis security                             # fugas, duplicados, conflictos y referencias rotas
-```
-
-### 3. Saca un proyecto de los `.env` en texto plano
+## Instalación
 
 ```bash
-aegis import dotenv apps/api/.env --namespace payments --env development --dry-run   # primero, una vista previa
-aegis import dotenv apps/api/.env --namespace payments --env development --yes       # el archivo no se modifica
+# macOS, Apple silicon
+brew install luisfarfan/tools/aegis
+brew install --cask luisfarfan/tools/aegis-studio   # la app de escritorio, opcional
+```
+
+En Linux (x86_64 o arm64, glibc 2.36 o posterior), descarga el archivo de la
+[última versión](https://github.com/luisfarfan/aegis/releases/latest). [docs/install.md](docs/install.md) explica cómo
+verificar su checksum y la atestación de su compilación. `aegis self check` te avisa cuando hay una versión nueva.
+Desinstalar conserva tu vault.
+
+## Primeros pasos
+
+**Mira lo que tienes.** Los valores nunca se indexan.
+
+```bash
+aegis init                        # tu vault y su identidad
+aegis roots add ~/code            # autoriza una carpeta ($HOME y / se rechazan)
+aegis scan
+aegis status
+aegis describe STRIPE_SECRET_KEY  # dónde se define, quién la usa, sus copias
+aegis security                    # fugas, duplicados, conflictos, referencias rotas
+```
+
+**Saca un proyecto de los `.env` en claro.** Desde la carpeta del proyecto:
+
+```bash
+aegis import dotenv .env --namespace payments --env development --dry-run   # vista previa
+aegis import dotenv .env --namespace payments --env development --yes       # .env queda como estaba
 aegis bind STRIPE_SECRET_KEY aegis://payments/development/stripe-secret-key
-aegis secret share payments --with <proyecto>   # solo si el proyecto no se llama `payments`
-aegis validate                             # ¿se resuelven todas las referencias?
-aegis run -- npm run dev                   # 🎉 tu app recibe su configuración y no queda nada en claro en disco
+aegis validate                    # ¿se resuelven todas las referencias?
+aegis run -- npm run dev
 ```
 
-### 4. Deja que un agente de IA use tus APIs con seguridad
+Si el proyecto no se llama `payments`, comparte antes el espacio de nombres con él:
+`aegis secret share payments --with <proyecto>`.
+
+**Deja que un agente use una API.** Los [ejemplos](examples) traen la política y el servicio:
 
 ```bash
-aegis policy apply examples/policy.yaml                # qué pueden hacer los agentes
-aegis service apply examples/services/openai.yaml      # una API que el agente puede llamar
-aegis secret put aegis://shared/any/openai/api-key     # pega la clave cuando la pida (no se muestra)
-aegis gateway serve &                                  # el intermediario de credenciales
+aegis policy apply examples/policy.yaml
+aegis service apply examples/services/openai.yaml
+aegis secret put aegis://shared/any/openai/api-key    # pega la clave cuando la pida
+aegis gateway serve &
+
 umask 077; mkdir -p ~/.config/aegis
 aegis session create --agent claude-code --ttl 2h --env development > ~/.config/aegis/claude-code.token
-claude mcp add aegis -- aegis mcp --token-file ~/.config/aegis/claude-code.token   # el agente ve servicios, nunca claves
+claude mcp add aegis -- aegis mcp --token-file ~/.config/aegis/claude-code.token
 ```
 
-Si el agente necesita algo que la política reserva para revisión, lo pide. Tú apruebas **una
-sola operación, por tiempo limitado**:
+Cuando la política pide una persona, el agente espera. Apruebas una operación por tiempo limitado, aquí o en Studio:
 
 ```bash
 aegis access list
 aegis access approve req_123 --ttl 15m
 ```
 
-## 🤖 Qué puede (y qué no puede) hacer un agente
+## Proveedores y aislamiento
 
-| ✅ Puede | ❌ No puede |
-|---|---|
-| Buscar nombres, referencias y proyectos | Leer el valor de un secreto: esa herramienta no existe |
-| Comprobar que la configuración de su proyecto está completa | Ejecutar comandos arbitrarios con secretos |
-| Llamar a las operaciones de API declaradas, a través del gateway | Ver la credencial, ni siquiera si la API la devuelve en la respuesta |
-| Ejecutar comandos **aprobados por una persona** (p. ej. `npm test`) | Crearse su propia sesión ni aprobar sus propias solicitudes |
-| Pedir acceso a una persona | Llegar a producción, salvo que la política lo permita |
+AEGIS trabaja con dotenv, SOPS, AWS SSM y Secrets Manager, GitHub Actions, Cloudflare Workers y OpenBao. No todos
+pueden hacerlo todo (GitHub, por ejemplo, nunca devuelve un secreto), así que cada uno tiene su
+[matriz de capacidades](docs/adapters.md). Los proveedores remotos se probaron con simulaciones o equivalentes locales, no con
+cuentas reales, y AEGIS no escribe secretos en ellos.
 
-Cada llamada queda en la auditoría, asociada a su sesión. El listado de herramientas y la
-búsqueda se verificaron con los clientes reales **Claude Code** y **Codex**.
+Hasta qué punto un agente queda lejos del vault depende del modo:
 
-## 🧰 Funcionalidades de un vistazo
+| Modo | Qué se cumple | Qué no |
+| --- | --- | --- |
+| **Mismo usuario** (por defecto) | Los agentes no obtienen valores a través de AEGIS, y cada llamada se gobierna y se registra | Un agente con shell puede leer lo mismo que tu usuario, incluidos los archivos del vault |
+| **[Usuario separado](docs/isolation.md)** | El agente corre como otro usuario del sistema, y el kernel lo mantiene lejos del vault | Root, y los límites del [modelo de amenazas](THREAT_MODEL.md). Certificado en Linux (23 de 23 comprobaciones); macOS está pendiente |
 
-- 🔎 **13 tipos de archivo descubiertos**: dotenv, `aegis.yaml`, compose, Dockerfile,
-  configuraciones MCP, Terraform, CDK, workflows de CI, Wrangler, SOPS, código fuente y más.
-- 🔌 **Proveedores**: dotenv, SOPS, AWS SSM y Secrets Manager, GitHub Actions, Cloudflare
-  Workers y OpenBao (KV y leases dinámicos). Cada uno declara con honestidad lo que puede hacer.
-- 🧱 **Aislamiento por usuario separado**: los agentes corren como otro usuario del sistema y solo
-  llegan a AEGIS por un socket. Es el kernel el que los mantiene lejos del vault.
-- 🔁 **Rotación de claves resistente a caídas**: sobrevive a que la maten en cualquier paso.
-- 💾 **Backups cifrados**, con claves de recuperación independientes. Restaurar nunca devuelve
-  permisos antiguos.
-- 📱 **Transferencia entre dispositivos**: mueve los secretos de desarrollo que elijas entre tus
-  portátiles, en paquetes cifrados y firmados. Nada se sincroniza solo.
-- 🧭 **Contrato para orquestadores**: un flujo estable para herramientas que ejecutan agentes en
-  worktrees ([contrato REIN](docs/rein-contract.md)).
-- 🧾 **`--json` en todos los comandos**, códigos de salida tipados y autocompletado de shell.
+## Rendimiento
 
-## 🖥️ AEGIS Studio
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/performance-es-dark.svg">
+  <img src="docs/assets/readme/performance-es-light.svg" alt="Rendimiento del gateway, 1.0.0 y 1.1.0: 540 y 691 llamadas por segundo con 1 cliente, 1150 y 2014 con 4, 1019 y 4078 con 16. Mediana de los comandos en 1.1.0: version 5,3 ms, search 7,0, describe 7,9, validate 9,3, status 26,6" width="100%">
+</picture>
 
-<table>
-<tr>
-<td><img src="docs/evidence/2.2.0/studio-native/liquid-glass-light-secrets.png" alt="Secretos"></td>
-<td><img src="docs/evidence/2.2.0/studio-native/liquid-glass-dark-graph.png" alt="Grafo de dependencias"></td>
-</tr>
-<tr>
-<td align="center">🔑 Los secretos quedan sellados</td>
-<td align="center">🕸️ Grafo de dependencias</td>
-</tr>
-<tr>
-<td><img src="docs/evidence/2.2.0/studio-native/liquid-glass-dark-agents.png" alt="Solicitudes de agentes"></td>
-<td><img src="docs/evidence/2.2.0/studio-native/material-light-overview.png" alt="Vista general (Material Expressive)"></td>
-</tr>
-<tr>
-<td align="center">🤖 Aprueba las solicitudes de los agentes operación por operación</td>
-<td align="center">🎨 Cuatro lenguajes visuales, claro y oscuro</td>
-</tr>
-</table>
+Medido en la **versión 1.1.0**, la última con benchmarks publicados de la CLI y el gateway; la 2.3.0 no se ha vuelto a
+medir. En el mismo laboratorio, un escaneo incremental tarda 336 ms y el gateway añade 1,15 ms a cada llamada.
+[Método y datos](docs/benchmarks.md).
 
-```bash
-scripts/package-studio.sh    # compila studio/target/bundle/AEGIS Studio.app
-```
+Studio se midió en la 2.2.0, cuando pasó a ser nativo: 96,6 MiB de memoria frente a los 190,5 MiB de la versión Tauri que
+reemplazó, con un binario el doble de grande. [Evidencia](docs/evidence/2.2.0).
 
-## ⚡ Rendimiento
+## Estado de seguridad
 
-Medido en un laboratorio sintético de 1.000 servicios y 32.603 variables indexadas:
+> **AEGIS no ha tenido ninguna auditoría externa profesional.** Hasta que la tenga, no lo uses como única protección de
+> secretos críticos de producción.
+
+- El [informe de certificación](docs/certification.md) completo cubre la **1.1.0**: 191 tests, aislamiento por usuario
+  separado en Linux, proveedores contra equivalentes locales, fuzzing y revisiones de agentes de IA independientes de
+  quien lo implementó.
+- El laboratorio de extremo a extremo planta secretos canario y luego los busca en el registro, los logs, las
+  conversaciones, los backups y la evidencia. En la **2.3.0** [plantó 626 y no encontró ninguno](docs/evidence/2.3.0/canary-sweep.txt). Un laboratorio
+  demuestra que no están las fugas que busca, no que no exista ninguna.
+- Lee el [modelo de amenazas](THREAT_MODEL.md) antes de confiarle algo importante. Comunica una vulnerabilidad según
+  [SECURITY.md](SECURITY.md).
+
+## Documentación
+
+La documentación técnica está en inglés.
 
 | | |
-|---|---:|
-| 🔎 Búsqueda | **~7 ms** |
-| 🔄 Re-escaneo incremental | **~0,35 s** |
-| 🚪 Coste añadido del gateway por llamada | **~1,2 ms** |
-| 🏎️ Gateway con 16 agentes concurrentes | **más de 4.000 llamadas/s** |
-| 🪶 Memoria de la CLI | **~8 MiB** |
+| --- | --- |
+| **Empezar** | [Instalación](docs/install.md) · [Referencia de la CLI](docs/cli-reference.md) · [Migrar desde dotenv](docs/migration-dotenv.md) |
+| **Agentes** | [Integración de agentes](docs/agent-integration.md) · [Servidor MCP](docs/mcp.md) · [Aislamiento](docs/isolation.md) · [Contrato para orquestadores](docs/rein-contract.md) |
+| **Especificaciones** | [aegis.yaml](docs/manifest-spec.md) · [Política](docs/policy-spec.md) · [Servicios](docs/service-spec.md) · [Proveedores](docs/adapters.md) · [JSON Schemas](schemas) |
+| **Operar** | [Backup y recuperación](docs/backup-recovery.md) · [Dispositivos](docs/devices.md) |
+| **Diseño** | [Arquitectura](ARCHITECTURE.md) · [Modelo de amenazas](THREAT_MODEL.md) · [Decisiones](docs/adr) · [Cambios](CHANGELOG.md) · [Informe 1.1.0, en español](docs/INFORME-1.1.0.md) |
 
-Los detalles están en [benchmarks](docs/benchmarks.md).
+## Contribuir
 
-## ⚠️ Estado, con honestidad
-
-La **v1.1.0** se endureció tras una revisión independiente hecha por agentes de IA y está
-certificada en un laboratorio sintético. Su CI cubre Linux, macOS, aislamiento real entre usuarios
-del sistema, proveedores, Studio y fuzzing.
-
-> **No ha pasado una auditoría de seguridad profesional externa.** Todavía no uses AEGIS como única
-> protección de secretos críticos de producción. En el modo por defecto, con el mismo usuario, un
-> agente con shell puede leer todo lo que tu usuario puede leer. Para un aislamiento real, usa el
-> [modo de usuario separado](docs/isolation.md). Lee el [modelo de amenazas](THREAT_MODEL.md).
-
-## 📚 Documentación
-
-La documentación técnica está en inglés. El informe de la versión está en español.
-
-| | |
-|---|---|
-| 🏁 Primeros pasos | [Instalación](docs/install.md) · [Referencia de la CLI](docs/cli-reference.md) · [Migrar desde dotenv](docs/migration-dotenv.md) |
-| 🤖 Agentes | [Integración de agentes](docs/agent-integration.md) · [Servidor MCP](docs/mcp.md) · [Aislamiento](docs/isolation.md) · [Contrato REIN](docs/rein-contract.md) |
-| 📐 Especificaciones | [aegis.yaml](docs/manifest-spec.md) · [Política](docs/policy-spec.md) · [Servicios](docs/service-spec.md) · [Proveedores](docs/adapters.md) · [Esquemas JSON](schemas/) |
-| 🛟 Operación | [Backup y recuperación](docs/backup-recovery.md) · [Dispositivos](docs/devices.md) |
-| 🏛️ Diseño | [Arquitectura](ARCHITECTURE.md) · [Modelo de amenazas](THREAT_MODEL.md) · [ADRs](docs/adr/) · [Política de seguridad](SECURITY.md) |
-| ✅ Calidad | [Certificación](docs/certification.md) · [Hallazgos 1.1.0](docs/audit/1.1.0-findings.md) · [Benchmarks](docs/benchmarks.md) · 📝 [Informe 1.1.0](docs/INFORME-1.1.0.md) |
-
-## 🛠️ Compilar desde el código
-
-Necesitas Rust ≥ 1.94 (Studio fija su propio toolchain en `studio/rust-toolchain.toml`).
+Rust 1.94 o posterior; Studio fija su propio toolchain. Empieza por [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
-cargo build --release -p aegis-cli --features aws      # → target/release/aegis
-cargo test --workspace --features aegis-cli/aws        # la batería de tests
-lab/e2e.sh                                              # la certificación de extremo a extremo, en 20 pasos
+cargo build --release -p aegis-cli --features aws   # target/release/aegis
+cargo test --workspace --features aegis-cli/aws
+lab/e2e.sh                                           # el laboratorio de extremo a extremo, con secretos sintéticos
 ```
 
-## 📄 Licencia
+## Proyectos relacionados
 
-Apache-2.0. Consulta [LICENSE](LICENSE) y los [avisos de terceros](THIRD_PARTY_NOTICES.md).
+[PRISM UI](https://github.com/luisfarfan/prism-ui) dibuja AEGIS Studio. [FORJEN](https://github.com/luisfarfan/forjen)
+sujeta a un estándar el código que escriben personas y agentes. [MOTIVE](https://github.com/luisfarfan/motive) es un
+estudio de producción nativo para macOS. Cada uno funciona por su cuenta.
 
-<div align="center">
+## Licencia
 
-**AEGIS: deja que los agentes hagan el trabajo, sin entregarles las llaves.**
-
-</div>
+[Apache-2.0](LICENSE), con [avisos de terceros](THIRD_PARTY_NOTICES.md).

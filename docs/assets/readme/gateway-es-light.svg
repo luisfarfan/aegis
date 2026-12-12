@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 610" role="img" aria-label="Cómo usa un agente una API con AEGIS sin recibir la clave" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<title>Cómo usa un agente una API con AEGIS sin recibir la clave</title><desc>El agente habla MCP con aegis mcp, que no guarda valores. El gateway comprueba sesión, política y aprobación, añade la credencial del vault, llama a la API y limpia la respuesta.</desc>
+<rect x=".5" y=".5" width="799" height="609" rx="16" fill="#FFFFFF" stroke="#E3DACC"/>
+<rect x="16" y="16" width="768" height="166" rx="14" fill="#FFFFFF" stroke="#E3DACC" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="34" y="44" font-size="13.5" fill="#665D52" text-anchor="start" font-weight="600">LADO DEL AGENTE · AEGIS nunca entrega una clave aquí</text>
+<rect x="34" y="60" width="312" height="104" rx="12" fill="#FAF7F2" stroke="#E3DACC" stroke-width="1"/>
+<text x="52" y="92" font-size="17" fill="#14110E" text-anchor="start" font-weight="650">Agente de IA</text>
+<text x="52" y="116" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">Claude Code, Codex u otro cliente MCP;</text>
+<text x="52" y="137" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">tiene una sesión corta y revocable</text>
+<rect x="454" y="60" width="312" height="104" rx="12" fill="#FAF7F2" stroke="#E3DACC" stroke-width="1"/>
+<text x="472" y="92" font-size="17" fill="#14110E" text-anchor="start" font-weight="650">aegis mcp</text>
+<text x="472" y="116" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">solo nombres, lugares y relaciones;</text>
+<text x="472" y="137" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">no existe ningún get_secret</text>
+<path d="M346.0 112.0L444.0 112.0" fill="none" stroke="#665D52" stroke-width="2" stroke-linejoin="round"/>
+<path d="M452.0 112.0L441.0 118.0L441.0 106.0z" fill="#665D52"/>
+<text x="399" y="102" font-size="14.5" fill="#14110E" text-anchor="middle" font-weight="650">MCP</text>
+<text x="596" y="203" font-size="14" fill="#665D52" text-anchor="end" font-weight="400">un servicio y una operación, nunca una URL</text>
+<rect x="16" y="210" width="568" height="290" rx="14" fill="#F6ECDF" stroke="#A9733A" stroke-width="1.5"/>
+<text x="34" y="238" font-size="13.5" fill="#A9733A" text-anchor="start" font-weight="650">AEGIS · la clave vive y se usa aquí</text>
+<rect x="250" y="254" width="316" height="228" rx="12" fill="#FAF7F2" stroke="#E3DACC" stroke-width="1"/>
+<text x="268" y="284" font-size="17" fill="#14110E" text-anchor="start" font-weight="650">Gateway de AEGIS</text>
+<circle cx="279" cy="309" r="10" fill="#A9733A"/>
+<text x="279" y="314" font-size="12.5" fill="#FFFFFF" text-anchor="middle" font-weight="700">1</text>
+<text x="298" y="314" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400">sesión válida, sin revocar</text>
+<circle cx="279" cy="337" r="10" fill="#A9733A"/>
+<text x="279" y="342" font-size="12.5" fill="#FFFFFF" text-anchor="middle" font-weight="700">2</text>
+<text x="298" y="342" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400">política: denegar por defecto</text>
+<circle cx="279" cy="365" r="10" fill="#A9733A"/>
+<text x="279" y="370" font-size="12.5" fill="#FFFFFF" text-anchor="middle" font-weight="700">3</text>
+<text x="298" y="370" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400">aprueba una persona, si toca</text>
+<circle cx="279" cy="393" r="10" fill="#A9733A"/>
+<text x="279" y="398" font-size="12.5" fill="#FFFFFF" text-anchor="middle" font-weight="700">4</text>
+<text x="298" y="398" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400">se añade la credencial</text>
+<circle cx="279" cy="421" r="10" fill="#A9733A"/>
+<text x="279" y="426" font-size="12.5" fill="#FFFFFF" text-anchor="middle" font-weight="700">5</text>
+<text x="298" y="426" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400">se elimina la clave del texto</text>
+<circle cx="279" cy="449" r="10" fill="#A9733A"/>
+<text x="279" y="454" font-size="12.5" fill="#FFFFFF" text-anchor="middle" font-weight="700">6</text>
+<text x="298" y="454" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400">se registra en la auditoría</text>
+<rect x="34" y="254" width="186" height="104" rx="12" fill="#FAF7F2" stroke="#E3DACC" stroke-width="1"/>
+<text x="50" y="284" font-size="17" fill="#14110E" text-anchor="start" font-weight="650">Vault</text>
+<text x="50" y="308" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">valores cifrados</text>
+<text x="50" y="328" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">con age, en disco</text>
+<rect x="34" y="378" width="186" height="104" rx="12" fill="#FAF7F2" stroke="#E3DACC" stroke-width="1"/>
+<text x="50" y="408" font-size="17" fill="#14110E" text-anchor="start" font-weight="650">Tú</text>
+<text x="50" y="432" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">apruebas una operación</text>
+<text x="50" y="452" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">en Studio o la CLI</text>
+<path d="M220.0 306.0L240.0 306.0" fill="none" stroke="#A9733A" stroke-width="2" stroke-linejoin="round"/>
+<path d="M248.0 306.0L237.0 312.0L237.0 300.0z" fill="#A9733A"/>
+<path d="M220.0 430.0L240.0 430.0" fill="none" stroke="#665D52" stroke-width="2" stroke-linejoin="round"/>
+<path d="M248.0 430.0L237.0 436.0L237.0 424.0z" fill="#665D52"/>
+<path d="M610.0 164.0L610.0 300.0L576.0 300.0" fill="none" stroke="#665D52" stroke-width="2" stroke-linejoin="round"/>
+<path d="M568.0 300.0L579.0 294.0L579.0 306.0z" fill="#665D52"/>
+<rect x="606" y="366" width="178" height="116" rx="12" fill="#FAF7F2" stroke="#E3DACC" stroke-width="1"/>
+<text x="624" y="396" font-size="17" fill="#14110E" text-anchor="start" font-weight="650">API externa</text>
+<text x="624" y="420" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">el único host fijo</text>
+<text x="624" y="440" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">del manifiesto</text>
+<text x="624" y="460" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">del servicio</text>
+<path d="M566.0 400.0L596.0 400.0" fill="none" stroke="#A9733A" stroke-width="2" stroke-linejoin="round"/>
+<path d="M604.0 400.0L593.0 406.0L593.0 394.0z" fill="#A9733A"/>
+<path d="M606.0 448.0L576.0 448.0" fill="none" stroke="#665D52" stroke-width="2" stroke-linejoin="round"/>
+<path d="M568.0 448.0L579.0 442.0L579.0 454.0z" fill="#665D52"/>
+<text x="34" y="532" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="600">El límite: en el modo por defecto, un agente con shell puede leer lo mismo que tu usuario.</text>
+<text x="34" y="555" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">Con usuario separado, el agente corre como otro usuario y el kernel lo aleja del vault.</text>
+<text x="34" y="578" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">Certificado en Linux con usuarios reales; la certificación externa en macOS está pendiente.</text>
+</svg>
