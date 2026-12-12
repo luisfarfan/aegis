@@ -586,7 +586,7 @@ License summary: MIT OR Apache-2.0 (470), MIT (216), Apache-2.0 OR MIT (104), Ap
 | outref | 0.5.2 | MIT |
 | p256 | 0.14.0 | Apache-2.0 OR MIT |
 | p384 | 0.14.0 | Apache-2.0 OR MIT |
-| p521 | 0.14.0 | Apache-2.0 OR MIT |
+| p521 | 0.14.1 | Apache-2.0 OR MIT |
 | page_size | 0.6.0 | MIT/Apache-2.0 |
 | parking | 2.2.1 | Apache-2.0 OR MIT |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 |
