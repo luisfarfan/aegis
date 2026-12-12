@@ -1,0 +1,2 @@
+== canary sweep
+626 canaries; 0 found in registry, vault, audit, MCP transcript, gateway log, evidence, backup, export

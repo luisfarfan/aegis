@@ -60,13 +60,16 @@ AEGIS starts there. It finds what you already have, then lets agents **use** a c
   <img src="docs/assets/readme/gateway-light.svg" alt="The agent talks MCP to aegis mcp, which has no tool to read a secret. The AEGIS gateway checks the session, the policy and the approval, adds the credential from the vault, calls the API's fixed host, scrubs the reply and records the call" width="100%">
 </picture>
 
-| An agent can | An agent cannot, through AEGIS |
+| An agent can | An agent cannot, through the MCP tools |
 | --- | --- |
 | Search names, references and projects | Read a value: the tool does not exist |
-| Check that its project's configuration is complete | See a key the API echoes back |
+| Check that its project's configuration is complete | See a key the API echoes back by accident: known encodings are scrubbed |
 | Call the operations you declared | Choose the URL: each service has one fixed host |
 | Run a command a person approved, such as `npm test` | Open its own session, or approve its own request |
 | Ask a person for access | Reach production, unless your policy says so |
+
+In same-user mode, an agent with a shell can get around the CLI's check that a person is asking. An API that transforms the key
+before returning it can also defeat the scrubbing. The [threat model](THREAT_MODEL.md) covers both.
 
 ## AEGIS Studio
 
@@ -75,15 +78,15 @@ WebView. Values stay sealed until you ask to see one.
 
 <table>
 <tr>
-<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/secrets-dark.webp"><img src="docs/assets/readme/secrets-light.webp" alt="Secrets: references, versions and where each is used"></picture><br><sub><b>Secrets.</b> References and their use, values sealed.</sub></td>
-<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp"><img src="docs/assets/readme/graph-light.webp" alt="Dependency graph from a secret to the projects that use it"></picture><br><sub><b>Dependencies.</b> Who uses a secret, before you rotate it.</sub></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/secrets-dark.webp"><img src="docs/assets/readme/secrets-light.webp" alt="Secrets: references, their environment and source, with values sealed"></picture><br><sub><b>Secrets.</b> References and where they are stored, values sealed.</sub></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp"><img src="docs/assets/readme/graph-light.webp" alt="Dependency graph: projects and the variable names they share"></picture><br><sub><b>Dependencies.</b> How projects and variable names connect.</sub></td>
 </tr>
 <tr>
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agents-dark.webp"><img src="docs/assets/readme/agents-light.webp" alt="Agents: sessions and requests waiting for approval"></picture><br><sub><b>Agents.</b> Sessions, and requests waiting for you.</sub></td>
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/policy-dark.webp"><img src="docs/assets/readme/policy-light.webp" alt="Policy: what each agent may do"></picture><br><sub><b>Permissions.</b> What agents may do, and where.</sub></td>
 </tr>
 <tr>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/audit-dark.webp"><img src="docs/assets/readme/audit-light.webp" alt="Security: findings and the audit log"></picture><br><sub><b>Security and audit.</b> Findings, and what happened.</sub></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/audit-dark.webp"><img src="docs/assets/readme/audit-light.webp" alt="Security audit: 60 events with who, action, target and outcome, hash chain verified"></picture><br><sub><b>Audit.</b> Who did what, in a verified hash chain.</sub></td>
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/preferences-dark.webp"><img src="docs/assets/readme/preferences-light.webp" alt="Preferences: appearance and behaviour of Studio"></picture><br><sub><b>Configuration.</b> Four visual languages, light or dark.</sub></td>
 </tr>
 </table>
@@ -151,7 +154,8 @@ aegis access approve req_123 --ttl 15m
 
 AEGIS works with dotenv, SOPS, AWS SSM and Secrets Manager, GitHub Actions, Cloudflare Workers and OpenBao. Not every
 provider can do everything (GitHub never returns a secret, for one), so each has a
-[capability matrix](docs/adapters.md).
+[capability matrix](docs/adapters.md). Remote providers were tested against mocks or local equivalents, not real accounts, and
+AEGIS does not write secrets to them.
 
 How strongly an agent is kept from the vault depends on the mode:
 
@@ -182,7 +186,7 @@ replaced, with a binary twice as large. [Evidence](docs/evidence/2.2.0).
 - The full [certification report](docs/certification.md) covers **1.1.0**: 191 tests, separate-user isolation on Linux,
   providers against local equivalents, fuzzing, and reviews by AI agents independent of the implementer.
 - The end-to-end lab plants canary secrets and then searches for them in the registry, logs, transcripts, backups and
-  evidence. On **2.3.0** it planted 626 and found none. A lab shows the leaks it looks for, not the absence of all others.
+  evidence. On **2.3.0** it [planted 626 and found none](docs/evidence/2.3.0/canary-sweep.txt). A lab shows the leaks it looks for, not the absence of all others.
 - Read the [threat model](THREAT_MODEL.md) before trusting it with anything that matters. Report a vulnerability through
   [SECURITY.md](SECURITY.md).
 

@@ -33,7 +33,7 @@
 <text x="298" y="398" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400">se añade la credencial</text>
 <circle cx="279" cy="421" r="10" fill="#A9733A"/>
 <text x="279" y="426" font-size="12.5" fill="#FFFFFF" text-anchor="middle" font-weight="700">5</text>
-<text x="298" y="426" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400">se borra la clave del eco</text>
+<text x="298" y="426" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400">se elimina la clave del texto</text>
 <circle cx="279" cy="449" r="10" fill="#A9733A"/>
 <text x="279" y="454" font-size="12.5" fill="#FFFFFF" text-anchor="middle" font-weight="700">6</text>
 <text x="298" y="454" font-size="14.5" fill="#14110E" text-anchor="start" font-weight="400">se registra en la auditoría</text>
@@ -43,7 +43,7 @@
 <text x="50" y="328" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">con age, en disco</text>
 <rect x="34" y="378" width="186" height="104" rx="12" fill="#FAF7F2" stroke="#E3DACC" stroke-width="1"/>
 <text x="50" y="408" font-size="17" fill="#14110E" text-anchor="start" font-weight="650">Tú</text>
-<text x="50" y="432" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">apruebas una vez</text>
+<text x="50" y="432" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">apruebas una operación</text>
 <text x="50" y="452" font-size="14.5" fill="#665D52" text-anchor="start" font-weight="400">en Studio o la CLI</text>
 <path d="M220.0 306.0L240.0 306.0" fill="none" stroke="#A9733A" stroke-width="2" stroke-linejoin="round"/>
 <path d="M248.0 306.0L237.0 312.0L237.0 300.0z" fill="#A9733A"/>

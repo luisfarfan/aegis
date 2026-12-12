@@ -61,13 +61,16 @@ AEGIS empieza por ahí. Encuentra lo que ya tienes y después deja que los agent
   <img src="docs/assets/readme/gateway-es-light.svg" alt="El agente habla MCP con aegis mcp, que no tiene ninguna herramienta para leer secretos. El gateway de AEGIS comprueba la sesión, la política y la aprobación, añade la credencial del vault, llama al host fijo de la API, limpia la respuesta y registra la llamada" width="100%">
 </picture>
 
-| Un agente puede | Un agente no puede, a través de AEGIS |
+| Un agente puede | Un agente no puede, con las herramientas MCP |
 | --- | --- |
 | Buscar nombres, referencias y proyectos | Leer un valor: esa herramienta no existe |
-| Comprobar que la configuración de su proyecto está completa | Ver una clave que la API devuelva en su respuesta |
+| Comprobar que la configuración de su proyecto está completa | Ver una clave que la API devuelva por accidente: se borran las codificaciones conocidas |
 | Llamar a las operaciones que declaraste | Elegir la URL: cada servicio tiene un host fijo |
 | Ejecutar un comando que aprobó una persona, como `npm test` | Abrir su propia sesión o aprobar su propia solicitud |
 | Pedir acceso a una persona | Llegar a producción, salvo que tu política lo permita |
+
+En el modo de mismo usuario, un agente con shell puede saltarse la comprobación de la CLI de que quien pide es una persona. Y una
+API que transforme la clave antes de devolverla puede burlar el borrado. El [modelo de amenazas](THREAT_MODEL.md) trata ambos casos.
 
 ## AEGIS Studio
 
@@ -76,15 +79,15 @@ WebView. Los valores quedan sellados hasta que pides ver uno.
 
 <table>
 <tr>
-<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/secrets-dark.webp"><img src="docs/assets/readme/secrets-light.webp" alt="Secretos: referencias, versiones y dónde se usa cada uno"></picture><br><sub><b>Secretos.</b> Referencias y su uso, con los valores sellados.</sub></td>
-<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp"><img src="docs/assets/readme/graph-light.webp" alt="Grafo de dependencias desde un secreto hasta los proyectos que lo usan"></picture><br><sub><b>Dependencias.</b> Quién usa un secreto, antes de rotarlo.</sub></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/secrets-dark.webp"><img src="docs/assets/readme/secrets-light.webp" alt="Secretos: referencias, su entorno y su origen, con los valores sellados"></picture><br><sub><b>Secretos.</b> Referencias y dónde se guardan, con los valores sellados.</sub></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/graph-dark.webp"><img src="docs/assets/readme/graph-light.webp" alt="Grafo de dependencias: proyectos y los nombres de variables que comparten"></picture><br><sub><b>Dependencias.</b> Cómo se conectan los proyectos y los nombres de variables.</sub></td>
 </tr>
 <tr>
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agents-dark.webp"><img src="docs/assets/readme/agents-light.webp" alt="Agentes: sesiones y solicitudes pendientes de aprobación"></picture><br><sub><b>Agentes.</b> Sesiones, y solicitudes que te esperan.</sub></td>
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/policy-dark.webp"><img src="docs/assets/readme/policy-light.webp" alt="Política: qué puede hacer cada agente"></picture><br><sub><b>Permisos.</b> Qué pueden hacer los agentes, y dónde.</sub></td>
 </tr>
 <tr>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/audit-dark.webp"><img src="docs/assets/readme/audit-light.webp" alt="Seguridad: hallazgos y registro de auditoría"></picture><br><sub><b>Seguridad y auditoría.</b> Los hallazgos, y lo que ocurrió.</sub></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/audit-dark.webp"><img src="docs/assets/readme/audit-light.webp" alt="Auditoría: 60 eventos con quién, acción, objetivo y resultado, y la cadena de hashes verificada"></picture><br><sub><b>Auditoría.</b> Quién hizo qué, en una cadena de hashes verificada.</sub></td>
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/preferences-dark.webp"><img src="docs/assets/readme/preferences-light.webp" alt="Preferencias: apariencia y comportamiento de Studio"></picture><br><sub><b>Configuración.</b> Cuatro lenguajes visuales, en claro u oscuro.</sub></td>
 </tr>
 </table>
@@ -152,7 +155,8 @@ aegis access approve req_123 --ttl 15m
 
 AEGIS trabaja con dotenv, SOPS, AWS SSM y Secrets Manager, GitHub Actions, Cloudflare Workers y OpenBao. No todos
 pueden hacerlo todo (GitHub, por ejemplo, nunca devuelve un secreto), así que cada uno tiene su
-[matriz de capacidades](docs/adapters.md).
+[matriz de capacidades](docs/adapters.md). Los proveedores remotos se probaron con simulaciones o equivalentes locales, no con
+cuentas reales, y AEGIS no escribe secretos en ellos.
 
 Hasta qué punto un agente queda lejos del vault depende del modo:
 
@@ -184,7 +188,7 @@ reemplazó, con un binario el doble de grande. [Evidencia](docs/evidence/2.2.0).
   separado en Linux, proveedores contra equivalentes locales, fuzzing y revisiones de agentes de IA independientes de
   quien lo implementó.
 - El laboratorio de extremo a extremo planta secretos canario y luego los busca en el registro, los logs, las
-  conversaciones, los backups y la evidencia. En la **2.3.0** plantó 626 y no encontró ninguno. Un laboratorio
+  conversaciones, los backups y la evidencia. En la **2.3.0** [plantó 626 y no encontró ninguno](docs/evidence/2.3.0/canary-sweep.txt). Un laboratorio
   demuestra que no están las fugas que busca, no que no exista ninguna.
 - Lee el [modelo de amenazas](THREAT_MODEL.md) antes de confiarle algo importante. Comunica una vulnerabilidad según
   [SECURITY.md](SECURITY.md).
