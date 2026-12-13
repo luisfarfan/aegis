@@ -16,7 +16,8 @@ permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A run on main finishes: it is the only one that saves the caches.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   CARGO_TERM_COLOR: always
   CARGO_NET_RETRY: "10"
@@ -43,11 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # no token left in .git/config for later steps
-      - name: toolchain (rust-toolchain.toml)
-        run: |
-          for i in 1 2 3 4 5; do rustup toolchain install && break; echo "retry $i"; sleep $((i * 10)); done
-          rustc --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: luisfarfan/cicd/actions/rust-setup@aaeee0ecc8baf418db4a08ccbcf09c3bd860c065 # v0.1.0
       - run: cargo fmt --all --check
       - name: clippy
         run: |
@@ -109,14 +106,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # full history: gitleaks must see every commit
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      - uses: luisfarfan/cicd/actions/cargo-deny@aaeee0ecc8baf418db4a08ccbcf09c3bd860c065 # v0.1.0
         with:
-          command: check advisories bans licenses sources
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          manifest-path: studio/Cargo.toml
-          command: check advisories bans licenses sources
+          manifests: Cargo.toml studio/Cargo.toml
       - name: gitleaks (full history + working tree)
+        if: ${{ !cancelled() }} # an advisory must not hide a secret
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/gitleaks"; mkdir -p "$d"
@@ -139,13 +133,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: toolchain (studio/rust-toolchain.toml)
-        working-directory: studio
-        run: |
-          for i in 1 2 3 4 5; do rustup toolchain install && break; echo "retry $i"; sleep $((i * 10)); done
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: luisfarfan/cicd/actions/rust-setup@aaeee0ecc8baf418db4a08ccbcf09c3bd860c065 # v0.1.0
         with:
-          workspaces: studio
+          directory: studio
       - name: format and lint (both renderers)
         working-directory: studio
         run: |
@@ -168,10 +158,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: toolchain (rust-toolchain.toml)
-        run: |
-          for i in 1 2 3 4 5; do rustup toolchain install && break; echo "retry $i"; sleep $((i * 10)); done
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: luisfarfan/cicd/actions/rust-setup@aaeee0ecc8baf418db4a08ccbcf09c3bd860c065 # v0.1.0
       - name: the Secure Enclave helper compiles
         run: swiftc -O -o "$RUNNER_TEMP/aegis-presence" presence/macos/aegis-presence.swift
       - name: owner plane end to end (software test signer; Touch ID itself needs a person)
@@ -185,12 +172,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # no token left in .git/config for later steps
-      - name: toolchain
-        run: |
-          for i in 1 2 3 4 5; do rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal && break; sleep $((i * 10)); done
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: luisfarfan/cicd/actions/rust-setup@aaeee0ecc8baf418db4a08ccbcf09c3bd860c065 # v0.1.0
         with:
-          workspaces: fuzz
+          directory: fuzz
+          toolchain: ${{ env.FUZZ_TOOLCHAIN }}
       - run: cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version 0.13.2 --locked
       - name: 60 s per target
         working-directory: fuzz

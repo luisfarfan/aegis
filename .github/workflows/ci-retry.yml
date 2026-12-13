@@ -1,0 +1,17 @@
+# A job GitHub never started says nothing about the code: its arm64 macOS pool drops jobs it cannot place.
+# Such a run is run again, up to three times. A job that ran and failed never is.
+name: ci-retry
+on:
+  workflow_run:
+    workflows: [ci, release]
+    types: [completed]
+permissions:
+  contents: read
+  actions: write # to run the never-started jobs again; nothing else
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: luisfarfan/cicd/actions/retry-unstarted@aaeee0ecc8baf418db4a08ccbcf09c3bd860c065 # v0.1.0
