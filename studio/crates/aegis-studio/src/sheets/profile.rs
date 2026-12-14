@@ -3,7 +3,7 @@
 
 use crate::app::Studio;
 use crate::sheets;
-use crate::ui::{kv, sp, stack};
+use crate::ui::{sp, stack};
 use aegis_studio_core::json::Read;
 use aegis_studio_core::{Backend, Req, send};
 use prism_ui::gpui::{
@@ -96,13 +96,29 @@ impl Render for ProfileSheet {
                 "Approving lets agent sessions allowed by your policy run this command in {}, with these values injected. Later edits to aegis.yaml change nothing until you approve again.",
                 snap.s("environment")
             )))
-            .child(kv("Command", Text::mono(command.clone()), cx))
-            .child(kv(
-                "References",
-                if refs.is_empty() { Text::secondary("none").into_any_element() } else { stack(sp.xxs).children(refs.iter().map(|(k, r)| Text::mono(format!("{k} ← {r}")))).into_any_element() },
-                cx,
-            ))
-            .child(kv("Snapshot", Text::mono(format!("{}…", &sha[..sha.len().min(16)])), cx))
+            .child(
+                PropertyList::new()
+                    .label_width(110.)
+                    .row_with("Command", Text::mono(command.clone()))
+                    .row_with(
+                        "Receives",
+                        if refs.is_empty() {
+                            Text::secondary("No reference").into_any_element()
+                        } else {
+                            stack(sp.sm)
+                                .children(refs.iter().map(|(k, r)| {
+                                    stack(0.)
+                                        .child(Text::mono(k.clone()))
+                                        .child(Text::caption(r.clone()))
+                                }))
+                                .into_any_element()
+                        },
+                    )
+                    .row_with(
+                        "Snapshot",
+                        Text::mono(sha[..sha.len().min(12)].to_string()).tone(Tone::Secondary),
+                    ),
+            )
             .child(sheets::footer("profile-approve", "Approve for agents", true, false, move |_, window, cx| {
                 let req = Req::ProfileApprove { project: project.clone(), profile: profile.clone(), environment: environment.clone(), sha256: sha.clone() };
                 let (studio, ok) = (studio.clone(), format!("Profile {profile} approved."));

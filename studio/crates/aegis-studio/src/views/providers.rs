@@ -6,25 +6,27 @@ use crate::sheets;
 use crate::ui::{self, sp, stack};
 use aegis_studio_core::Req;
 use aegis_studio_core::json::{Read, items};
-use prism_ui::gpui::{
-    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, px,
-};
+use prism_ui::gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Window, div};
 use prism_ui::prelude::*;
+use serde_json::Value;
 
 const CAPS: &[(&str, &str)] = &[
-    ("list_metadata", "List names"),
-    ("read", "Read values"),
-    ("dynamic_credentials", "Dynamic"),
-    ("write", "Write"),
+    ("list_metadata", "list"),
+    ("read", "read"),
+    ("write", "write"),
+    ("dynamic_credentials", "issue credentials"),
 ];
 
 pub fn render(s: &mut Studio, _window: &mut Window, cx: &mut Context<Studio>) -> AnyElement {
-    let sp = sp(cx);
-    let actions = ui::row(sp.sm)
-        .child(
+    let list = s.with(Req::Providers {}, cx, |_, v, cx| providers(items(v), cx));
+    let leases = s.with(Req::Leases {}, cx, |_, v, cx| leases(items(v), cx));
+    ui::page(s, "Providers")
+        .description(
+            "Where values live. AEGIS lists names, and reads a value only when a run needs it.",
+        )
+        .action(
             Button::new("refresh-all", "Refresh all")
-                .ghost()
-                .icon(IconName::RefreshCw)
+                .outline()
                 .on_click(Studio::click(cx, |s, w, cx| {
                     s.act(
                         "Refreshing providers",
@@ -46,121 +48,209 @@ pub fn render(s: &mut Studio, _window: &mut Window, cx: &mut Context<Studio>) ->
                     )
                 })),
         )
-        .child(
+        .action(
             Button::new("add-provider", "Add a provider…")
                 .primary()
                 .icon(IconName::Plus)
-                .on_click(Studio::click(cx, |s, w, cx| {
-                    sheets::provider::open(s, w, cx)
-                })),
-        );
-    let list = s.with(Req::Providers {}, cx, |_, v, cx| {
-        let header = div()
-            .flex()
-            .gap(px(sp.md))
-            .pb(px(sp.xs))
-            .child(div().w(px(sp.xxxl * 4.)).child(Text::caption("Provider")))
-            .child(div().w(px(sp.xxxl * 3.)).child(Text::caption("Kind")))
-            .child(div().w(px(sp.xxxl * 1.5)).child(Text::caption("Status")))
-            .child(div().w(px(sp.xxxl * 1.2)).child(Text::caption("Items")))
-            .children(CAPS.iter().map(|(_, l)| div().w(px(sp.xxxl * 1.3)).child(Text::caption(*l))));
-        stack(sp.xxs)
-            .child(header)
-            .children(items(v).iter().map(|p| {
-                let name = p.s("name");
-                let caps = &p["capabilities"]["capabilities"];
-                let remote = p.s("kind") != "aegis-vault";
-                let st = p.s("status");
-                let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
-                let mut row = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(sp.md))
-                    .py(px(sp.xs))
-                    .child(
-                        stack(0.)
-                            .w(px(sp.xxxl * 4.))
-                            .flex_none()
-                            .child(Text::new(name.clone()).weight(prism_ui::tokens::Weight::SEMIBOLD))
-                            .children(p.opt("last_error").map(|e| Text::caption(e).tone(Tone::Danger)))
-                            .children(p.opt("last_checked").map(|c| Text::caption(format!("checked {}", ui::when(&c))))),
-                    )
-                    .child(div().w(px(sp.xxxl * 3.)).child(Text::secondary(p.s("kind"))))
-                    .child(div().w(px(sp.xxxl * 1.5)).child(Badge::new(st.clone()).status(match st.as_str() {
-                        "ok" => Status::Success,
-                        "error" => Status::Danger,
-                        _ => Status::Neutral,
-                    })))
-                    .child(div().w(px(sp.xxxl * 1.2)).child(Text::new(p.n("items").to_string())))
-                    .children(CAPS.iter().map(|(k, _)| div().w(px(sp.xxxl * 1.3)).child(if caps.b(k) { Text::new("yes") } else { Text::secondary("no") })));
+                .on_click(Studio::click(cx, sheets::provider::open)),
+        )
+        .child(list)
+        .child(
+            Section::new("Dynamic credentials")
+                .description("Leases OpenBao issued to aegis run.")
+                .child(leases),
+        )
+        .into_any_element()
+}
+
+fn providers(list: &[Value], cx: &mut Context<Studio>) -> AnyElement {
+    if list.is_empty() {
+        return ui::empty(
+            IconName::Plug,
+            "No providers",
+            "Add the place where your other secrets live.",
+        )
+        .into_any_element();
+    }
+    let sp = sp(cx);
+    let table = Table::new("providers", "Providers")
+        .column(TableColumn::new("Provider").grow(1.4))
+        .column(TableColumn::new("State").width(110.))
+        .column(TableColumn::new("AEGIS can"))
+        .column(TableColumn::new("Checked").width(90.))
+        .column(TableColumn::new("Items").width(52.).trailing())
+        .column(TableColumn::new("").width(36.).trailing())
+        .rows(list.iter().map(|p| {
+            let (name, kind) = (p.s("name"), p.s("kind"));
+            let remote = kind != "aegis-vault";
+            let status = p.s("status");
+            let caps = &p["capabilities"]["capabilities"];
+            let can: Vec<&str> = CAPS
+                .iter()
+                .filter(|(k, _)| caps.b(k))
+                .map(|(_, l)| *l)
+                .collect();
+            let state = match status.as_str() {
+                "ok" => ui::quiet("Connected"),
+                "error" => ui::state("error", "Error"),
+                _ => ui::quiet("Not checked"),
+            };
+            let checked = match p.opt("last_checked") {
+                Some(at) => ui::time(SharedString::from(format!("checked-{name}")), &at),
+                None => ui::quiet(""),
+            };
+            vec![
+                ui::two_lines(
+                    name.clone(),
+                    sheets::provider::kind_label(&kind).to_string(),
+                ),
+                state,
+                ui::tip(
+                    SharedString::from(format!("can-{name}")),
+                    ui::sentence(&can.join(", ")),
+                    Text::secondary(ui::sentence(&can.join(", "))).truncate(),
+                ),
+                checked,
+                Text::secondary(ui::number(p.n("items"))).into_any_element(),
                 if remote {
-                    row = row.child(
-                        ui::row(sp.xs)
-                            .flex_none()
-                            .child(Button::new(SharedString::from(format!("check-{name}")), "Check").ghost().small().on_click(Studio::click(cx, move |s, w, cx| {
-                                let n = n1.clone();
-                                s.act("Checking", Req::ProviderCheck { name: n.clone() }, "", move |_, v, w, cx| toast(w, cx, Status::Success, format!("{n}: reachable, {} items visible.", v.n("items")), None), w, cx)
-                            })))
-                            .child(Button::new(SharedString::from(format!("refresh-{name}")), "Refresh").ghost().small().on_click(Studio::click(cx, move |s, w, cx| {
-                                let n = n2.clone();
-                                s.act("Refreshing", Req::ProviderSync { name: Some(n.clone()) }, "", move |_, v, w, cx| {
-                                    let first = items(&v).first().cloned().unwrap_or_default();
-                                    if first.b("ok") {
-                                        toast(w, cx, Status::Success, format!("{n}: {} items listed.", first.n("items")), None)
-                                    } else {
-                                        toast(w, cx, Status::Danger, format!("{n}: {}", first.s("error")), None)
-                                    }
-                                }, w, cx)
-                            })))
-                            .child(Button::new(SharedString::from(format!("remove-{name}")), "Remove").ghost().small().on_click(Studio::click(cx, move |s, w, cx| {
-                                s.confirm_act(crate::app::Ask { title: (format!("Remove {n3}?")).into(), consequence: ("AEGIS forgets this provider and its listed metadata. References linked to it stop resolving. Nothing changes in the provider itself.").into(), button: ("Remove provider").into(), destructive: true }, Req::ProviderRemove { name: n3.clone() }, format!("Removed {n3}."), |_, _, _, _| {}, w, cx)
-                            }))),
-                    );
-                }
-                row
-            }))
-            .child(Text::caption("Credentials for remote providers are read from the environment that runs AEGIS (for example BAO_TOKEN or your AWS profile). AEGIS never stores them."))
-            .into_any_element()
+                    menu(name, cx).into_any_element()
+                } else {
+                    div().into_any_element()
+                },
+            ]
+        }));
+    let failing = list.iter().filter_map(|p| {
+        let e = p.opt("last_error")?;
+        Some(
+            Banner::new(Status::Danger, format!("{} does not answer", p.s("name")))
+                .message(ui::sentence(&e)),
+        )
     });
-    let leases = s.with(Req::Leases {}, cx, |_, v, cx| {
-        let all = items(v);
-        if all.is_empty() {
-            return Text::secondary("No OpenBao lease has been issued to aegis run.").into_any_element();
-        }
-        let outstanding = all.iter().filter(|l| l.opt("revoked_at").is_none()).count();
-        let mut parts: Vec<AnyElement> = vec![];
-        if outstanding > 0 {
-            parts.push(
-                Banner::new(Status::Warning, format!("{outstanding} {} still outstanding, usually from a run that was killed.", if outstanding == 1 { "lease is" } else { "leases are" }))
-                    .action(Button::new("revoke-leases", "Revoke outstanding").destructive().small().on_click(Studio::click(cx, |s, w, cx| {
-                        s.confirm_act(crate::app::Ask { title: ("Revoke outstanding leases?").into(), consequence: ("OpenBao revokes the credentials of these leases now. A process still using them loses access.").into(), button: ("Revoke").into(), destructive: true }, Req::LeasesRevoke {}, "", |_, v, w, cx| toast(w, cx, Status::Success, format!("Revoked {}; {} could not be revoked.", v.n("revoked"), v.n("failed")), None), w, cx)
-                    })))
-                    .into_any_element(),
-            );
-        }
-        parts.push(
-            stack(sp.xxs)
-                .children(all.iter().map(|l| {
-                    let revoked = l.opt("revoked_at").is_some();
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(sp.md))
-                        .py(px(sp.xxs))
-                        .child(div().flex_1().min_w_0().child(Text::mono(l.s("path")).truncate()))
-                        .child(div().w(px(sp.xxxl * 3.)).child(Text::secondary(l.s("provider"))))
-                        .child(div().w(px(sp.xxxl * 4.)).child(Text::secondary(ui::when(&l.s("obtained_at")))))
-                        .child(div().w(px(sp.xxxl * 4.)).child(Text::secondary(l.opt("expires_at").map(|x| ui::when(&x)).unwrap_or("—".into()))))
-                        .child(div().w(px(sp.xxxl * 2.)).child(if revoked { Badge::new("revoked").status(Status::Success) } else { Badge::new("outstanding").status(Status::Warning) }))
-                }))
-                .into_any_element(),
-        );
-        stack(sp.sm).children(parts).into_any_element()
-    });
-    ui::page(
-        "Providers",
-        Some("Where values live. AEGIS lists metadata from remote providers and reads a value only when a linked reference is injected. It never writes, rotates or deletes there.".into()),
-        vec![actions.into_any_element(), list, ui::section("Dynamic credentials", None, cx), leases],
+    stack(sp.md)
+        .children(failing)
+        .child(table)
+        .child(Text::caption("Credentials for remote providers come from the environment that runs AEGIS, such as BAO_TOKEN or your AWS profile. AEGIS never stores them."))
+        .into_any_element()
+}
+
+/// Check, refresh and remove one provider.
+fn menu(name: String, cx: &mut Context<Studio>) -> MenuButton {
+    let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
+    ui::actions(
+        SharedString::from(format!("provider-{name}")),
+        vec![
+            ui::action("Check connection", IconName::Activity, move |s, w, cx| {
+                let n = n1.clone();
+                s.act(
+                    "Checking",
+                    Req::ProviderCheck { name: n.clone() },
+                    "",
+                    move |_, v, w, cx| {
+                        let text = format!("{n}: reachable, {} items visible.", v.n("items"));
+                        toast(w, cx, Status::Success, text, None)
+                    },
+                    w,
+                    cx,
+                )
+            }),
+            ui::action("Refresh items", IconName::RefreshCw, move |s, w, cx| {
+                let n = n2.clone();
+                s.act(
+                    "Refreshing",
+                    Req::ProviderSync {
+                        name: Some(n.clone()),
+                    },
+                    "",
+                    move |_, v, w, cx| {
+                        let first = items(&v).first().cloned().unwrap_or_default();
+                        let (status, text) = if first.b("ok") {
+                            (
+                                Status::Success,
+                                format!("{n}: {} items listed.", first.n("items")),
+                            )
+                        } else {
+                            (Status::Danger, format!("{n}: {}", first.s("error")))
+                        };
+                        toast(w, cx, status, text, None)
+                    },
+                    w,
+                    cx,
+                )
+            }),
+            None,
+            ui::action("Remove…", IconName::Trash, move |s, w, cx| {
+                let ask = crate::app::Ask {
+                    title: format!("Remove {n3}?").into(),
+                    consequence: "AEGIS forgets this provider and its listed metadata. References linked to it stop resolving. Nothing changes in the provider itself.".into(),
+                    button: "Remove provider".into(),
+                    destructive: true,
+                };
+                let req = Req::ProviderRemove { name: n3.clone() };
+                let ok = format!("Removed {n3}.");
+                s.confirm_act(ask, req, ok, |_, _, _, _| {}, w, cx)
+            }),
+        ],
         cx,
     )
+}
+
+fn leases(all: &[Value], cx: &mut Context<Studio>) -> AnyElement {
+    if all.is_empty() {
+        return ui::none("None has been issued.");
+    }
+    let outstanding = all.iter().filter(|l| l.opt("revoked_at").is_none()).count();
+    let banner = (outstanding > 0).then(|| {
+        let verb = if outstanding == 1 { "is" } else { "are" };
+        Banner::new(
+            Status::Warning,
+            format!("{} {verb} still open", ui::plural(outstanding, "lease")),
+        )
+        .message("Usually from a run that was killed.")
+        .action(
+            Button::new("revoke-leases", "Revoke…")
+                .outline()
+                .small()
+                .on_click(Studio::click(cx, |s, w, cx| {
+                    let ask = crate::app::Ask {
+                        title: "Revoke outstanding leases?".into(),
+                        consequence: "OpenBao revokes the credentials of these leases now. A process still using them loses access.".into(),
+                        button: "Revoke".into(),
+                        destructive: true,
+                    };
+                    let done = |_: &mut Studio, v: Value, w: &mut Window, cx: &mut Context<Studio>| {
+                        let text = format!(
+                            "Revoked {}; {} could not be revoked.",
+                            v.n("revoked"),
+                            v.n("failed")
+                        );
+                        toast(w, cx, Status::Success, text, None)
+                    };
+                    s.confirm_act(ask, Req::LeasesRevoke {}, "", done, w, cx)
+                })),
+        )
+    });
+    let table = Table::new("leases", "Leases")
+        .column(TableColumn::new("Lease"))
+        .column(TableColumn::new("Issued").width(110.))
+        .column(TableColumn::new("State").width(130.))
+        .rows(all.iter().enumerate().map(|(i, l)| {
+            let state = match (l.opt("revoked_at"), l.opt("expires_at")) {
+                (Some(_), _) => ui::quiet("Revoked"),
+                (None, Some(at)) => ui::tip(
+                    ("lease-expires", i),
+                    ui::exact(&at),
+                    Text::secondary(format!("Expires {}", ui::ago(&at))).truncate(),
+                ),
+                (None, None) => ui::quiet("Open"),
+            };
+            vec![
+                ui::two_lines(l.s("path"), l.s("provider")),
+                ui::time(("lease-issued", i), &l.s("obtained_at")),
+                state,
+            ]
+        }));
+    stack(sp(cx).sm)
+        .children(banner)
+        .child(table)
+        .into_any_element()
 }

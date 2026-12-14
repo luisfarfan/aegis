@@ -7,17 +7,7 @@
 //! `--route` opens a page directly (`secrets/aegis://…`, `graph/name:X`); `--bench` prints one
 //! JSON line with startup timings and quits (lab/bench.py).
 
-mod app;
-mod bench;
-mod brand;
-mod graph;
-mod settings;
-mod sheets;
-mod ui;
-#[cfg(test)]
-mod ui_tests;
-mod views;
-
+use aegis_studio::{app, bench, settings};
 use aegis_studio_core::{Live, Route};
 use prism_ui::gpui::{AppContext as _, size};
 use prism_ui::prelude::*;

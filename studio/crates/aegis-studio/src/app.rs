@@ -14,8 +14,8 @@ use gpui_kit::component::table::TableEvent;
 use gpui_kit::{KeyBinding, actions};
 use prism_ui::gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled,
+    Subscription, Window, div, px,
 };
 use prism_ui::kit::{CommandGroup, CommandItem, InputEvent, InputState, TableState};
 use prism_ui::prelude::*;
@@ -107,10 +107,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Search variables, references, projects, providers…")
-        });
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search names"));
         let subs = vec![
             // A value shown on screen goes away when the window is no longer in front.
             cx.observe_window_activation(window, |this, window, cx| {
@@ -301,7 +298,7 @@ impl Studio {
     ) -> AnyElement {
         match self.data(req, cx) {
             Slot::Loading => ui::loading(cx),
-            Slot::Failed(e) => ui::failed(&e),
+            Slot::Failed(e) => ui::failed(&e, cx),
             Slot::Ready(v) => f(self, &v, cx),
         }
     }
@@ -564,7 +561,7 @@ impl Studio {
         groups.push(g);
         targets.push(t);
         let this = cx.entity().downgrade();
-        open_command_palette(window, cx, groups, move |gi, ii, window, cx| {
+        open_command_palette_with(window, cx, query, groups, move |gi, ii, window, cx| {
             let Some(target) = targets.get(gi).and_then(|g| g.get(ii)).cloned() else {
                 return;
             };
@@ -587,22 +584,17 @@ impl Studio {
 
     // ------------------------------------------------------------ shell
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The navigation; an icon rail in a narrow window.
+    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let s = sp(cx);
         let pending = self.badges(cx);
         let mut bar = Sidebar::new("nav")
-            .width(232.)
+            .width(220.)
+            .collapsed(narrow(window))
             .header(
                 ui::row(s.sm)
                     .child(crate::brand::mark(20., cx))
                     .child(Text::headline("AEGIS Studio")),
-            )
-            .footer(
-                ui::stack(s.xxs)
-                    .child(Text::caption(
-                        "Values stay sealed. Reveal and copy are audited.",
-                    ))
-                    .child(Text::caption(concat!("v", env!("CARGO_PKG_VERSION")))),
             );
         for (title, items) in SECTIONS {
             let mut sec = SidebarSection::new(*title);
@@ -640,27 +632,60 @@ impl Studio {
         m
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let s = sp(cx);
+    /// Where the window is: the place, or the way back to its list from one item.
+    fn location(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (list, item) = match &self.route {
+            Route::Secrets(Some(r)) => (
+                "secrets",
+                match r.strip_prefix("var:") {
+                    Some(name) => name.to_string(),
+                    None => r.rsplit('/').next().unwrap_or(r).to_string(),
+                },
+            ),
+            Route::Projects(Some(id)) => (
+                "projects",
+                self.cached(&Req::Project {
+                    project: id.clone(),
+                    environment: self.view.project_env.clone(),
+                })
+                .and_then(|v| v["project"]["name"].as_str().map(str::to_string))
+                .unwrap_or_else(|| "Project".into()),
+            ),
+            route => return Text::headline(route.title()).truncate().into_any_element(),
+        };
+        let open = Self::on(cx, move |s, _: usize, _, cx| s.go(Route::parse(list), cx));
+        Breadcrumbs::new("location")
+            .crumb(Route::parse(list).title())
+            .crumb(item)
+            .on_select(open)
+            .into_any_element()
+    }
+
+    fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let narrow = narrow(window);
         Toolbar::new("toolbar")
+            // The rail is narrower than the window controls above it.
+            .reserve_window_controls(false)
             .leading(
                 ToolbarGroup::new("history")
                     .child(
-                        IconButton::new("back", IconName::ChevronLeft, "Back (⌘[)")
-                            .size(ControlSize::Small)
+                        IconButton::new("back", IconName::ChevronLeft, "Back")
+                            .shortcut("⌘[")
+                            .small()
                             .disabled(!self.history.can_back())
                             .on_click(Self::click(cx, |s, w, cx| s.back(&GoBack, w, cx))),
                     )
                     .child(
-                        IconButton::new("forward", IconName::ChevronRight, "Forward (⌘])")
-                            .size(ControlSize::Small)
+                        IconButton::new("forward", IconName::ChevronRight, "Forward")
+                            .shortcut("⌘]")
+                            .small()
                             .disabled(!self.history.can_forward())
                             .on_click(Self::click(cx, |s, w, cx| s.forward(&GoForward, w, cx))),
                     ),
             )
-            .title(Text::headline(self.route.title()))
+            .title(self.location(cx))
             .trailing(
-                div().w(px(s.xxxl * 7.)).child(
+                div().w(px(if narrow { 200. } else { 300. })).child(
                     prism_ui::kit::Input::new(&self.search)
                         .prefix(Icon::new(IconName::Search).tone(Tone::Tertiary))
                         .suffix(Kbd::new("⌘K"))
@@ -668,54 +693,38 @@ impl Studio {
                 ),
             )
             .trailing(
-                ToolbarGroup::new("tools")
-                    .child(
-                        IconButton::new("reload", IconName::RefreshCw, "Reload (⌘R)")
-                            .size(ControlSize::Small)
-                            .on_click(Self::click(cx, |s, _, cx| s.invalidate(cx))),
-                    )
-                    .child(
-                        IconButton::new("palette", IconName::Command, "Command palette (⌘K)")
-                            .size(ControlSize::Small)
-                            .on_click(Self::click(cx, |s, w, cx| {
-                                s.open_palette(&OpenPalette, w, cx)
-                            })),
-                    ),
+                ToolbarGroup::new("tools").child(
+                    IconButton::new("reload", IconName::RefreshCw, "Reload")
+                        .shortcut("⌘R")
+                        .small()
+                        .on_click(Self::click(cx, |s, _, cx| s.invalidate(cx))),
+                ),
             )
             .into_any_element()
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let s = sp(cx);
+        let quiet = |icon, text| {
+            ui::row(s.xs)
+                .child(Icon::new(icon).size(13.).tone(Tone::Secondary))
+                .child(Text::caption(text))
+        };
         let mode = match &self.mode {
-            ModeInfo::Local => Badge::new("Local vault")
-                .status(Status::Info)
-                .dot()
-                .into_any_element(),
-            ModeInfo::Owner { session, .. } => ui::row(s.sm)
-                .child(
-                    Badge::new(if *session {
-                        "Owner plane · session open"
-                    } else {
-                        "Owner plane · locked"
-                    })
-                    .status(if *session {
-                        Status::Success
-                    } else {
-                        Status::Neutral
-                    })
-                    .dot(),
-                )
-                .children(session.then(|| {
-                    Button::new("end-session", "End session")
-                        .link()
-                        .small()
-                        .on_click(Self::click(cx, |s, _, _| {
-                            s.backend.end_session();
-                            s.mode = s.backend.mode();
-                        }))
-                }))
-                .into_any_element(),
+            ModeInfo::Local => quiet(IconName::LockKeyhole, "Local vault"),
+            ModeInfo::Owner { session: false, .. } => {
+                quiet(IconName::LockKeyhole, "Owner plane, locked")
+            }
+            ModeInfo::Owner { .. } => quiet(IconName::LockKeyholeOpen, "Owner session open").child(
+                Button::new("end-session", "End session")
+                    .link()
+                    .small()
+                    .tooltip("The next protected action asks for Touch ID again")
+                    .on_click(Self::click(cx, |s, _, _| {
+                        s.backend.end_session();
+                        s.mode = s.backend.mode();
+                    })),
+            ),
         };
         let mut bar = StatusBar::new().child(mode);
         if self.scan.running {
@@ -738,8 +747,16 @@ impl Studio {
                     .child(Text::caption(b.clone())),
             );
         }
-        bar.into_any_element()
+        bar.child(div().flex_1())
+            .child(Text::caption("Showing or copying a value is audited"))
+            .child(Text::caption(concat!("v", env!("CARGO_PKG_VERSION"))))
+            .into_any_element()
     }
+}
+
+/// Whether the window is too narrow for the sidebar's labels.
+fn narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(900.)
 }
 
 /// A cheap signature of a response, to know when a table must be rebuilt.
@@ -814,15 +831,13 @@ impl Render for Studio {
                 .into_any_element();
         }
         let content = div()
-            .id("content")
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .min_w_0()
             .child(crate::views::render(self, window, cx));
         root.child(
             AppShell::new()
-                .sidebar(self.sidebar(cx))
-                .toolbar(self.toolbar(cx))
+                .sidebar(self.sidebar(window, cx))
+                .toolbar(self.toolbar(window, cx))
                 .content(content)
                 .status_bar(self.status_bar(cx)),
         )

@@ -41,10 +41,7 @@ pub fn open(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) {
         })
         .unwrap_or_default();
     let view = cx.new(|cx| {
-        let labels = providers
-            .iter()
-            .map(|p| format!("{} ({})", p.s("name"), p.s("kind")))
-            .collect();
+        let labels = providers.iter().map(option).collect();
         LinkSheet {
             studio,
             backend,
@@ -60,13 +57,16 @@ pub fn open(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) {
     sheets::show("Link a provider item", 620., view, window, cx);
 }
 
+/// A provider as the select shows it.
+fn option(p: &Value) -> String {
+    let kind = p.s("kind");
+    format!("{} ({})", p.s("name"), sheets::provider::kind_label(&kind))
+}
+
 impl LinkSheet {
     fn chosen(&self, cx: &prism_ui::gpui::App) -> Option<Value> {
         let label = sheets::chosen(&self.provider, cx)?;
-        self.providers
-            .iter()
-            .find(|p| format!("{} ({})", p.s("name"), p.s("kind")) == label)
-            .cloned()
+        self.providers.iter().find(|p| option(p) == label).cloned()
     }
 }
 
@@ -109,13 +109,18 @@ impl Render for LinkSheet {
             .map(|p| p["capabilities"]["capabilities"].b("read"))
             .unwrap_or(true);
         let kind = chosen.as_ref().map(|p| p.s("kind")).unwrap_or_default();
+        let kind_name = sheets::provider::kind_label(&kind).to_string();
         let this = cx.entity().downgrade();
         let known =
             crate::ui::row(sp.xs).children(self.known.iter().enumerate().map(|(i, (id, env))| {
                 let (id2, this) = (id.clone(), this.clone());
                 Chip::new(
                     SharedString::from(format!("item-{i}")),
-                    format!("{id} · {env}"),
+                    if env.is_empty() {
+                        id.clone()
+                    } else {
+                        format!("{id}, {env}")
+                    },
                 )
                 .on_click(move |_, window, cx| {
                     let _ = this.update(cx, |t, cx| {
@@ -135,11 +140,11 @@ impl Render for LinkSheet {
         );
         let pname = name.unwrap_or_default();
         stack(sp.md)
-            .child(Text::secondary("The value stays in the provider. `aegis run` fetches it when a process starts. Write-only providers (GitHub Actions secrets, Cloudflare Worker secrets) cannot be linked: their APIs never return values."))
-            .child(Field::new("Provider", prism_ui::kit::Select::new(&self.provider).placeholder("Choose a provider")))
-            .children((!readable).then(|| Banner::new(Status::Warning, format!("{kind} values cannot be read")).message(format!("Keep the source value in the vault or in a readable provider, and treat {kind} as a deployment target."))))
+            .child(Text::secondary("The value stays in the provider; aegis run fetches it when a process starts. GitHub and Cloudflare secrets cannot be linked, because their APIs never return values."))
+            .child(Field::new("Provider", prism_ui::select(&self.provider, ControlSize::Medium, cx).placeholder("Choose a provider")))
+            .children((!readable).then(|| Banner::new(Status::Warning, format!("{kind_name} values cannot be read")).message(format!("Keep the source value in the vault or in a readable provider, and treat {kind_name} as a deployment target."))))
             .child(Field::new("Item", prism_ui::kit::Input::new(&self.item)).description(if kind == "openbao" { "path#field, or lease:<engine path>#<field> for dynamic credentials" } else { "As listed by the provider" }))
-            .child(known)
+            .children((!self.known.is_empty()).then_some(known))
             .child(Field::new("Reference", prism_ui::kit::Input::new(&self.reference)).description("aegis://namespace/environment/name. The environment must match the item's."))
             .child(sheets::footer("link-go", "Link", ready && readable, false, move |_, window, cx| {
                 let (i, r) = (text(&item, cx), text(&reference, cx));

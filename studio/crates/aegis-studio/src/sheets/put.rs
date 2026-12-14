@@ -3,7 +3,7 @@
 
 use crate::app::Studio;
 use crate::sheets::{self, Choice, input, text};
-use crate::ui::{sp, stack};
+use crate::ui::{self, sp, stack};
 use aegis_studio_core::Route;
 use aegis_studio_core::forms::{self, SECRET_TYPES};
 use aegis_studio_core::json::Read;
@@ -46,9 +46,9 @@ pub fn open(
         let mut labels: Vec<String> = vec![if reference.is_some() {
             "Keep the current type".into()
         } else {
-            "generic".into()
+            ui::label("generic")
         }];
-        labels.extend(SECRET_TYPES.iter().skip(1).map(|t| t.replace('_', " ")));
+        labels.extend(SECRET_TYPES.iter().skip(1).map(|t| ui::label(t)));
         PutSheet {
             studio,
             reference: input(
@@ -64,7 +64,7 @@ pub fn open(
                     .masked(true)
                     .placeholder("Hidden while you type")
             }),
-            description: input("optional", "", window, cx),
+            description: input("What it is for", "", window, cx),
             file: None,
             error: None,
             storing: false,
@@ -78,11 +78,10 @@ impl PutSheet {
     /// The core's type name, or None to keep / default.
     fn kind(&self, cx: &prism_ui::gpui::App) -> Option<String> {
         let label = sheets::chosen(&self.kind, cx)?;
-        let t = label.replace(' ', "_");
         SECRET_TYPES
             .iter()
             .skip(1)
-            .find(|x| **x == t)
+            .find(|x| ui::label(x) == label)
             .map(|x| x.to_string())
     }
 }
@@ -124,20 +123,28 @@ impl Render for PutSheet {
         });
         let has_value = self.file.is_some() || !self.value.read(cx).value().is_empty();
         let ready = has_value && (self.fixed.is_some() || !text(&self.reference, cx).is_empty());
-        let mut body = stack(sp.md).child(Text::secondary(
-            "The previous value stays as an earlier version; you can restore it. Projects that bind this reference receive the new value at their next `aegis run`.",
-        ));
+        let mut body = stack(sp.md).child(Text::secondary(match &self.fixed {
+            Some(reference) => format!("The current value of {reference} stays as an earlier version you can restore. Projects that use it receive the new one at their next aegis run."),
+            None => "Sealed in the vault on this Mac. Projects receive it through its reference, never from a file. If the reference already has a value, that one stays as an earlier version.".into(),
+        }));
         if self.fixed.is_none() {
             body = body.child(
                 Field::new("Reference", prism_ui::kit::Input::new(&self.reference))
                     .description("aegis://namespace/environment/name"),
             );
         }
-        body = body.child(
-            Field::new("Type", prism_ui::kit::Select::new(&self.kind)).description(
-                "Certificates and private keys are checked for well-formed PEM blocks.",
-            ),
-        );
+        body = body.child({
+            let field = Field::new(
+                "Type",
+                prism_ui::select(&self.kind, ControlSize::Medium, cx),
+            );
+            match kind.as_deref() {
+                Some("certificate" | "private_key") => {
+                    field.description("Checked for well-formed PEM blocks.")
+                }
+                _ => field,
+            }
+        });
         if file_like || self.file.is_some() {
             body = body.child(
                 Field::new(
@@ -158,11 +165,9 @@ impl Render for PutSheet {
         }
         if self.file.is_none() {
             body = body.child(
-                Field::new(
-                    "Value",
-                    prism_ui::kit::Input::new(&self.value),
-                )
-                .description("Hidden while you type, and never shown: check it where it comes from. Studio keeps no copy once stored."),
+                Field::new("Value", prism_ui::kit::Input::new(&self.value)).description(
+                    "Never shown while you type. Studio keeps no copy once it is stored.",
+                ),
             );
         }
         if self.fixed.is_none() {

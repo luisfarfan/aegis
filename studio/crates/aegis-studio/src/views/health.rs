@@ -1,11 +1,12 @@
 //! Isolation & health (P-34): agent isolation, doctor checks, and how Studio is connected.
 
-use crate::app::Studio;
+use crate::app::{Slot, Studio};
 use crate::ui::{self, sp, stack};
 use aegis_studio_core::json::{Read, items};
 use aegis_studio_core::{ModeInfo, Req};
-use prism_ui::gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use prism_ui::gpui::{AnyElement, Context, IntoElement, ParentElement, Window};
 use prism_ui::prelude::*;
+use serde_json::Value;
 
 fn label(name: &str) -> String {
     match name {
@@ -23,64 +24,77 @@ fn label(name: &str) -> String {
     .to_string()
 }
 
-fn status(st: &str) -> Status {
-    match st {
-        "ok" => Status::Success,
-        "fail" => Status::Danger,
-        _ => Status::Warning,
-    }
-}
-
 pub fn render(s: &mut Studio, _window: &mut Window, cx: &mut Context<Studio>) -> AnyElement {
-    let sp = sp(cx);
+    let mut description =
+        "Whether agents can reach the vault, and whether AEGIS is sound.".to_string();
+    if let Slot::Ready(v) = s.data(Req::Doctor {}, cx) {
+        let open = items(&v).iter().filter(|c| c.s("status") != "ok").count();
+        description = match open {
+            0 => "Everything is in order.".into(),
+            1 => "One check needs attention.".into(),
+            n => format!("{n} checks need attention."),
+        };
+    }
     let body = s.with(Req::Doctor {}, cx, |_, v, cx| {
         let checks = items(v);
-        let mut parts: Vec<AnyElement> = vec![];
-        if let Some(iso) = checks.iter().find(|c| c.s("name") == "agent_isolation") {
-            let ok = iso.s("status") == "ok";
-            let mut msg = iso.s("detail");
-            if !ok {
-                msg.push_str(" In separate-user mode the vault belongs to a dedicated OS user and agents talk to it through the gateway socket. An agent then cannot read the identity, even with full access to your account. Setup: docs/isolation.md (needs an administrator to create the user).");
-            }
-            let b = Banner::new(if ok { Status::Success } else { Status::Warning }, format!("Agent isolation: {}", if ok { "separate OS user" } else { "same OS user" })).message(msg);
-            parts.push(b.into_any_element());
-        }
-        parts.push(ui::section("Checks", None, cx));
-        parts.push(
-            stack(sp.xxs)
-                .children(checks.iter().map(|c| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(sp.md))
-                        .py(px(sp.xxs))
-                        .child(div().w(px(sp.xxxl * 1.5)).child(Badge::new(c.s("status")).status(status(&c.s("status")))))
-                        .child(div().w(px(sp.xxxl * 4.)).child(Text::new(label(&c.s("name")))))
-                        .child(div().flex_1().min_w_0().child(Text::secondary(c.s("detail"))))
-                }))
-                .into_any_element(),
+        let exposed = checks
+            .iter()
+            .find(|c| c.s("name") == "agent_isolation" && c.s("status") != "ok");
+        let banner = exposed.map(|c| {
+            Banner::new(Status::Warning, "Agents run as you")
+                .message(format!("{} In separate-user mode the vault belongs to a dedicated OS user and agents talk to it through the gateway socket. An agent then cannot read the identity, even with full access to your account. An administrator sets it up once: see docs/isolation.md.", c.s("detail")))
+        });
+        // What needs attention first.
+        let (open, sound): (Vec<&Value>, Vec<&Value>) =
+            checks.iter().partition(|c| c.s("status") != "ok");
+        let group = open.into_iter().chain(sound).fold(
+            SettingsGroup::new("checks", "Checks"),
+            |group, c| {
+                group.row(
+                    SettingsRow::new(label(&c.s("name")), state(&c.s("status")))
+                        .description(ui::sentence(&c.s("detail"))),
+                )
+            },
         );
-        stack(sp.md).children(parts).into_any_element()
+        stack(sp(cx).xl)
+            .children(banner)
+            .child(group)
+            .into_any_element()
     });
-    let about = match &s.mode {
-        ModeInfo::Owner { socket, .. } => format!(
-            "AEGIS Studio {}, native, connected to the custodian's owner plane ({}). Touch ID opens a 10-minute session; showing, copying or changing a value asks again.",
-            env!("CARGO_PKG_VERSION"),
-            socket.display()
-        ),
-        ModeInfo::Local => format!(
-            "AEGIS Studio {}, native, connected to your own vault.",
-            env!("CARGO_PKG_VERSION")
-        ),
+    let mut about = PropertyList::new().row("Version", env!("CARGO_PKG_VERSION"));
+    about = match &s.mode {
+        ModeInfo::Owner { socket, .. } => about
+            .row("Connected to", "The custodian's owner plane")
+            .row_with("Socket", Text::mono(socket.display().to_string()))
+            .row(
+                "Touch ID",
+                "Opens a 10-minute session. Showing, copying or changing a value asks again.",
+            ),
+        ModeInfo::Local => about.row("Connected to", "Your own vault"),
     };
-    ui::page(
-        "Isolation & health",
-        Some("Whether agents can reach the vault, and whether the installation is sound.".into()),
-        vec![
-            body,
-            ui::section("About", None, cx),
-            Text::secondary(format!("{about} Studio returns a value only when you ask to show one; copies go to the clipboard without passing through this window. It never returns a session token or a provider credential.")).into_any_element(),
-        ],
-        cx,
-    )
+    ui::page(s, "Isolation & health")
+        .description(description)
+        .child(body)
+        .child(
+            Section::new("About AEGIS Studio").child(about).child(Text::caption(
+                "Studio shows a value only when you ask. A copy goes to the clipboard without passing through this window. It never holds a session token or a provider credential.",
+            )),
+        )
+        .into_any_element()
+}
+
+/// A quiet check mark for what is sound, a badge for what is not.
+fn state(status: &str) -> AnyElement {
+    match status {
+        "ok" => Icon::new(IconName::Check)
+            .size(16.)
+            .tone(Tone::Success)
+            .into_any_element(),
+        "fail" => Badge::new("Failed")
+            .status(Status::Danger)
+            .into_any_element(),
+        _ => Badge::new("Attention")
+            .status(Status::Warning)
+            .into_any_element(),
+    }
 }

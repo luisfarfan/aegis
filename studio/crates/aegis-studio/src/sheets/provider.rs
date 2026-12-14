@@ -52,6 +52,17 @@ pub const KINDS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// What people call a kind of provider.
+pub fn kind_label(kind: &str) -> &str {
+    match kind {
+        "aegis-vault" => "Vault on this Mac",
+        kind => KINDS
+            .iter()
+            .find(|(k, _, _)| *k == kind)
+            .map_or(kind, |(_, label, _)| *label),
+    }
+}
+
 /// (key, label, placeholder, required) per kind.
 fn fields(kind: &str) -> &'static [(&'static str, &'static str, &'static str, bool)] {
     match kind {
@@ -122,7 +133,7 @@ pub fn open(_: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) {
                 window,
                 cx,
             ),
-            name: input("lowercase letters, digits, - and _", "", window, cx),
+            name: input("production-vault", "", window, cx),
             inputs,
         }
     });
@@ -175,53 +186,58 @@ impl Render for ProviderSheet {
             .map(|(_, _, n)| *n)
             .unwrap_or("");
         let name_ok = forms::provider_name_ok(&text(&self.name, cx));
-        let mut body = stack(sp.md)
-            .child(
-                div()
-                    .flex()
-                    .gap(px(sp.md))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Field::new("Kind", prism_ui::kit::Select::new(&self.kind))),
-                    )
-                    .child(
-                        div().flex_1().child(
-                            Field::new("Name", prism_ui::kit::Input::new(&self.name))
-                                .description("Lowercase letters, digits, - and _."),
-                        ),
+        let mut body = stack(sp.md).child(
+            div()
+                .flex()
+                .gap(px(sp.md))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Field::new(
+                            "Kind",
+                            prism_ui::select(&self.kind, ControlSize::Medium, cx),
+                        )
+                        .description(note),
                     ),
-            )
-            .child(Text::caption(note));
+                )
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Field::new("Name", prism_ui::kit::Input::new(&self.name))
+                            .description("Lowercase letters, digits, - and _."),
+                    ),
+                ),
+        );
+        // Short fields in pairs, so that the sheet fits the smallest window.
+        let mut pairs = Grid::new("pv-fields", 240.).gap(sp.md);
+        let mut paired = false;
         for (key, label, _, _) in fields(kind) {
-            let field = prism_ui::kit::Input::new(&self.inputs[key]);
+            let field = prism_ui::kit::Input::new(&self.inputs[key]).aria_label(*label);
             if *key == "path" {
                 let state = self.inputs[key].clone();
-                let pick = Button::new("pv-pick", "Choose…")
-                    .outline()
-                    .small()
-                    .on_click(move |_, window, cx| {
-                        let rx = cx.prompt_for_paths(PathPromptOptions {
-                            files: true,
-                            directories: false,
-                            multiple: false,
-                            prompt: None,
+                let pick =
+                    Button::new("pv-pick", "Choose…")
+                        .outline()
+                        .on_click(move |_, window, cx| {
+                            let rx = cx.prompt_for_paths(PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: None,
+                            });
+                            let state = state.clone();
+                            window
+                                .spawn(cx, async move |cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await
+                                        && let Some(p) = paths.into_iter().next()
+                                    {
+                                        let _ = cx.update(|window, cx| {
+                                            state.update(cx, |st, cx| {
+                                                st.set_value(p.display().to_string(), window, cx)
+                                            })
+                                        });
+                                    }
+                                })
+                                .detach();
                         });
-                        let state = state.clone();
-                        window
-                            .spawn(cx, async move |cx| {
-                                if let Ok(Ok(Some(paths))) = rx.await
-                                    && let Some(p) = paths.into_iter().next()
-                                {
-                                    let _ = cx.update(|window, cx| {
-                                        state.update(cx, |st, cx| {
-                                            st.set_value(p.display().to_string(), window, cx)
-                                        })
-                                    });
-                                }
-                            })
-                            .detach();
-                    });
                 body = body.child(Field::new(
                     *label,
                     div()
@@ -231,10 +247,12 @@ impl Render for ProviderSheet {
                         .child(pick),
                 ));
             } else {
-                body = body.child(Field::new(*label, field));
+                pairs = pairs.child(Field::new(*label, field));
+                paired = true;
             }
         }
-        body = body.child(Text::caption("Credentials for remote providers are read from the environment that runs AEGIS (for example BAO_TOKEN or your AWS profile). AEGIS never stores them."));
+        body = body.children(paired.then_some(pairs));
+        body = body.child(Text::caption("Credentials come from the environment that runs AEGIS, such as BAO_TOKEN or your AWS profile. AEGIS never stores them."));
         let me = cx.entity().downgrade();
         let studio = self.studio.clone();
         body.child(sheets::footer(
