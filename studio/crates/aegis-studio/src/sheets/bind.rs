@@ -113,46 +113,59 @@ impl Render for BindSheet {
         let this = cx.entity().downgrade();
         let mut env_opts = vec!["Every environment".to_string()];
         env_opts.extend(self.environments.iter().cloned());
-        let suggestions = ui_row(sp.xs).children(self.suggest.iter().enumerate().map(|(i, r)| {
-            let (r2, this) = (r.clone(), this.clone());
-            Chip::new(SharedString::from(format!("sug-{i}")), r.clone())
-                .icon(IconName::KeyRound)
-                .on_click(move |_, window, cx| {
-                    let _ = this.update(cx, |t, cx| {
-                        t.reference
-                            .update(cx, |st, cx| st.set_value(r2.clone(), window, cx));
-                        t.suggest.clear();
-                        cx.notify();
-                    });
-                })
-        }));
+        let suggestions =
+            crate::ui::row(sp.xs).children(self.suggest.iter().enumerate().map(|(i, r)| {
+                let (r2, this) = (r.clone(), this.clone());
+                Chip::new(SharedString::from(format!("sug-{i}")), r.clone())
+                    .icon(IconName::KeyRound)
+                    .on_click(move |_, window, cx| {
+                        let _ = this.update(cx, |t, cx| {
+                            t.reference
+                                .update(cx, |st, cx| st.set_value(r2.clone(), window, cx));
+                            t.suggest.clear();
+                            cx.notify();
+                        });
+                    })
+            }));
         let mut body = stack(sp.md)
-            .child(Text::secondary("AEGIS writes the reference into the project's aegis.yaml. The value is injected by `aegis run`; it is never written to the file."))
+            .child(Text::secondary("AEGIS writes the reference into the project's aegis.yaml. The value is injected by aegis run; it is never written to the file."))
             .child(Field::new("Variable", prism_ui::kit::Input::new(&self.key)))
             .child(Field::new("Reference", prism_ui::kit::Input::new(&self.reference)).description("A reference already in the vault or linked from a provider. Start typing to search."))
-            .child(suggestions)
-            .child(Field::new("Environment", SegmentedControl::new("bind-env").size(ControlSize::Small).options(env_opts).selected(self.environment).on_select({
+            .children((!self.suggest.is_empty()).then_some(suggestions));
+        let environment = Picker::new("bind-env", "Environment")
+            .value_only()
+            .options(env_opts)
+            .selected(self.environment)
+            .on_select({
                 let this = this.clone();
-                move |ix, _, cx| { let _ = this.update(cx, |t, cx| { t.environment = ix; cx.notify(); }); }
-            })));
+                move |ix, _, cx| {
+                    let _ = this.update(cx, |t, cx| {
+                        t.environment = ix;
+                        cx.notify();
+                    });
+                }
+            });
+        let mut places = crate::ui::row(sp.xl).child(Field::new(
+            "Environment",
+            crate::ui::row(0.).child(environment),
+        ));
         if self.worktrees.len() > 1 {
-            body = body.child(Field::new(
-                "Worktree",
-                SegmentedControl::new("bind-wt")
-                    .size(ControlSize::Small)
-                    .options(self.worktrees.iter().map(|(_, l)| l.clone()))
-                    .selected(self.worktree)
-                    .on_select({
-                        let this = this.clone();
-                        move |ix, _, cx| {
-                            let _ = this.update(cx, |t, cx| {
-                                t.worktree = ix;
-                                cx.notify();
-                            });
-                        }
-                    }),
-            ));
+            let worktree = Picker::new("bind-wt", "Worktree")
+                .value_only()
+                .options(self.worktrees.iter().map(|(_, l)| l.clone()))
+                .selected(self.worktree)
+                .on_select({
+                    let this = this.clone();
+                    move |ix, _, cx| {
+                        let _ = this.update(cx, |t, cx| {
+                            t.worktree = ix;
+                            cx.notify();
+                        });
+                    }
+                });
+            places = places.child(Field::new("Worktree", crate::ui::row(0.).child(worktree)));
         }
+        body = body.child(places);
         let ready = !text(&self.key, cx).is_empty() && !text(&self.reference, cx).is_empty();
         let (studio, project, key, reference) = (
             self.studio.clone(),
@@ -188,8 +201,4 @@ impl Render for BindSheet {
             },
         ))
     }
-}
-
-fn ui_row(gap: f32) -> prism_ui::gpui::Div {
-    crate::ui::row(gap)
 }

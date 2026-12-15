@@ -138,37 +138,32 @@ impl Render for ImportSheet {
             Some(Err(e)) => Banner::new(Status::Danger, "Cannot import this file")
                 .message(e.clone())
                 .into_any_element(),
-            Some(Ok(plan)) => stack(sp.xs)
-                .children(plan.iter().map(|(k, r)| {
+            Some(Ok(plan)) => {
+                let rows = plan.iter().map(|(k, r)| {
                     let key = k.clone();
                     let this = cx.entity().downgrade();
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(sp.md))
-                        .child(
-                            Checkbox::new(SharedString::from(format!("imp-{k}")))
-                                .checked(self.picked.contains(k))
-                                .accessibility_label(format!("Import {k}"))
-                                .on_change(move |on, _, cx| {
-                                    let _ = this.update(cx, |t, cx| {
-                                        if on {
-                                            t.picked.insert(key.clone());
-                                        } else {
-                                            t.picked.remove(&key);
-                                        }
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                        .child(
-                            div()
-                                .w(px(sp.xxxl * 4.))
-                                .child(Text::new(k.clone()).truncate()),
-                        )
-                        .child(Text::mono(r.clone()).tone(Tone::Secondary).truncate())
-                }))
-                .into_any_element(),
+                    let check = Checkbox::new(SharedString::from(format!("imp-{k}")))
+                        .checked(self.picked.contains(k))
+                        .accessibility_label(format!("Import {k}"))
+                        .on_change(move |on, _, cx| {
+                            let _ = this.update(cx, |t, cx| {
+                                if on {
+                                    t.picked.insert(key.clone());
+                                } else {
+                                    t.picked.remove(&key);
+                                }
+                                cx.notify();
+                            });
+                        });
+                    ListRow::new(k.clone()).subtitle(r.clone()).leading(check)
+                });
+                div()
+                    .id("imp-keys")
+                    .max_h(px(300.))
+                    .overflow_y_scroll()
+                    .child(List::new("imp-list", "Keys to import").rows(rows))
+                    .into_any_element()
+            }
         };
         let n = self.picked.len();
         let ready = matches!(self.plan, Some(Ok(_))) && n > 0;
@@ -180,7 +175,7 @@ impl Render for ImportSheet {
         let (ns, env) = (self.namespace.clone(), self.environment.clone());
         stack(sp.md)
             .child(Text::secondary(format!(
-                "From {}. The file is not modified: remove it yourself once its projects use `aegis run`.",
+                "From {}. The file is not modified: remove it yourself once its projects use aegis run.",
                 forms::short_path(&self.file)
             )))
             .child(

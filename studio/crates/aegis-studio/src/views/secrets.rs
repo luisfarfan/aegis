@@ -6,7 +6,7 @@
 
 use crate::app::{Slot, Studio};
 use crate::sheets;
-use crate::ui::{self, dim, mono, sp, stack, t};
+use crate::ui::{self, Col, dim, sp, stack, strong, t};
 use aegis_studio_core::json::{Read, items};
 use aegis_studio_core::{Req, Route, forms};
 use prism_ui::gpui::{
@@ -31,11 +31,21 @@ pub fn render(
 }
 
 fn kind_label(t: &str) -> String {
-    if t.is_empty() {
-        "generic".into()
-    } else {
-        t.replace('_', " ")
+    match t {
+        "" => "Generic".into(),
+        "service_account_json" => "Service account".into(),
+        t => ui::label(t),
     }
+}
+
+/// `aegis://checkout/production/stripe-key` → (`checkout`, `stripe-key`).
+fn split(reference: &str) -> (&str, &str) {
+    let path = reference.strip_prefix("aegis://").unwrap_or(reference);
+    let (namespace, rest) = path.split_once('/').unwrap_or(("", path));
+    (
+        namespace,
+        rest.split_once('/').map_or(rest, |(_, name)| name),
+    )
 }
 
 fn filter_input(
@@ -60,109 +70,203 @@ fn filter_input(
 // ---------------------------------------------------------------- list
 
 fn list(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) -> AnyElement {
-    let sp = sp(cx);
     // The link and destination sheets read providers from the cache: warm it.
     let _ = s.data(Req::Providers {}, cx);
     let filter = filter_input(s, window, cx);
     let needle = filter.read(cx).value().trim().to_lowercase();
-    let actions = ui::row(sp.sm)
-        .child(
-            Button::new("share-ns", "Share a namespace…")
-                .ghost()
-                .icon(IconName::Share2)
-                .on_click(Studio::click(cx, |_, w, cx| sheets::share::open(w, cx))),
+    let body = s.with(Req::Secrets { provider: None }, cx, move |s, v, cx| {
+        table(s, v, &filter, needle, window, cx)
+    });
+    let shares = s.with(Req::Shares {}, cx, |_, v, cx| shares(items(v), cx));
+    ui::page(s, "Secrets")
+        .description(
+            "Values stay sealed. Agents never receive them, and you see one only when you ask.",
         )
-        .child(
+        .action(
             Button::new("link-item", "Link a provider item…")
-                .ghost()
-                .icon(IconName::Link)
+                .outline()
                 .on_click(Studio::click(cx, sheets::link::open)),
         )
-        .child(
+        .action(
             Button::new("new-secret", "New secret…")
                 .primary()
                 .icon(IconName::Plus)
                 .on_click(Studio::click(cx, |s, w, cx| {
                     sheets::put::open(s, None, w, cx)
                 })),
-        );
-    let body = s.with(Req::Secrets { provider: None }, cx, move |s, v, cx| {
-        let all = items(v);
-        let refs: Vec<&Value> = all.iter().filter(|x| x.s("ref").starts_with("aegis://") && (needle.is_empty() || x.s("ref").to_lowercase().contains(&needle))).collect();
-        let remote = all.iter().filter(|x| !x.s("ref").starts_with("aegis://")).count();
-        if refs.is_empty() && needle.is_empty() {
-            return ui::empty(IconName::KeyRound, "No references yet", "Import a dotenv file from Discovery or a project page, or link an item a provider holds.");
-        }
-        let rows: Vec<(Vec<ui::Cell>, Option<String>)> = refs
-            .iter()
-            .map(|x| {
-                let source = if x.s("provider") == "aegis-vault" {
-                    "vault".to_string()
-                } else {
-                    format!("{} · {}", x.s("provider"), if x.s("external_id").starts_with("lease:") { "dynamic" } else { "linked" })
-                };
-                (
-                    vec![
-                        mono(x.s("ref")),
-                        t(x.s("environment")),
-                        dim(source),
-                        t(kind_label(&x.s("secret_type"))),
-                        ui::bdg(x.s("classification")),
-                        ui::Cell::Sealed,
-                        t(x.opt("current_version").unwrap_or("—".into())),
-                    ],
-                    Some(format!("secrets/{}", x.s("ref"))),
+        )
+        .child(body)
+        .child(
+            Section::new("Shared namespaces")
+                .description(
+                    "A project uses only its own namespace, unless you share another one with it.",
                 )
-            })
-            .collect();
-        let count = rows.len();
+                .action(
+                    Button::new("share-ns", "Share a namespace…")
+                        .outline()
+                        .small()
+                        .on_click(Studio::click(cx, |_, w, cx| sheets::share::open(w, cx))),
+                )
+                .child(shares),
+        )
+        .into_any_element()
+}
+
+fn table(
+    s: &mut Studio,
+    v: &Value,
+    filter: &Entity<InputState>,
+    needle: String,
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+) -> AnyElement {
+    let sp = sp(cx);
+    let all = items(v);
+    let stored: Vec<&Value> = all
+        .iter()
+        .filter(|x| x.s("ref").starts_with("aegis://"))
+        .collect();
+    let remote = all.len() - stored.len();
+    if stored.is_empty() {
+        return ui::empty(
+            IconName::KeyRound,
+            "No secrets yet",
+            "Store one here, import a .env file from a project, or link an item a provider holds.",
+        )
+        .into_any_element();
+    }
+    let total = stored.len();
+    let rows: Vec<(Vec<ui::Cell>, Option<String>)> = stored
+        .into_iter()
+        .filter(|x| needle.is_empty() || x.s("ref").to_lowercase().contains(&needle))
+        .map(|x| {
+            let r = x.s("ref");
+            let (namespace, name) = split(&r);
+            let source = if x.s("provider") == "aegis-vault" {
+                "Vault".to_string()
+            } else if x.s("external_id").starts_with("lease:") {
+                format!("{}, dynamic", x.s("provider"))
+            } else {
+                x.s("provider")
+            };
+            (
+                vec![
+                    strong(name.to_string()),
+                    t(namespace.to_string()),
+                    t(x.s("environment")),
+                    dim(kind_label(&x.s("secret_type"))),
+                    dim(source),
+                    dim(x.s("classification")),
+                    dim(x.opt("current_version").unwrap_or_default()),
+                ],
+                Some(format!("secrets/{r}")),
+            )
+        })
+        .collect();
+    let count = rows.len();
+    let mut found = if needle.is_empty() {
+        ui::plural(total, "secret")
+    } else {
+        format!("{count} of {total}")
+    };
+    if remote > 0 {
+        found.push_str(&format!(
+            ", {} listed by providers",
+            ui::plural(remote, "item")
+        ));
+    }
+    let body = if count == 0 {
+        ui::empty(
+            IconName::SearchX,
+            "No match",
+            "No secret has that text in its reference.",
+        )
+        .into_any_element()
+    } else {
         let mut h = std::hash::DefaultHasher::new();
         std::hash::Hash::hash(&(crate::app::sig(v), &needle), &mut h);
-        let table = s.table("secrets", std::hash::Hasher::finish(&h), move || {
-            ui::Rows::new(&[("Reference", 340.), ("Environment", 120.), ("Source", 160.), ("Type", 130.), ("Classification", 130.), ("Value", 110.), ("Version", 80.)], rows)
-        }, window, cx);
-        stack(sp.sm)
-            .child(ui::data_table(&table, 14, cx))
-            .child(Text::caption(format!("{count} references · {remote} provider items listed as metadata · double-click a reference to open it.")))
-            .into_any_element()
-    });
-    let shares = s.with(Req::Shares {}, cx, |_, v, cx| {
-        let list = items(v);
-        if list.is_empty() {
-            return Text::secondary("No namespace is shared.").into_any_element();
-        }
-        stack(sp.xxs)
-            .children(list.iter().map(|sh| {
-                let (ns, pr) = (sh.s("namespace"), sh.s("project"));
-                let (ns2, pr2) = (ns.clone(), pr.clone());
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(sp.md))
-                    .py(px(sp.xxs))
-                    .child(div().w(px(sp.xxxl * 4.)).child(Text::new(ns.clone()).weight(prism_ui::tokens::Weight::MEDIUM)))
-                    .child(div().w(px(sp.xxxl * 4.)).child(Text::secondary(pr.clone())))
-                    .child(div().flex_1().child(Text::caption(format!("since {}", ui::when(&sh.s("granted_at"))))))
-                    .child(Button::new(SharedString::from(format!("unshare-{ns}-{pr}")), "Withdraw").ghost().small().destructive().on_click(Studio::click(cx, move |s, w, cx| {
-                        s.confirm_act(crate::app::Ask { title: ("Withdraw this share?").into(), consequence: (format!("Runs of {pr2} will no longer receive references of {ns2}. Agent profiles that use them stop working until you share again.")).into(), button: ("Withdraw").into(), destructive: true }, Req::Unshare { namespace: ns2.clone(), project: pr2.clone() }, "Share withdrawn.", |_, _, _, _| {}, w, cx)
-                    })))
-            }))
-            .into_any_element()
-    });
-    let _ = s;
-    ui::page(
-        "Secrets",
-        Some("References stored in the vault or linked to a provider. Values stay sealed: agents never receive them, and Studio shows or copies one only when you ask and confirm.".into()),
-        vec![
-            actions.into_any_element(),
-            div().w(px(sp.xxxl * 8.)).child(prism_ui::kit::Input::new(&filter).cleanable(true)).into_any_element(),
-            body,
-            ui::section("Namespaces shared with other projects", None, cx),
-            Text::secondary("A project's manifest may use references of its own namespace only, unless you share another namespace with it.").into_any_element(),
-            shares,
-        ],
-        cx,
-    )
+        let table = s.table(
+            "secrets",
+            std::hash::Hasher::finish(&h),
+            move || {
+                ui::Rows::new(
+                    [
+                        Col::grow("Name", 2.),
+                        Col::grow("Namespace", 1.),
+                        Col::fixed("Environment", 120.),
+                        Col::fixed("Type", 140.).from(700.),
+                        Col::fixed("Source", 150.).from(560.),
+                        Col::fixed("Class", 110.).from(1100.),
+                        Col::fixed("Version", 84.).from(700.).trailing(),
+                    ],
+                    rows,
+                )
+            },
+            window,
+            cx,
+        );
+        ui::data_table(&table, "Secrets", 14, cx)
+    };
+    stack(sp.sm)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(sp.md))
+                .child(
+                    div().w(px(260.)).child(
+                        prism_ui::kit::Input::new(filter)
+                            .prefix(Icon::new(IconName::ListFilter).tone(Tone::Tertiary))
+                            .cleanable(true),
+                    ),
+                )
+                .child(Text::caption(found)),
+        )
+        .child(body)
+        .into_any_element()
+}
+
+/// The namespaces shared with other projects, each with Withdraw.
+fn shares(list: &[Value], cx: &mut Context<Studio>) -> AnyElement {
+    if list.is_empty() {
+        return ui::none("No namespace is shared.");
+    }
+    Table::new("shares", "Shared namespaces")
+        .column(TableColumn::new("Namespace"))
+        .column(TableColumn::new("Shared with"))
+        .column(TableColumn::new("Since").width(120.))
+        .column(TableColumn::new("").width(90.).trailing())
+        .rows(list.iter().map(|sh| {
+            let (ns, pr) = (sh.s("namespace"), sh.s("project"));
+            let id = format!("{ns}-{pr}");
+            vec![
+                ui::strong_text(ns.clone()).into_any_element(),
+                Text::new(pr.clone()).truncate().into_any_element(),
+                ui::time(
+                    SharedString::from(format!("since-{id}")),
+                    &sh.s("granted_at"),
+                ),
+                Button::new(SharedString::from(format!("unshare-{id}")), "Withdraw")
+                    .ghost()
+                    .small()
+                    .on_click(Studio::click(cx, move |s, w, cx| {
+                        let ask = crate::app::Ask {
+                            title: "Withdraw this share?".into(),
+                            consequence: format!("Runs of {pr} will no longer receive references of {ns}. Agent profiles that use them stop working until you share again.").into(),
+                            button: "Withdraw".into(),
+                            destructive: true,
+                        };
+                        let req = Req::Unshare {
+                            namespace: ns.clone(),
+                            project: pr.clone(),
+                        };
+                        s.confirm_act(ask, req, "Share withdrawn.", |_, _, _, _| {}, w, cx)
+                    }))
+                    .into_any_element(),
+            ]
+        }))
+        .into_any_element()
 }
 
 // ---------------------------------------------------------------- detail
@@ -170,31 +274,51 @@ fn list(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) -> AnyEle
 fn detail(
     s: &mut Studio,
     reference: String,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<Studio>,
 ) -> AnyElement {
     let req = Req::Describe {
         target: reference.clone(),
     };
-    let (mut title, mut lede) = ("Secret".to_string(), None);
-    if let Slot::Ready(v) = s.data(req.clone(), cx) {
-        title = v["secret"].s("name");
-        lede = v["secret"].opt("description").map(SharedString::from);
+    let found = match s.data(req.clone(), cx) {
+        Slot::Ready(v) => Some(v),
+        _ => None,
+    };
+    let body = s.with(req, cx, |s, v, cx| detail_body(s, &reference, v, cx));
+    let name = split(&reference).1.to_string();
+    let mut page = ui::page(s, name);
+    if let Some(v) = found {
+        let sec = &v["secret"];
+        if let Some(text) = sec.opt("description") {
+            page = page.description(text);
+        }
+        let r = sec.s("ref");
+        let in_vault = sec.s("provider") == "aegis-vault";
+        let consumers = match s.cached(&Req::Impact { reference }) {
+            Some(i) => i.list("consumers").len(),
+            None => 0,
+        };
+        if in_vault {
+            let r = r.clone();
+            page = page.action(
+                Button::new("new-value", "New value…")
+                    .primary()
+                    .icon(IconName::Upload)
+                    .on_click(Studio::click(cx, move |s, w, cx| {
+                        sheets::put::open(s, Some(r.clone()), w, cx)
+                    })),
+            );
+        }
+        page = page.action(ui::actions(
+            "secret-actions",
+            vec![delete(&v, &r, in_vault, consumers)],
+            cx,
+        ));
     }
-    let body = s.with(req, cx, move |s, v, cx| {
-        detail_body(s, &reference, v, window, cx)
-    });
-    ui::page(title, lede, vec![body], cx)
+    page.child(body).into_any_element()
 }
 
-fn detail_body(
-    s: &mut Studio,
-    reference: &str,
-    v: &Value,
-    window: &mut Window,
-    cx: &mut Context<Studio>,
-) -> AnyElement {
-    let sp = sp(cx);
+fn detail_body(s: &mut Studio, reference: &str, v: &Value, cx: &mut Context<Studio>) -> AnyElement {
     let sec = &v["secret"];
     let r = sec.s("ref");
     let in_vault = sec.s("provider") == "aegis-vault";
@@ -205,194 +329,158 @@ fn detail_body(
         },
         cx,
     );
-    let consumers = match &impact {
-        Slot::Ready(i) => i.list("consumers").len(),
-        _ => 0,
-    };
-    let mut parts = vec![header_actions(&r, in_vault, cx)];
+    let mut parts = vec![];
     // A value the owner asked to see, while it lasts.
-    if let Some(shown) = s.reveal.as_ref().filter(|x| x.reference == r) {
+    let shown = s.reveal.as_ref().filter(|x| x.reference == r);
+    if let Some(shown) = shown {
         parts.push(revealed(shown, cx));
     }
-    parts.push(facts(sec, cx));
-    parts.push(ui::section("Who depends on it", None, cx));
-    parts.push(dependents(impact, cx));
-    parts.extend(plaintext_copies(v, cx));
-    let services: Vec<String> = v
-        .list("services")
-        .iter()
-        .filter_map(|x| x.as_str().map(str::to_string))
-        .collect();
-    if !services.is_empty() {
-        parts.push(ui::section("Brokered services", None, cx));
-        parts.push(Text::new(services.join(", ")).into_any_element());
+    let shown = shown.is_some();
+    parts.push(
+        Grid::new("about", 380.)
+            .gap(sp(cx).xxl)
+            .child(Section::new("Details").child(facts(v, in_vault, shown, cx)))
+            .child(Section::new("Used by").child(dependents(impact, cx)))
+            .into_any_element(),
+    );
+    parts.extend(plaintext_copies(v));
+    if !v.list("versions").is_empty() {
+        parts.push(versions(v, &r, in_vault, current, cx));
     }
-    parts.push(ui::section("Versions", None, cx));
-    parts.push(versions(v, &r, in_vault, current, cx));
-    parts.push(destinations(s, &r, &sec.s("environment"), window, cx));
-    parts.extend(delete(v, &r, in_vault, consumers, cx));
-    stack(sp.lg).children(parts).into_any_element()
+    parts.push(destinations(s, &r, &sec.s("environment"), cx));
+    stack(sp(cx).xl).children(parts).into_any_element()
 }
 
-/// Back, and for vault values Show, Copy and New value.
-fn header_actions(r: &str, in_vault: bool, cx: &mut Context<Studio>) -> AnyElement {
+/// Reference, type, provider and the rest; the value itself is sealed, or
+/// `shown` above while the owner looks at it.
+fn facts(v: &Value, in_vault: bool, shown: bool, cx: &mut Context<Studio>) -> AnyElement {
     let sp = sp(cx);
-    let r = r.to_string();
-    let mut bar = ui::row(sp.sm).child(
-        Button::new("all-secrets", "All secrets")
-            .ghost()
-            .icon(IconName::ArrowLeft)
-            .on_click(Studio::link(cx, "secrets")),
-    );
+    let sec = &v["secret"];
+    let r = sec.s("ref");
+    let mut value = if shown {
+        ui::row(sp.xs).child(Text::secondary("Shown above"))
+    } else {
+        ui::row(sp.xs).child(ui::sealed())
+    };
     if in_vault {
-        let (r1, r2, r3) = (r.clone(), r.clone(), r.clone());
-        bar = bar
-            .child(
+        let (r1, r2) = (r.clone(), r.clone());
+        value = value.child(div().w(px(sp.xs))).when(!shown, |row| {
+            row.child(
                 Button::new("show", "Show…")
-                    .ghost()
-                    .icon(IconName::Eye)
+                    .outline()
+                    .small()
                     .on_click(Studio::click(cx, move |s, w, cx| {
                         sheets::reveal::ask(s, r1.clone(), None, w, cx)
                     })),
             )
-            .child(
-                Button::new("copy", "Copy")
-                    .ghost()
-                    .icon(IconName::Copy)
-                    .on_click(Studio::click(cx, move |s, w, cx| {
-                        sheets::reveal::copy(s, r2.clone(), None, w, cx)
-                    })),
-            )
-            .child(
-                Button::new("new-value", "New value…")
-                    .primary()
-                    .icon(IconName::Upload)
-                    .on_click(Studio::click(cx, move |s, w, cx| {
-                        sheets::put::open(s, Some(r3.clone()), w, cx)
-                    })),
-            );
+        });
+        value = value.child(
+            Button::new("copy", "Copy")
+                .outline()
+                .small()
+                .on_click(Studio::click(cx, move |s, w, cx| {
+                    sheets::reveal::copy(s, r2.clone(), None, w, cx)
+                })),
+        );
     }
-    bar.into_any_element()
-}
-
-/// Reference, type, provider and the rest; the value itself is sealed.
-fn facts(sec: &Value, cx: &mut Context<Studio>) -> AnyElement {
-    let sp = sp(cx);
-    let r = sec.s("ref");
-    let provider = match sec.opt("external_id") {
-        Some(id) => format!("{} · {id}", sec.s("provider")),
-        None => sec.s("provider"),
-    };
-    let tags: Vec<String> = sec
-        .list("tags")
-        .iter()
-        .filter_map(|x| x.as_str().map(str::to_string))
-        .collect();
-    let mut facts = stack(sp.xs)
-        .child(ui::kv("Reference", Text::mono(r.clone()), cx))
-        .child(ui::kv(
-            "Value",
-            ui::row(sp.sm)
-                .child(ui::sealed())
-                .child(Text::caption("use `aegis run` to inject it into a process")),
-            cx,
-        ))
-        .child(ui::kv(
-            "Type",
-            Text::new(kind_label(&sec.s("secret_type"))),
-            cx,
-        ))
-        .child(ui::kv("Provider", Text::new(provider), cx))
-        .child(ui::kv("Environment", Text::new(sec.s("environment")), cx))
-        .child(ui::kv(
-            "Classification",
-            ui::badge(sec.s("classification")),
-            cx,
-        ))
-        .child(ui::kv("Verification", Text::new(sec.s("verification")), cx));
+    let provider = sec.s("provider");
+    let mut facts = PropertyList::new()
+        .row_with("Value", value)
+        .row_with("Reference", Text::mono(r))
+        .row("Type", kind_label(&sec.s("secret_type")))
+        .row(
+            "Stored in",
+            if in_vault {
+                "Vault on this Mac".to_string()
+            } else {
+                provider
+            },
+        );
+    if let Some(id) = sec.opt("external_id") {
+        facts = facts.row_with("Item", Text::mono(id));
+    }
+    facts = facts.row("Environment", sec.s("environment"));
+    for (label, key) in [
+        ("Classification", "classification"),
+        ("Verification", "verification"),
+    ] {
+        if let Some(word) = sec.opt(key) {
+            facts = facts.row(label, ui::label(&word));
+        }
+    }
+    let services = ui::strs(v, "services");
+    if !services.is_empty() {
+        facts = facts.row("Services", services.join(", "));
+    }
+    let tags = ui::strs(sec, "tags");
     if !tags.is_empty() {
-        facts = facts.child(ui::kv(
+        facts = facts.row_with(
             "Tags",
             ui::row(sp.xs).children(tags.into_iter().map(Badge::new)),
-            cx,
-        ));
+        );
     }
-    Card::new("facts").child(facts).into_any_element()
+    facts.into_any_element()
 }
 
 /// The projects that consume this reference (the first 12).
 fn dependents(impact: Slot, cx: &mut Context<Studio>) -> AnyElement {
-    let sp = sp(cx);
-    match impact {
-        Slot::Loading => ui::loading(cx),
-        Slot::Failed(e) => ui::failed(&e),
-        Slot::Ready(i) if i.list("consumers").is_empty() => {
-            Text::secondary("No project consumes this reference yet.").into_any_element()
-        }
-        Slot::Ready(i) => stack(sp.xxs)
-            .children(i.list("consumers").iter().take(12).map(|c| {
-                let rel = match c.s("relation").as_str() {
-                    "binds" => "bound in its manifest".to_string(),
-                    "holds_copy" => "keeps a plaintext copy".to_string(),
-                    o => o.to_string(),
-                };
-                let inferred = if c.s("confidence") == "inferred" {
-                    " (inferred)"
-                } else {
-                    ""
-                };
-                ui::row(sp.sm)
-                    .child(Text::new(c.s("project")).weight(prism_ui::tokens::Weight::SEMIBOLD))
-                    .child(Text::secondary(format!("{rel}{inferred}")))
-            }))
-            .children((i.list("consumers").len() > 12).then(|| {
-                Text::caption(format!(
-                    "and {} more; the dependency graph shows them all.",
-                    i.list("consumers").len() - 12
-                ))
-            }))
-            .into_any_element(),
+    let i = match impact {
+        Slot::Loading => return ui::loading(cx),
+        Slot::Failed(e) => return ui::failed(&e, cx),
+        Slot::Ready(i) => i,
+    };
+    let list = i.list("consumers");
+    if list.is_empty() {
+        return ui::none("No project uses it yet.");
     }
+    stack(sp(cx).sm)
+        .child(
+            List::new("dependents", "Used by").rows(list.iter().take(12).map(|c| {
+                let (what, icon) = match c.s("relation").as_str() {
+                    "binds" if c.s("confidence") == "inferred" => (
+                        "Reads it, inferred from code".to_string(),
+                        IconName::FolderGit2,
+                    ),
+                    "binds" => ("Bound in its manifest".to_string(), IconName::FolderGit2),
+                    "holds_copy" => (
+                        "Keeps a plaintext copy".to_string(),
+                        IconName::FileExclamationPoint,
+                    ),
+                    o => (ui::label(o), IconName::FolderGit2),
+                };
+                ListRow::new(c.s("project")).subtitle(what).icon(icon)
+            })),
+        )
+        .children((list.len() > 12).then(|| {
+            Text::caption(format!(
+                "And {} more. The dependency graph shows them all.",
+                list.len() - 12
+            ))
+        }))
+        .into_any_element()
 }
 
 /// Files that still hold the same value in plaintext.
-fn plaintext_copies(v: &Value, cx: &mut Context<Studio>) -> Vec<AnyElement> {
-    let sp = sp(cx);
-    let mut parts = vec![];
+fn plaintext_copies(v: &Value) -> Option<AnyElement> {
     let copies = v.list("same_value_locations");
-    if !copies.is_empty() {
-        parts.push(ui::section("Plaintext copies still on disk", None, cx));
-        parts.push(
-            Banner::new(
-                Status::Warning,
-                "The same value is still written in these files",
-            )
-            .message("Remove them once projects use `aegis run`.")
-            .into_any_element(),
-        );
-        parts.push(
-            stack(sp.xxs)
-                .children(copies.iter().take(12).map(|l| {
-                    let line = l["line"]
-                        .as_u64()
-                        .map(|n| format!(":{n}"))
-                        .unwrap_or_default();
-                    ui::row(sp.sm)
-                        .child(Text::mono(format!(
-                            "{}{line}",
-                            forms::short_path(&l.s("file"))
-                        )))
-                        .child(Text::secondary(format!("as {}", l.s("name"))))
-                }))
-                .children(
-                    (copies.len() > 12)
-                        .then(|| Text::caption(format!("and {} more files.", copies.len() - 12))),
-                )
-                .into_any_element(),
-        );
+    if copies.is_empty() {
+        return None;
     }
-
-    parts
+    let list = List::new("copies", "Plaintext copies").rows(copies.iter().take(12).map(|l| {
+        ListRow::new(ui::at_line(&forms::short_path(&l.s("file")), &l["line"]))
+            .icon(IconName::FileExclamationPoint)
+            .trailing(Text::mono(l.s("name")).tone(Tone::Secondary))
+    }));
+    Some(
+        Section::new("Plaintext copies still on disk")
+            .description("Anyone who can read these files has the value. Remove it from them once the projects start with aegis run.")
+            .child(list)
+            .children(
+                (copies.len() > 12)
+                    .then(|| Text::caption(format!("And {} more files.", copies.len() - 12))),
+            )
+            .into_any_element(),
+    )
 }
 
 /// Every version, with Show, Copy and Restore for vault values.
@@ -404,80 +492,116 @@ fn versions(
     cx: &mut Context<Studio>,
 ) -> AnyElement {
     let sp = sp(cx);
-    let r = r.to_string();
-    stack(sp.xxs)
-            .children(v.list("versions").iter().map(|ver| {
-                let n = ver["version"].as_u64().unwrap_or(0) as u32;
-                let src = ver.s("source");
-                let src = if let Some(p) = src.strip_prefix("import:") {
-                    format!("imported from {}", forms::short_path(p))
-                } else if let Some(p) = src.strip_prefix("rollback:") {
-                    format!("restored from version {p}")
-                } else {
-                    src
-                };
-                let mut row = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(sp.md))
-                    .py(px(sp.xxs))
-                    .child(div().w(px(sp.xxxl * 2.)).child(ui::row(sp.xs).child(Text::new(n.to_string()).weight(prism_ui::tokens::Weight::MEDIUM)).children((Some(n) == current).then(|| Badge::new("current").status(Status::Success)))))
-                    .child(div().w(px(sp.xxxl * 4.)).child(Text::secondary(ui::when(&ver.s("created_at")))))
-                    .child(div().flex_1().min_w_0().child(Text::secondary(src).truncate()))
-                    .child(div().w(px(sp.xxxl * 2.5)).child(ui::sealed()));
-                if in_vault {
-                    let (r1, r2, r3) = (r.clone(), r.clone(), r.clone());
-                    let next = current.unwrap_or(0) + 1;
-                    row = row
-                        .child(Button::new(SharedString::from(format!("show-{n}")), "Show…").ghost().small().on_click(Studio::click(cx, move |s, w, cx| sheets::reveal::ask(s, r1.clone(), Some(n), w, cx))))
-                        .child(Button::new(SharedString::from(format!("copy-{n}")), "Copy").ghost().small().on_click(Studio::click(cx, move |s, w, cx| sheets::reveal::copy(s, r2.clone(), Some(n), w, cx))));
-                    if Some(n) != current {
-                        row = row.child(Button::new(SharedString::from(format!("restore-{n}")), "Restore").ghost().small().on_click(Studio::click(cx, move |s, w, cx| {
-                            s.confirm_act(crate::app::Ask { title: (format!("Restore version {n}?")).into(), consequence: (format!("Its value becomes a new version, {next}. Nothing is deleted: you can go back the same way.")).into(), button: ("Restore").into(), destructive: false }, Req::SecretRollback { reference: r3.clone(), to: n }, format!("Version {n} restored."), |_, _, _, _| {}, w, cx)
-                        })));
-                    }
+    let table = Table::new("versions", "Versions")
+        .column(TableColumn::new("Version").width(130.))
+        .column(TableColumn::new("Origin"))
+        .column(TableColumn::new("Stored").width(120.))
+        .column(TableColumn::new("").width(36.).trailing())
+        .rows(v.list("versions").iter().map(|ver| {
+            let n = ver["version"].as_u64().unwrap_or(0) as u32;
+            let source = ver.s("source");
+            let origin = if let Some(p) = source.strip_prefix("import:") {
+                format!("Imported from {}", forms::short_path(p))
+            } else if let Some(p) = source.strip_prefix("rollback:") {
+                format!("Restored from version {p}")
+            } else if source == "owner" {
+                "Entered by you".into()
+            } else {
+                ui::label(&source)
+            };
+            let menu = if in_vault {
+                let (r1, r2) = (r.to_string(), r.to_string());
+                let mut items = vec![
+                    ui::action("Show…", IconName::Eye, move |s, w, cx| {
+                        sheets::reveal::ask(s, r1.clone(), Some(n), w, cx)
+                    }),
+                    ui::action("Copy", IconName::Copy, move |s, w, cx| {
+                        sheets::reveal::copy(s, r2.clone(), Some(n), w, cx)
+                    }),
+                ];
+                if Some(n) != current {
+                    items.push(None);
+                    items.push(restore(r.to_string(), n, current.unwrap_or(0) + 1));
                 }
-                row
-            }))
-            .into_any_element()
+                ui::actions(("version-actions", n as usize), items, cx).into_any_element()
+            } else {
+                div().into_any_element()
+            };
+            vec![
+                ui::row(sp.sm)
+                    .child(ui::strong_text(n.to_string()))
+                    .children((Some(n) == current).then(|| Badge::new("Current")))
+                    .into_any_element(),
+                ui::quiet(origin),
+                ui::time(("stored", n as usize), &ver.s("created_at")),
+                menu,
+            ]
+        }));
+    Section::new("Versions").child(table).into_any_element()
 }
 
-/// What deleting removes, and Delete.
+fn restore(r: String, n: u32, next: u32) -> Option<(SharedString, IconName, ui::Do)> {
+    ui::action("Restore…", IconName::RotateCcwClock, move |s, w, cx| {
+        let ask = crate::app::Ask {
+            title: format!("Restore version {n}?").into(),
+            consequence: format!("Its value becomes a new version, {next}. Nothing is deleted: you can go back the same way.").into(),
+            button: "Restore".into(),
+            destructive: false,
+        };
+        let req = Req::SecretRollback {
+            reference: r.clone(),
+            to: n,
+        };
+        s.confirm_act(
+            ask,
+            req,
+            format!("Version {n} restored."),
+            |_, _, _, _| {},
+            w,
+            cx,
+        )
+    })
+}
+
+/// Delete, with what it removes in the confirmation.
 fn delete(
     v: &Value,
     r: &str,
     in_vault: bool,
     consumers: usize,
-    cx: &mut Context<Studio>,
-) -> Vec<AnyElement> {
-    let sp = sp(cx);
-    let sec = &v["secret"];
+) -> Option<(SharedString, IconName, ui::Do)> {
     let nver = v.list("versions").len();
-    let what = if in_vault {
-        "Deleting removes every stored version from the vault."
-    } else {
-        "Deleting removes the reference; the provider keeps its item."
-    };
-    let deps = if consumers > 0 {
-        format!(
-            " {consumers} project{} still depend on it.",
-            if consumers > 1 { "s" } else { "" }
+    let (r, provider) = (r.to_string(), v["secret"].s("provider"));
+    ui::action("Delete…", IconName::Trash, move |s, w, cx| {
+        let mut msg = if in_vault {
+            format!(
+                "All {nver} versions are overwritten and removed. This cannot be undone unless a backup holds them."
+            )
+        } else {
+            format!("Only the reference goes; the item stays in {provider}.")
+        };
+        if consumers > 0 {
+            msg.push_str(&format!(" {} still depend{} on it. Bindings and brokered services that use it are removed too, and their runs will fail until you bind another reference.", ui::plural(consumers, "project"), if consumers == 1 { "s" } else { "" }));
+        }
+        let ask = crate::app::Ask {
+            title: format!("Delete {r}?").into(),
+            consequence: msg.into(),
+            button: "Delete permanently".into(),
+            destructive: true,
+        };
+        let req = Req::SecretDelete {
+            reference: r.clone(),
+            force: consumers > 0,
+        };
+        s.confirm_act(
+            ask,
+            req,
+            format!("{r} deleted."),
+            |s, _, _, cx| s.go(Route::Secrets(None), cx),
+            w,
+            cx,
         )
-    } else {
-        String::new()
-    };
-    let note = Text::secondary(format!("{what}{deps}")).into_any_element();
-    let (r4, prov) = (r.to_string(), sec.s("provider"));
-    let button =         ui::row(sp.sm)
-            .child(Button::new("delete", "Delete…").destructive().icon(IconName::Trash).on_click(Studio::click(cx, move |s, w, cx| {
-                let mut msg = if in_vault { format!("All {nver} versions are overwritten and removed. This cannot be undone unless a backup holds them.") } else { format!("Only the reference goes; the item stays in {prov}.") };
-                if consumers > 0 {
-                    msg.push_str(" Bindings and brokered services that use it are removed too, and their runs will fail until you bind another reference.");
-                }
-                s.confirm_act(crate::app::Ask { title: (format!("Delete {r4}?")).into(), consequence: (msg).into(), button: ("Delete permanently").into(), destructive: true }, Req::SecretDelete { reference: r4.clone(), force: consumers > 0 }, format!("{r4} deleted."), |s, _, _, cx| s.go(Route::Secrets(None), cx), w, cx)
-            })))
-            .into_any_element();
-    vec![ui::section("Delete", None, cx), note, button]
+    })
 }
 
 /// The revealed value, its countdown and Hide.
@@ -489,130 +613,105 @@ fn revealed(shown: &sheets::reveal::Shown, cx: &mut Context<Studio>) -> AnyEleme
     };
     let body = match &shown.value {
         // The text is laid out from this borrow; GPUI keeps a shaped copy for the frame.
-        Ok(val) => stack(sp.sm)
-            .child(
-                div()
-                    .id("revealed")
-                    .p(px(sp.md))
-                    .rounded(px(cx.prism().tokens().geometry.radius_md))
-                    .bg(cx.prism().colors().surface_sunken.hsla())
-                    .child(Text::mono(val.expose_secret().to_string())),
-            )
-            .child(Text::caption(format!(
-                "Hidden in {} s · Esc hides it now.",
-                shown.left()
-            )))
+        Ok(val) => div()
+            .id("revealed")
+            .w_full()
+            .p(px(sp.md))
+            .rounded(px(cx.prism().tokens().geometry.radius_sm))
+            .bg(cx.prism().colors().surface_sunken.hsla())
+            .child(Text::mono(val.expose_secret().to_string()))
             .into_any_element(),
-        Err(e) => Banner::new(Status::Warning, "Not shown")
-            .message(e.clone())
-            .into_any_element(),
+        Err(e) => Text::secondary(ui::sentence(e)).into_any_element(),
+    };
+    let left = match shown.value {
+        Ok(_) => format!("Hides in {} s", shown.left()),
+        Err(_) => "Not shown".to_string(),
     };
     Card::new("revealed-card")
         .title(title)
-        .child(
-            stack(sp.sm).child(body).child(
-                ui::row(sp.sm).child(
-                    Button::new("hide", "Hide")
-                        .outline()
-                        .icon(IconName::EyeOff)
-                        .on_click(Studio::click(cx, |s, _, cx| {
-                            s.reveal = None;
-                            cx.notify();
-                        })),
-                ),
+        .action(
+            ui::row(sp.md).child(Text::caption(left)).child(
+                Button::new("hide", "Hide")
+                    .outline()
+                    .small()
+                    .shortcut("esc")
+                    .on_click(Studio::click(cx, |s, _, cx| {
+                        s.reveal = None;
+                        cx.notify();
+                    })),
             ),
         )
+        .child(body)
         .into_any_element()
 }
 
 const STATE_LABEL: &[(&str, &str)] = &[
-    ("in_sync", "in sync"),
-    ("drift", "out of date"),
-    ("missing", "not there yet"),
-    ("unknown", "pushed (cannot be verified)"),
-    ("conflict", "changed upstream"),
-    ("error", "error"),
+    ("in_sync", "In sync"),
+    ("drift", "Out of date"),
+    ("missing", "Not there yet"),
+    ("unknown", "Pushed, cannot be verified"),
+    ("conflict", "Changed upstream"),
+    ("error", "Error"),
 ];
 
 fn destinations(
     s: &mut Studio,
     reference: &str,
     environment: &str,
-    _window: &mut Window,
     cx: &mut Context<Studio>,
 ) -> AnyElement {
     let sp = sp(cx);
+    let req = Req::Destinations {
+        reference: Some(reference.to_string()),
+        provider: None,
+    };
     let plan = s.view.sync_plan.clone().filter(|p| p.s("for") == reference);
-    let list = s.with(Req::Destinations { reference: Some(reference.to_string()), provider: None }, cx, |_, v, cx| {
+    let list = s.with(req.clone(), cx, |_, v, cx| {
         let rows = items(v);
         if rows.is_empty() {
-            return Text::secondary("Not deployed anywhere yet.").into_any_element();
+            ui::none("Not deployed anywhere.")
+        } else {
+            destination_table(rows, plan.as_ref(), cx)
         }
-        stack(sp.xxs)
-            .children(rows.iter().map(|d| {
-                let (prov, item) = (d.s("provider"), d.s("item"));
-                let planned = plan.as_ref().and_then(|p| p["rows"].as_array().and_then(|a| a.iter().find(|x| x.s("provider") == prov && x.s("item") == item)).cloned());
-                let state: AnyElement = match &planned {
-                    Some(p) => {
-                        let st = p.s("state");
-                        let label = STATE_LABEL.iter().find(|(k, _)| *k == st).map(|(_, l)| *l).unwrap_or("—");
-                        stack(0.).child(ui::badge(label.to_string()).status(ui::tone(&st))).children((!p.s("detail").is_empty()).then(|| Text::caption(p.s("detail")))).into_any_element()
-                    }
-                    None => Text::secondary(if d.s("status") == "never" { "never pushed".into() } else { d.s("status") }).into_any_element(),
-                };
-                let (p2, i2) = (prov.clone(), item.clone());
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(sp.md))
-                    .py(px(sp.xxs))
-                    .child(div().w(px(sp.xxxl * 3.)).child(Text::new(prov.clone())))
-                    .child(div().flex_1().min_w_0().child(Text::mono(item.clone()).truncate()))
-                    .child(div().w(px(sp.xxxl * 4.)).child(state))
-                    .child(div().w(px(sp.xxxl * 4.)).child(Text::secondary(d.opt("pushed_at").map(|x| ui::when(&x)).unwrap_or("—".into()))))
-                    .child(Button::new(SharedString::from(format!("untrack-{prov}-{item}")), "Stop tracking").ghost().small().on_click(Studio::click(cx, move |s, w, cx| {
-                        s.confirm_act(crate::app::Ask { title: (format!("Stop tracking {p2}:{i2}?")).into(), consequence: (format!("The value stays in {p2}. AEGIS will no longer report or update it.")).into(), button: ("Stop tracking").into(), destructive: false }, Req::DestRemove { provider: p2.clone(), item: i2.clone() }, "No longer tracked.", |s, _, _, _| s.view.sync_plan = None, w, cx)
-                    })))
-            }))
-            .into_any_element()
     });
-    let has_rows = matches!(s.cached(&Req::Destinations { reference: Some(reference.to_string()), provider: None }).as_deref(), Some(v) if !items(v).is_empty());
+    let has_rows = s.cached(&req).is_some_and(|v| !items(&v).is_empty());
     let count = |st: &str| {
         plan.as_ref()
-            .and_then(|p| {
-                p["rows"]
-                    .as_array()
-                    .map(|a| a.iter().filter(|x| x.s("state") == st).count())
-            })
-            .unwrap_or(0)
+            .and_then(|p| p["rows"].as_array())
+            .map_or(0, |a| a.iter().filter(|x| x.s("state") == st).count())
     };
     let needs = count("drift") + count("missing");
     let conflicts = count("conflict");
-    let (r1, r2, r3, r4, env) = (
-        reference.to_string(),
-        reference.to_string(),
+    let (r1, r2, env) = (
         reference.to_string(),
         reference.to_string(),
         environment.to_string(),
     );
-    let mut bar = ui::row(sp.sm).child(
-        Button::new("add-dest", "Add a destination…")
-            .ghost()
-            .icon(IconName::Plus)
-            .on_click(Studio::click(cx, move |s, w, cx| {
-                sheets::dest::open(s, r1.clone(), env.clone(), w, cx)
-            })),
+    let mut section = Section::new("Destinations").description(
+        "Where this value is deployed. AEGIS pushes only when you say so and never deletes there.",
     );
+    let mut bar = ui::row(sp.sm);
     if has_rows {
         bar = bar.child(
-            Button::new("check-dest", "Check destinations")
-                .ghost()
-                .icon(IconName::RefreshCw)
+            Button::new("check-dest", "Check")
+                .outline()
+                .small()
+                .tooltip("Compare each destination with the current value")
                 .on_click(Studio::click(cx, move |s, w, cx| {
                     check(s, r2.clone(), w, cx)
                 })),
         );
     }
+    bar = bar.child(
+        Button::new("add-dest", "Add a destination…")
+            .outline()
+            .small()
+            .on_click(Studio::click(cx, move |s, w, cx| {
+                sheets::dest::open(s, r1.clone(), env.clone(), w, cx)
+            })),
+    );
+    section = section.action(bar).child(list);
+    let mut push = ui::row(sp.sm);
     if needs > 0 {
         let ask = crate::app::Ask {
             title: "Push this value?".into(),
@@ -620,8 +719,9 @@ fn destinations(
             button: "Push".into(),
             destructive: false,
         };
-        bar = bar
-            .child(push_button("push", format!("Push to {needs}"), ask, false, r3, cx).primary());
+        let label = format!("Push to {}…", ui::plural(needs, "destination"));
+        push =
+            push.child(push_button("push", label, ask, false, reference.to_string(), cx).tonal());
     }
     if conflicts > 0 {
         let ask = crate::app::Ask {
@@ -630,23 +730,84 @@ fn destinations(
             button: "Replace".into(),
             destructive: true,
         };
-        bar = bar.child(
-            push_button(
-                "overwrite",
-                format!("Replace {conflicts} changed upstream"),
-                ask,
-                true,
-                r4,
-                cx,
-            )
-            .destructive(),
-        );
+        let label = format!("Replace {conflicts} changed upstream…");
+        push = push
+            .child(push_button("overwrite", label, ask, true, reference.to_string(), cx).outline());
     }
-    stack(sp.sm)
-        .child(ui::section("Destinations", None, cx))
-        .child(Text::secondary("Stores this value is deployed to. This reference is the source; AEGIS pushes to them only when you say so, and never deletes anything there."))
-        .child(list)
-        .child(bar)
+    if needs + conflicts > 0 {
+        section = section.child(push);
+    }
+    section.into_any_element()
+}
+
+/// Where the value is deployed, and, once checked, how each place compares.
+fn destination_table(rows: &[Value], plan: Option<&Value>, cx: &mut Context<Studio>) -> AnyElement {
+    Table::new("destinations", "Destinations")
+        .column(TableColumn::new("Destination"))
+        .column(TableColumn::new("State").width(200.))
+        .column(TableColumn::new("Pushed").width(100.))
+        .column(TableColumn::new("").width(36.).trailing())
+        .rows(rows.iter().map(|d| {
+            let (prov, item) = (d.s("provider"), d.s("item"));
+            let planned = plan.and_then(|p| p["rows"].as_array()).and_then(|a| {
+                a.iter()
+                    .find(|x| x.s("provider") == prov && x.s("item") == item)
+            });
+            let state: AnyElement = match planned {
+                Some(p) => {
+                    let st = p.s("state");
+                    let label = STATE_LABEL
+                        .iter()
+                        .find(|(k, _)| *k == st)
+                        .map_or("—", |(_, l)| *l);
+                    stack(2.)
+                        .items_start()
+                        .child(ui::state(&st, label))
+                        .children(
+                            p.opt("detail")
+                                .map(|d| Text::caption(ui::sentence(&d)).truncate()),
+                        )
+                        .into_any_element()
+                }
+                None if d.s("status") == "never" => ui::quiet("Never pushed"),
+                None => ui::quiet(ui::label(&d.s("status"))),
+            };
+            let id = format!("{prov}-{item}");
+            let (p2, i2) = (prov.clone(), item.clone());
+            let untrack = ui::action("Stop tracking…", IconName::Unlink, move |s, w, cx| {
+                let ask = crate::app::Ask {
+                    title: format!("Stop tracking {p2}:{i2}?").into(),
+                    consequence: format!(
+                        "The value stays in {p2}. AEGIS will no longer report or update it."
+                    )
+                    .into(),
+                    button: "Stop tracking".into(),
+                    destructive: false,
+                };
+                let req = Req::DestRemove {
+                    provider: p2.clone(),
+                    item: i2.clone(),
+                };
+                s.confirm_act(
+                    ask,
+                    req,
+                    "No longer tracked.",
+                    |s, _, _, _| s.view.sync_plan = None,
+                    w,
+                    cx,
+                )
+            });
+            vec![
+                ui::two_lines(prov, item),
+                state,
+                ui::time(
+                    SharedString::from(format!("pushed-{id}")),
+                    &d.s("pushed_at"),
+                ),
+                ui::actions(SharedString::from(format!("dest-{id}")), vec![untrack], cx)
+                    .into_any_element(),
+            ]
+        }))
         .into_any_element()
 }
 
@@ -724,55 +885,105 @@ fn variable(s: &mut Studio, name: String, cx: &mut Context<Studio>) -> AnyElemen
     let req = Req::Describe {
         target: name.clone(),
     };
-    let mut lede = None;
-    if let Slot::Ready(v) = s.data(req.clone(), cx) {
-        lede = Some(SharedString::from(format!(
-            "Seen {} times in {} projects, with {} distinct values.",
-            v.list("occurrences").len(),
-            v.list("projects").len(),
-            v.n("distinct_values")
-        )));
-    }
+    let lede = match s.data(req.clone(), cx) {
+        Slot::Ready(v) => Some(format!(
+            "Seen {} in {}, with {}.",
+            ui::plural(v.list("occurrences").len(), "time"),
+            ui::plural(v.list("projects").len(), "project"),
+            ui::plural(v.n("distinct_values").max(0) as usize, "different value"),
+        )),
+        _ => None,
+    };
     let body = s.with(req, cx, |_, v, cx| {
-        let sp = sp(cx);
-        let mut parts: Vec<AnyElement> = vec![ui::row(sp.sm).child(Button::new("back", "Back").ghost().icon(IconName::ArrowLeft).on_click(Studio::click(cx, |s, w, cx| s.back_now(w, cx)))).into_any_element()];
+        let mut parts: Vec<AnyElement> = vec![];
         if let Some(note) = v.opt("note") {
             parts.push(Banner::new(Status::Warning, note).into_any_element());
         }
         let secrets = v.list("secrets");
         if !secrets.is_empty() {
-            parts.push(ui::section("Matching references", None, cx));
-            parts.push(
-                stack(sp.xxs)
-                    .children(secrets.iter().map(|x| Button::new(SharedString::from(format!("m-{}", x.s("ref"))), x.s("ref")).link().on_click(Studio::link(cx, format!("secrets/{}", x.s("ref"))))))
-                    .into_any_element(),
+            let group = secrets.iter().fold(
+                SettingsGroup::new("matching", "In the vault or at a provider"),
+                |group, x| {
+                    let r = x.s("ref");
+                    group.row(SettingsRow::new(
+                        r.clone(),
+                        Button::new(SharedString::from(format!("m-{r}")), "Open")
+                            .outline()
+                            .small()
+                            .accessibility_label(format!("Open {r}"))
+                            .on_click(Studio::link(cx, format!("secrets/{r}"))),
+                    ))
+                },
             );
+            parts.push(group.into_any_element());
         }
-        parts.push(ui::section("Where it appears", None, cx));
         parts.push(
-            stack(sp.xxs)
-                .children(v.list("occurrences").iter().map(|o| {
-                    let line = o["line"].as_u64().map(|n| format!(":{n}")).unwrap_or_default();
-                    let value: AnyElement = if o.s("role") == "definition" {
-                        ui::row(sp.xs).child(ui::sealed()).children(o.opt("value_group").map(|g| Text::caption(format!("group {}", &g[..g.len().min(4)])))).into_any_element()
-                    } else {
-                        Text::secondary("—").into_any_element()
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(sp.md))
-                        .py(px(sp.xxs))
-                        .child(div().w(px(sp.xxxl * 3.)).child(Text::new(o.opt("project").unwrap_or("—".into()))))
-                        .child(div().flex_1().min_w_0().child(Text::mono(format!("{}{line}", forms::short_path(&o.s("file")))).truncate()))
-                        .child(div().w(px(sp.xxxl * 2.)).child(Text::secondary(o.s("role"))))
-                        .child(div().w(px(sp.xxxl * 2.)).child(Text::secondary(o.opt("environment").unwrap_or("—".into()))))
-                        .child(div().w(px(sp.xxxl * 3.)).child(value))
-                }))
+            Section::new("Where it appears")
+                .description("Places with the same letter hold the same value.")
+                .child(occurrences(v.list("occurrences")))
                 .into_any_element(),
         );
-        parts.push(Text::caption("Rows with the same group hold the same value; the value itself is never shown here.").into_any_element());
-        stack(sp.lg).children(parts).into_any_element()
+        stack(sp(cx).xl).children(parts).into_any_element()
     });
-    ui::page(name, lede, vec![body], cx)
+    let mut page = ui::page(s, name);
+    if let Some(lede) = lede {
+        page = page.description(lede);
+    }
+    page.child(body).into_any_element()
+}
+
+/// Each place a name is defined or read. Values that are equal share a letter, never shown.
+fn occurrences(list: &[Value]) -> AnyElement {
+    let mut groups: Vec<String> = vec![];
+    Table::new("occurrences", "Where it appears")
+        .column(TableColumn::new("File").grow(2.))
+        .column(TableColumn::new("Project"))
+        .column(TableColumn::new("Environment").width(110.))
+        .column(TableColumn::new("Value").width(90.))
+        .rows(list.iter().map(|o| {
+            let file = forms::short_path(&o.s("file"));
+            let (folder, name) = file.rsplit_once('/').unwrap_or(("", &file));
+            let value = if o.s("role") != "definition" {
+                ui::quiet("Read here")
+            } else if let Some(g) = o.opt("value_group") {
+                let ix = groups.iter().position(|x| *x == g).unwrap_or_else(|| {
+                    groups.push(g);
+                    groups.len() - 1
+                });
+                Badge::new(group_name(ix)).into_any_element()
+            } else {
+                ui::quiet("Defined")
+            };
+            vec![
+                ui::two_lines(ui::at_line(name, &o["line"]), folder.to_string()),
+                ui::quiet(o.s("project")),
+                ui::quiet(o.s("environment")),
+                value,
+            ]
+        }))
+        .into_any_element()
+}
+
+/// A, B … Z, then 27, 28…
+fn group_name(ix: usize) -> String {
+    match u8::try_from(ix) {
+        Ok(i @ 0..26) => char::from(b'A' + i).to_string(),
+        _ => (ix + 1).to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn references_split_into_namespace_and_name() {
+        assert_eq!(
+            split("aegis://checkout/production/key"),
+            ("checkout", "key")
+        );
+        assert_eq!(split("aegis://a/b/c/d"), ("a", "c/d"));
+        assert_eq!(split("odd"), ("", "odd"));
+        assert_eq!((group_name(0), group_name(26)), ("A".into(), "27".into()));
+    }
 }

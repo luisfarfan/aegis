@@ -76,15 +76,15 @@ fn test_modules_are_the_only_code_skipped() {
         !kept.contains("c();") && !kept.contains("ui_tests"),
         "{kept}"
     );
-    // The real main.rs: its `fn main` follows `#[cfg(test)] mod ui_tests;`.
-    let main = sources()
+    // The real lib.rs: `pub mod views;` follows `#[cfg(test)] mod ui_tests;`.
+    let lib = sources()
         .into_iter()
-        .find(|(f, _)| f == "main.rs")
+        .find(|(f, _)| f == "lib.rs")
         .unwrap()
         .1;
     assert!(
-        main.contains("fn main("),
-        "main.rs is not checked past its test module"
+        lib.contains("pub mod views;"),
+        "lib.rs is not checked past its test module"
     );
 }
 

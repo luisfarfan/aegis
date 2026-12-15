@@ -2,20 +2,13 @@
 //! references, plaintext credential files, and the audit log with its hash chain. Names,
 //! files and lines only, never values.
 
-use crate::app::Studio;
-use crate::ui::{self, bdg, dim, mono, sp, stack, t};
+use crate::app::{Slot, Studio};
+use crate::ui::{self, Col, dim, mono, sp, stack, strs, t};
 use aegis_studio_core::json::{Read, items};
 use aegis_studio_core::{Req, forms};
-use prism_ui::gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Window};
+use prism_ui::gpui::{AnyElement, Context, IntoElement, ParentElement, Window};
 use prism_ui::prelude::*;
 use serde_json::Value;
-
-fn strs(v: &Value, k: &str) -> Vec<String> {
-    v.list(k)
-        .iter()
-        .filter_map(|x| x.as_str().map(str::to_string))
-        .collect()
-}
 
 /// The first few items, then "+N more" (lists of projects can run to hundreds).
 fn few(xs: &[String], n: usize) -> String {
@@ -34,205 +27,285 @@ fn place(p: &Value) -> String {
     format!("{label} ({})", p.s("environment"))
 }
 
-fn lines(items: Vec<String>, cx: &Context<Studio>) -> AnyElement {
-    stack(sp(cx).xxs)
-        .children(items.into_iter().map(Text::new))
-        .into_any_element()
+/// Problems of one sort: what, where, and a fact at the end.
+fn problems(
+    id: &'static str,
+    title: &'static str,
+    why: &'static str,
+    icon: IconName,
+    rows: Vec<(String, String, String)>,
+) -> Option<AnyElement> {
+    if rows.is_empty() {
+        return None;
+    }
+    let rows = rows.into_iter().map(|(what, place, fact)| {
+        let row = ListRow::new(what).icon(icon);
+        let row = if place.is_empty() {
+            row
+        } else {
+            row.subtitle(place)
+        };
+        if fact.is_empty() {
+            row
+        } else {
+            row.trailing(Text::secondary(fact))
+        }
+    });
+    Some(
+        Section::new(title)
+            .description(why)
+            .child(List::new(id, title).rows(rows))
+            .into_any_element(),
+    )
 }
 
 pub fn render(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) -> AnyElement {
-    let sp = sp(cx);
-    let report = s.with(Req::Security {}, cx, |s, r, cx| {
-        let mut parts: Vec<AnyElement> = vec![ui::section("Findings", None, cx)];
-        parts.push(
-            ui::row(sp.xs)
-                .child(Text::secondary("Review them, import credentials or mark false positives from"))
-                .child(Button::new("to-discovery", "Discovery").link().on_click(Studio::link(cx, "discovery")))
-                .into_any_element(),
-        );
-        let findings = r.list("findings");
-        if findings.is_empty() {
-            parts.push(Text::secondary("No open findings.").into_any_element());
-        } else {
-            let rows: Vec<(Vec<ui::Cell>, Option<String>)> = findings
-                .iter()
-                .map(|f| {
-                    let line = f["line"].as_u64().map(|n| format!(":{n}")).unwrap_or_default();
-                    let msg = match f.opt("detector") {
-                        Some(d) => format!("{} · detector: {d}", f.s("message")),
-                        None => f.s("message"),
-                    };
-                    (
-                        vec![bdg(f.s("severity")), t(msg), mono(format!("{}{line}", forms::short_path(&f.s("file")))), f.opt("name").map(t).unwrap_or(dim("—"))],
-                        f.opt("name").map(|n| format!("secrets/var:{n}")),
-                    )
-                })
-                .collect();
-            let table = s.table("sec-findings", crate::app::sig(&r["findings"]), move || ui::Rows::new(&[("Severity", 100.), ("Finding", 420.), ("Where", 300.), ("Variable", 180.)], rows), window, cx);
-            parts.push(ui::data_table(&table, 10, cx));
-        }
+    let report = s.with(Req::Security {}, cx, |s, r, cx| report(s, r, window, cx));
+    let log = activity(s, window, cx);
+    ui::page(s, "Security audit")
+        .description(
+            "What could leak, what is copied and what happened. Names and places, never values.",
+        )
+        .action(
+            Button::new("to-discovery", "Review findings")
+                .primary()
+                .on_click(Studio::link(cx, "discovery")),
+        )
+        .child(report)
+        .child(log)
+        .into_any_element()
+}
 
-        parts.push(ui::section("The same value under different names", None, cx));
-        let dups = r.list("duplicates");
-        parts.push(if dups.is_empty() {
-            Text::secondary("No duplicated values.").into_any_element()
-        } else {
-            lines(
-                dups.iter()
-                    .map(|d| {
-                        let ps = strs(d, "projects");
-                        format!("{}  —  in {} · {} places", few(&strs(d, "names"), 6), if ps.is_empty() { "unassigned files".into() } else { few(&ps, 6) }, d.list("locations").len())
-                    })
-                    .collect(),
-                cx,
-            )
-        });
-
-        parts.push(ui::section("The same value in production and outside it", None, cx));
-        parts.push(Text::secondary("Informational. A production credential that also works in development widens who can use it. AEGIS does not split or rotate it for you: decide per credential.").into_any_element());
-        let shared = r.list("shared_across_environments");
-        parts.push(if shared.is_empty() {
-            Text::secondary("No value is shared between production and other environments.").into_any_element()
-        } else {
-            stack(sp.xxs)
-                .children(shared.iter().map(|g| {
-                    let prod: Vec<String> = g.list("production").iter().map(place).collect();
-                    let other: Vec<String> = g.list("non_production").iter().map(place).collect();
-                    ui::row(sp.sm).child(Badge::new("shared").status(Status::Warning)).child(Text::mono(few(&prod, 3))).child(Text::secondary("also in")).child(Text::mono(few(&other, 3)))
-                }))
-                .into_any_element()
-        });
-
-        let refdups = r.list("ref_duplicates");
-        if !refdups.is_empty() {
-            parts.push(ui::section("References holding the same value", None, cx));
-            parts.push(lines(refdups.iter().map(|d| few(&strs(d, "refs"), 4)).collect(), cx));
-        }
-        let conflicts = r.list("conflicts");
-        if !conflicts.is_empty() {
-            parts.push(ui::section("Conflicting values for one name", None, cx));
-            parts.push(lines(conflicts.iter().map(|c| format!("{} has {} different values in {} ({})", c.s("name"), c.n("distinct_values"), c.s("project"), c.s("environment"))).collect(), cx));
-        }
-        let broken = r.list("broken_refs");
-        if !broken.is_empty() {
-            parts.push(ui::section("Manifest references that point nowhere", None, cx));
-            parts.push(lines(broken.iter().map(|b| format!("{} · {} ({}) → {}", b.s("project"), b.s("key"), b.s("environment"), b.s("ref"))).collect(), cx));
-        }
-        let plain = strs(r, "unencrypted_files");
-        if !plain.is_empty() {
-            parts.push(ui::section("Credential files in plaintext", None, cx));
-            parts.push(lines(plain.iter().map(|f| forms::short_path(f)).collect(), cx));
-        }
-        stack(sp.md).children(parts).into_any_element()
+fn report(s: &mut Studio, r: &Value, window: &mut Window, cx: &mut Context<Studio>) -> AnyElement {
+    let mut parts = vec![findings(s, r, window, cx)];
+    let broken = r.list("broken_refs").iter().map(|b| {
+        let place = format!("{}, {}: {}", b.s("project"), b.s("environment"), b.s("ref"));
+        (b.s("key"), place, String::new())
     });
-
-    // Activity
-    let chain = s.with(Req::AuditVerify {}, cx, |_, c, _| {
-        if c.b("valid") {
-            Banner::new(
-                Status::Success,
-                format!(
-                    "Audit log intact: {} events, hash chain verified.",
-                    c.n("events")
-                ),
-            )
-            .into_any_element()
+    parts.extend(problems(
+        "broken",
+        "References that point nowhere",
+        "Runs that need them fail.",
+        IconName::Unlink,
+        broken.collect(),
+    ));
+    let plain = strs(r, "unencrypted_files");
+    parts.extend(problems(
+        "plain",
+        "Credential files in plaintext",
+        "Anyone who can read the file has the values.",
+        IconName::FileExclamationPoint,
+        plain
+            .iter()
+            .map(|f| (forms::short_path(f), String::new(), String::new()))
+            .collect(),
+    ));
+    let duplicates = r.list("duplicates").iter().map(|d| {
+        let projects = strs(d, "projects");
+        let place = if projects.is_empty() {
+            "In files of no project".to_string()
         } else {
-            Banner::new(
-                Status::Danger,
-                format!(
-                    "Audit log was modified near event {}.",
-                    c.n("first_broken_id")
-                ),
-            )
-            .into_any_element()
-        }
+            format!("In {}", few(&projects, 6))
+        };
+        let places = ui::plural(d.list("locations").len(), "place");
+        (few(&strs(d, "names"), 6), place, places)
     });
-    // Filter chips: the actions present in the recent log, most frequent first.
-    let mut chips = ui::row(sp.xs).child(
-        Chip::new("aud-all", "All")
-            .selected(s.view.audit_action.is_none())
-            .on_click(Studio::click(cx, |s, _, cx| {
-                s.view.audit_action = None;
-                cx.notify();
-            })),
+    parts.extend(problems(
+        "duplicates",
+        "One value, several names",
+        "Rotating one name leaves the others with the old value.",
+        IconName::Copy,
+        duplicates.collect(),
+    ));
+    let shared = r.list("shared_across_environments").iter().map(|g| {
+        let at = |k: &str| few(&g.list(k).iter().map(place).collect::<Vec<_>>(), 3);
+        let also = format!("Also in {}", at("non_production"));
+        (at("production"), also, String::new())
+    });
+    parts.extend(problems(
+        "shared",
+        "Production values used elsewhere",
+        "A production credential that also works in development widens who can use it.",
+        IconName::Share2,
+        shared.collect(),
+    ));
+    let same = r
+        .list("ref_duplicates")
+        .iter()
+        .map(|d| (few(&strs(d, "refs"), 4), String::new(), String::new()));
+    parts.extend(problems(
+        "same",
+        "References with the same value",
+        "One of them may be enough.",
+        IconName::KeyRound,
+        same.collect(),
+    ));
+    let conflicts = r.list("conflicts").iter().map(|c| {
+        let place = format!("{}, {}", c.s("project"), c.s("environment"));
+        let values = ui::plural(c.n("distinct_values").max(0) as usize, "value");
+        (c.s("name"), place, values)
+    });
+    parts.extend(problems(
+        "conflicts",
+        "One name, different values",
+        "Which one a process gets depends on the file it reads.",
+        IconName::Variable,
+        conflicts.collect(),
+    ));
+    stack(sp(cx).xl).children(parts).into_any_element()
+}
+
+fn findings(
+    s: &mut Studio,
+    r: &Value,
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+) -> AnyElement {
+    let section = Section::new("Open findings");
+    let list = r.list("findings");
+    if list.is_empty() {
+        return section
+            .child(ui::none("None. Run a scan to look again."))
+            .into_any_element();
+    }
+    let rows: Vec<(Vec<ui::Cell>, Option<String>)> = list
+        .iter()
+        .map(|f| {
+            (
+                vec![
+                    ui::st(f.s("severity")),
+                    t(f.s("message")),
+                    mono(f.s("name")),
+                    dim(ui::tail(&ui::at_line(
+                        &forms::short_path(&f.s("file")),
+                        &f["line"],
+                    ))),
+                    dim(ui::label(&f.s("detector"))),
+                ],
+                f.opt("name").map(|n| format!("secrets/var:{n}")),
+            )
+        })
+        .collect();
+    let columns = [
+        Col::fixed("Severity", 100.),
+        Col::grow("Finding", 1.),
+        Col::grow("Variable", 0.4).from(640.),
+        Col::grow("Where", 1.),
+        Col::fixed("Found by", 100.).from(960.),
+    ];
+    let table = s.table(
+        "sec-findings",
+        crate::app::sig(&r["findings"]),
+        move || ui::Rows::new(columns, rows),
+        window,
+        cx,
     );
-    if let Some(all) = s.cached(&Req::Audit { action: None }) {
-        let mut counts: Vec<(String, usize)> = vec![];
+    section
+        .child(ui::data_table(&table, "Open findings", 10, cx))
+        .into_any_element()
+}
+
+/// The audit log, its integrity and a filter by action.
+fn activity(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) -> AnyElement {
+    let mut section = Section::new("Activity");
+    match s.data(Req::AuditVerify {}, cx) {
+        Slot::Ready(c) if c.b("valid") => {
+            section = section.description(format!(
+                "{} events. The log is intact: its hash chain was verified.",
+                ui::number(c.n("events"))
+            ));
+        }
+        Slot::Ready(c) => {
+            section = section.child(
+                Banner::new(
+                    Status::Danger,
+                    format!(
+                        "The audit log was modified near event {}",
+                        c.n("first_broken_id")
+                    ),
+                )
+                .message("Events after it cannot be trusted."),
+            );
+        }
+        Slot::Failed(e) => section = section.child(ui::failed(&e, cx)),
+        Slot::Loading => {}
+    }
+    // The actions present in the recent log, most frequent first.
+    let mut actions: Vec<(String, usize)> = vec![];
+    if let Slot::Ready(all) = s.data(Req::Audit { action: None }, cx) {
         for e in items(&all) {
             let a = e.s("action");
-            match counts.iter_mut().find(|(x, _)| *x == a) {
+            match actions.iter_mut().find(|(x, _)| *x == a) {
                 Some((_, n)) => *n += 1,
-                None => counts.push((a, 1)),
+                None => actions.push((a, 1)),
             }
         }
-        counts.sort_by_key(|c| std::cmp::Reverse(c.1));
-        for (a, _) in counts.into_iter().take(8) {
-            let sel = s.view.audit_action.as_deref() == Some(a.as_str());
-            let a2 = a.clone();
-            chips = chips.child(
-                Chip::new(SharedString::from(format!("aud-{a}")), a)
-                    .selected(sel)
-                    .on_click(Studio::click(cx, move |s, _, cx| {
-                        s.view.audit_action = Some(a2.clone());
-                        cx.notify();
-                    })),
-            );
-        }
-    } else {
-        let _ = s.data(Req::Audit { action: None }, cx);
     }
+    actions.sort_by_key(|c| std::cmp::Reverse(c.1));
+    let actions: Vec<String> = actions.into_iter().map(|(a, _)| a).take(12).collect();
     let action = s.view.audit_action.clone();
-    let audit = s.with(
-        Req::Audit {
-            action: action.clone(),
-        },
+    if !actions.is_empty() {
+        let selected = action
+            .as_ref()
+            .and_then(|a| actions.iter().position(|x| x == a))
+            .map_or(0, |i| i + 1);
+        let mut options = vec!["Every action".to_string()];
+        options.extend(actions.iter().map(|a| ui::operation(a)));
+        section = section.action(
+            Picker::new("audit-action", "Action")
+                .value_only()
+                .size(ControlSize::Small)
+                .options(options)
+                .selected(selected)
+                .on_select(Studio::on(cx, move |s, ix: usize, _, _| {
+                    s.view.audit_action = ix.checked_sub(1).and_then(|i| actions.get(i).cloned());
+                })),
+        );
+    }
+    let events = s.with(Req::Audit { action }, cx, |s, v, cx| {
+        events(s, v, window, cx)
+    });
+    section.child(events).into_any_element()
+}
+
+fn events(s: &mut Studio, v: &Value, window: &mut Window, cx: &mut Context<Studio>) -> AnyElement {
+    if items(v).is_empty() {
+        return ui::none("Nothing has happened yet.");
+    }
+    let rows: Vec<(Vec<ui::Cell>, Option<String>)> = items(v)
+        .iter()
+        .map(|e| {
+            let who = match (e.s("actor_kind").as_str(), e.s("actor")) {
+                ("owner", _) => "You".to_string(),
+                (_, actor) => actor,
+            };
+            (
+                vec![
+                    ui::Cell::Time(e.s("ts").into()),
+                    ui::strong(who),
+                    t(ui::operation(&e.s("action"))),
+                    dim(e.s("target")),
+                    dim(ui::label(&e["details"].s("via"))),
+                    ui::st(e.s("outcome")),
+                ],
+                None,
+            )
+        })
+        .collect();
+    let columns = [
+        Col::fixed("When", 110.),
+        Col::fixed("Who", 140.),
+        Col::fixed("What", 150.),
+        Col::grow("Target", 1.),
+        Col::fixed("Through", 90.).from(820.),
+        Col::fixed("Outcome", 100.),
+    ];
+    let table = s.table(
+        "audit",
+        crate::app::sig(v),
+        move || ui::Rows::new(columns, rows),
+        window,
         cx,
-        |s, v, cx| {
-            let rows: Vec<(Vec<ui::Cell>, Option<String>)> = items(v)
-                .iter()
-                .map(|e| {
-                    let via = e["details"]
-                        .opt("via")
-                        .map(|x| format!(" · {x}"))
-                        .unwrap_or_default();
-                    (
-                        vec![
-                            dim(ui::when(&e.s("ts"))),
-                            t(format!("{} ({}{via})", e.s("actor"), e.s("actor_kind"))),
-                            mono(e.s("action")),
-                            mono(e.opt("target").unwrap_or("—".into())),
-                            bdg(e.s("outcome")),
-                        ],
-                        None,
-                    )
-                })
-                .collect();
-            let table = s.table(
-                "audit",
-                crate::app::sig(v),
-                move || {
-                    ui::Rows::new(
-                        &[
-                            ("When", 170.),
-                            ("Who", 240.),
-                            ("Action", 180.),
-                            ("Target", 320.),
-                            ("Outcome", 100.),
-                        ],
-                        rows,
-                    )
-                },
-                window,
-                cx,
-            );
-            ui::data_table(&table, 14, cx)
-        },
     );
-    ui::page(
-        "Security audit",
-        Some("What could leak, what is copied, and what happened. Findings name files and lines, never values.".into()),
-        vec![report, ui::section("Activity", None, cx), chain, chips.into_any_element(), audit],
-        cx,
-    )
+    ui::data_table(&table, "Activity", 14, cx)
 }

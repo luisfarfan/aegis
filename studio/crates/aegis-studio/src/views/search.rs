@@ -1,12 +1,11 @@
 //! Search (P-11) and the hit model shared with the command palette (P-04).
 
 use crate::app::Studio;
-use crate::ui::{self, bdg, dim, mono, sp, stack, t};
+use crate::ui::{self, Col, dim, mono, sp, stack, strong};
 use aegis_studio_core::json::{Read, items};
 use aegis_studio_core::{Req, Route};
 use prism_ui::gpui::{
-    AnyElement, AppContext as _, Context, IntoElement, ParentElement, SharedString, Styled, Window,
-    div, px,
+    AnyElement, AppContext as _, Context, IntoElement, ParentElement, Styled, Window, div, px,
 };
 use prism_ui::kit::{InputEvent, InputState};
 use prism_ui::prelude::*;
@@ -44,14 +43,21 @@ pub fn hit_name(h: &Value) -> String {
 }
 
 pub fn hit_label_and_route(h: &Value) -> (String, String) {
-    let ctx: Vec<String> = ["project", "environment", "provider"]
+    // A reference already says its environment, and the vault is the usual place.
+    let context: &[&str] = if h.s("kind") == "secret" {
+        &["project", "provider"]
+    } else {
+        &["project", "environment", "provider"]
+    };
+    let ctx: Vec<String> = context
         .iter()
         .filter_map(|k| h.opt(k))
+        .filter(|x| x != "aegis-vault")
         .collect();
     let label = if ctx.is_empty() {
         hit_name(h)
     } else {
-        format!("{}  ·  {}", hit_name(h), ctx.join(" · "))
+        format!("{}, {}", hit_name(h), ctx.join(", "))
     };
     (label, hit_route(h))
 }
@@ -102,17 +108,20 @@ pub fn render(
     let sp = sp(cx);
     let field = input(s, q, window, cx);
     let kind = s.view.search_kind;
-    let bar = ui::row(sp.sm)
+    let bar = div()
+        .flex()
+        .items_center()
+        .gap(px(sp.sm))
         .child(
-            div().flex_1().min_w(px(sp.xxxl * 6.)).child(
+            div().flex_1().max_w(px(480.)).child(
                 prism_ui::kit::Input::new(&field)
                     .prefix(Icon::new(IconName::Search).tone(Tone::Tertiary))
                     .cleanable(true),
             ),
         )
         .child(
-            SegmentedControl::new("search-kind")
-                .size(ControlSize::Small)
+            Picker::new("search-kind", "Kind")
+                .value_only()
                 .options(KINDS.iter().map(|(_, l)| *l))
                 .selected(kind)
                 .on_select(Studio::on(cx, |s, ix: usize, _, _| s.view.search_kind = ix)),
@@ -120,15 +129,19 @@ pub fn render(
         .child(
             Button::new("search-go", "Search")
                 .primary()
+                .shortcut("⏎")
                 .on_click(Studio::click(cx, move |s, _, cx| {
                     let q = field.read(cx).value().trim().to_string();
                     s.go(Route::Search(q), cx);
                 })),
         );
     let body = if q.trim().is_empty() {
-        EmptyState::new(IconName::Search, "Search the inventory")
-            .message("Type a name or part of one. Prefixes work: “stri” finds STRIPE_SECRET_KEY. Several words narrow the results: “acme stripe”. Press ⌘K anywhere to search without leaving the page.")
-            .into_any_element()
+        ui::empty(
+            IconName::Search,
+            "Search the inventory",
+            "Part of a name is enough: “stri” finds STRIPE_SECRET_KEY. More words narrow it. ⌘K searches from any page.",
+        )
+        .into_any_element()
     } else {
         let req = Req::Search {
             query: q.to_string(),
@@ -137,12 +150,11 @@ pub fn render(
         let q = q.to_string();
         s.with(req, cx, |s, v, cx| results(s, &q, v, window, cx))
     };
-    ui::page(
-        "Search",
-        Some("Every name AEGIS knows: variables in files, secret references, projects, providers and services. Search never looks at values.".into()),
-        vec![bar.into_any_element(), body],
-        cx,
-    )
+    ui::page(s, "Search")
+        .description("Every name AEGIS knows. Search never looks at values.")
+        .child(bar)
+        .child(body)
+        .into_any_element()
 }
 
 fn results(
@@ -160,6 +172,7 @@ fn results(
             )
             .action(
                 Button::new("to-discovery", "Open Discovery")
+                    .outline()
                     .on_click(Studio::link(cx, "discovery")),
             )
             .into_any_element();
@@ -174,8 +187,8 @@ fn results(
     }
     let summary = if counts.len() > 1 {
         format!(
-            "{} results: {}",
-            hits.len(),
+            "{}: {}",
+            ui::plural(hits.len(), "result"),
             counts
                 .iter()
                 .map(|(k, n)| format!("{n} {k}{}", if *n == 1 { "" } else { "s" }))
@@ -183,7 +196,7 @@ fn results(
                 .join(", ")
         )
     } else {
-        format!("{} results", hits.len())
+        ui::plural(hits.len(), "result")
     };
     let sig = crate::app::sig(v);
     let rows = hits.to_vec();
@@ -192,27 +205,31 @@ fn results(
         sig,
         move || {
             ui::Rows::new(
-                &[
-                    ("Kind", 110.),
-                    ("Name", 360.),
-                    ("Project", 180.),
-                    ("Environment", 140.),
-                    ("Source", 140.),
+                [
+                    Col::grow("Name", 2.),
+                    Col::fixed("Kind", 100.),
+                    Col::grow("Project", 0.6).from(620.),
+                    Col::fixed("Environment", 130.),
+                    Col::fixed("Source", 140.).from(700.),
                 ],
                 rows.iter()
                     .map(|h| {
                         let name = if h.s("kind") == "secret" {
                             mono(hit_name(h))
                         } else {
-                            t(hit_name(h))
+                            strong(hit_name(h))
+                        };
+                        let source = match h.s("provider").as_str() {
+                            "aegis-vault" => "Vault".to_string(),
+                            p => p.to_string(),
                         };
                         (
                             vec![
-                                bdg(h.s("kind")),
                                 name,
-                                dim(h.opt("project").unwrap_or("—".into())),
-                                dim(h.opt("environment").unwrap_or("—".into())),
-                                bdg(h.s("provider")),
+                                dim(ui::label(&h.s("kind"))),
+                                dim(h.s("project")),
+                                dim(h.s("environment")),
+                                dim(source),
                             ],
                             Some(hit_route(h)),
                         )
@@ -224,8 +241,9 @@ fn results(
         cx,
     );
     stack(sp(cx).sm)
-        .child(Text::caption(SharedString::from(summary)))
-        .child(ui::data_table(&table, 14, cx))
-        .child(Text::caption("Double-click a row to open it."))
+        .child(ui::data_table(&table, "Results", 16, cx))
+        .child(Text::caption(format!(
+            "{summary}. Double-click one to open it."
+        )))
         .into_any_element()
 }

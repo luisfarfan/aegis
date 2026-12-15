@@ -40,13 +40,13 @@ impl Default for GraphView {
 
 fn kind_label(k: &str) -> String {
     match k {
-        "project" => "projects",
-        "name" => "variable names",
-        "secret" => "stored references",
-        "service" => "services",
-        "value" => "value groups",
-        "file" => "files",
-        "provider" => "providers",
+        "project" => "Projects",
+        "name" => "Variable names",
+        "secret" => "References",
+        "service" => "Services",
+        "value" => "Value groups",
+        "file" => "Files",
+        "provider" => "Providers",
         o => o,
     }
     .to_string()
@@ -60,18 +60,10 @@ pub fn render(
 ) -> AnyElement {
     let sp = sp(cx);
     let focus = focus.map(str::to_string);
-    let mut actions = ui::row(sp.sm);
-    if focus.is_some() {
-        actions = actions.child(
-            Button::new("graph-all", "Show everything")
-                .ghost()
-                .icon(IconName::Maximize2)
-                .on_click(Studio::link(cx, "graph")),
-        );
-    }
     let body = s.with(Req::Graph { focus: focus.clone() }, cx, |s, v, cx| {
         if v.list("nodes").is_empty() {
-            return ui::empty(IconName::Waypoints, "Nothing to draw yet", "Scan a directory first.");
+            return ui::empty(IconName::Waypoints, "Nothing to draw yet", "Scan a directory first.")
+                .into_any_element();
         }
         let hidden = s.view.graph.hidden.clone();
         let canvas = match &s.view.graph.canvas {
@@ -88,34 +80,78 @@ pub fn render(
         let key = std::hash::Hasher::finish(&h);
         let data = v.clone();
         canvas.update(cx, |c, cx| c.set_data(key, data, hidden.clone(), cx));
-        let legend = ui::row(sp.xs).children(Layout::kinds(v).into_iter().map(|k| {
+        // The key of the graph: each kind with its colour. Choosing one shows or hides it.
+        let colors = *cx.prism().colors();
+        let legend = ui::row(sp.md).children(Layout::kinds(v).into_iter().map(|k| {
             let shown = !hidden.contains(&k);
             let k2 = k.clone();
-            Chip::new(SharedString::from(format!("kind-{k}")), kind_label(&k)).selected(shown).on_click(Studio::click(cx, move |s, _, cx| {
-                let h = &mut s.view.graph.hidden;
-                if let Some(i) = h.iter().position(|x| *x == k2) {
-                    h.remove(i);
-                } else {
-                    h.push(k2.clone());
-                }
-                cx.notify();
-            }))
+            let dot = div()
+                .size(px(8.))
+                .rounded_full()
+                .bg(node_color(&k, &colors).opacity(if shown { 1. } else { 0.3 }));
+            ui::row(sp.xs).child(dot).child(
+                Chip::new(SharedString::from(format!("kind-{k}")), kind_label(&k))
+                    .selected(shown)
+                    .on_click(Studio::click(cx, move |s, _, cx| {
+                        let h = &mut s.view.graph.hidden;
+                        if let Some(i) = h.iter().position(|x| *x == k2) {
+                            h.remove(i);
+                        } else {
+                            h.push(k2.clone());
+                        }
+                        cx.notify();
+                    })),
+            )
         }));
         let n = v.list("nodes").len();
         stack(sp.sm)
+            .flex_1()
+            .min_h_0()
+            .children(v.b("truncated").then(|| {
+                Banner::new(Status::Info, format!("Showing the first {n} nodes"))
+                    .message("Open a project or a secret to see only what it touches.")
+            }))
             .child(legend)
-            .child(div().h(px(sp.xxxl * 12.)).w_full().child(canvas))
-            .child(Text::caption("Drag to pan · scroll or pinch to zoom · arrow keys move between nodes · Return opens · + − zoom · 0 fits."))
-            .children(v.b("truncated").then(|| Banner::new(Status::Info, format!("Showing the first {n} nodes.")).message("Pick a project or reference to focus on.")))
+            .child(div().flex_1().min_h(px(160.)).w_full().child(canvas))
+            .child(
+                Text::caption("Drag to pan, scroll to zoom, arrow keys to move between nodes, Return to open.")
+                    .truncate(),
+            )
             .into_any_element()
     });
     let _ = window;
-    ui::page(
-        "Dependency graph",
-        Some("How projects, variable names, stored references and services connect. Dashed lines are inferred from code; solid lines are confirmed by files or manifests.".into()),
-        vec![actions.into_any_element(), body],
-        cx,
-    )
+    // A canvas fills the window instead of scrolling with a page.
+    stack(sp.lg)
+        .size_full()
+        .px(px(sp.xl))
+        .pt(px(sp.md))
+        .pb(px(sp.md))
+        .child(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_start()
+                .justify_between()
+                .gap(px(sp.xl))
+                .child(
+                    stack(sp.xs)
+                        .child(
+                            Text::new("Dependency graph")
+                                .role(TextRole::Title1)
+                                .heading("graph-title", 1),
+                        )
+                        .child(Text::secondary(
+                            "What uses what. Dashed lines are inferred from code.",
+                        )),
+                )
+                .children(focus.is_some().then(|| {
+                    Button::new("graph-all", "Show everything")
+                        .outline()
+                        .on_click(Studio::link(cx, "graph"))
+                })),
+        )
+        .child(body)
+        .into_any_element()
 }
 
 enum Drag {
@@ -313,7 +349,10 @@ fn node_color(kind: &str, c: &prism_ui::tokens::SemanticColors) -> Hsla {
         "secret" => c.success.base.hsla(),
         "service" => c.warning.base.hsla(),
         "name" => c.text_secondary.hsla(),
-        "provider" => c.danger.base.hsla(),
+        // A hue of its own: `text` would match a name's grey, and blue is a project's.
+        "provider" => prism_ui::tokens::TonalPalette::new(300., 0.12)
+            .tone(58.)
+            .hsla(),
         _ => c.text_tertiary.hsla(),
     }
 }
@@ -350,12 +389,14 @@ impl Render for GraphCanvas {
             "Updating…".to_string()
         } else {
             format!(
-                "Graph with {} nodes and {} links",
-                layout.nodes.len(),
-                layout.edges.len()
+                "{}, {}",
+                ui::plural(layout.nodes.len(), "node"),
+                ui::plural(layout.edges.len(), "link")
             )
         };
+        let radius = cx.prism().tokens().geometry.radius_md;
         let scene = Scene {
+            radius,
             layout,
             colors,
             neighbours,
@@ -466,10 +507,12 @@ impl GraphCanvas {
                     label: &'static str,
                     f: f32,
                     cx: &mut Context<Self>| {
-            IconButton::new(id, icon, label).on_click(cx.listener(move |c, _, _, cx| {
-                c.zoom_by(f);
-                cx.notify();
-            }))
+            IconButton::new(id, icon, label)
+                .small()
+                .on_click(cx.listener(move |c, _, _, cx| {
+                    c.zoom_by(f);
+                    cx.notify();
+                }))
         };
         div()
             .absolute()
@@ -480,12 +523,12 @@ impl GraphCanvas {
             .child(zoom("g-in", IconName::ZoomIn, "Zoom in", 1.25, cx))
             .child(zoom("g-out", IconName::ZoomOut, "Zoom out", 0.8, cx))
             .child(
-                IconButton::new("g-fit", IconName::Maximize, "Fit").on_click(cx.listener(
-                    |c, _, _, cx| {
+                IconButton::new("g-fit", IconName::Maximize, "Fit")
+                    .small()
+                    .on_click(cx.listener(|c, _, _, cx| {
                         c.fitted = false;
                         cx.notify();
-                    },
-                )),
+                    })),
             )
     }
 }
@@ -493,6 +536,8 @@ impl GraphCanvas {
 /// What one frame of the graph paints, captured from the canvas state.
 struct Scene {
     layout: Rc<Layout>,
+    /// The corner of the canvas.
+    radius: f32,
     colors: prism_ui::tokens::SemanticColors,
     /// The hovered or focused node and its neighbours; everything else is dimmed.
     neighbours: Option<HashSet<usize>>,
@@ -533,7 +578,7 @@ impl Scene {
         let c = &self.colors;
         window.paint_quad(quad(
             b,
-            px(12.),
+            px(self.radius),
             c.surface_sunken.hsla(),
             px(if focus_visible { 2. } else { 1. }),
             if focus_visible {
@@ -546,7 +591,7 @@ impl Scene {
         window.with_content_mask(Some(prism_ui::gpui::ContentMask { bounds: b }), |window| {
             self.edges(v, window);
             self.nodes(v, window);
-            self.labels(v, window, cx);
+            self.labels(v, b, window, cx);
         });
     }
 
@@ -607,7 +652,8 @@ impl Scene {
         }
     }
 
-    /// Whether node `i` gets a label at this zoom: projects, references and services, plus
+    /// Whether node `i` gets a label at this zoom: projects, references, services, names and
+    /// providers by zoom, plus
     /// the hovered or focused node's neighbourhood (and only it, while there is one).
     fn labelled(&self, i: usize, zoom: f32) -> bool {
         let n = &self.layout.nodes[i];
@@ -616,16 +662,19 @@ impl Scene {
         }
         match &self.neighbours {
             Some(near) => near.contains(&i),
-            None => {
-                matches!(n.kind.as_str(), "project" | "secret" | "service")
-                    && (zoom > 0.25 || n.kind == "project")
-            }
+            // Names and providers once there is room; overlapping labels give way.
+            None => match n.kind.as_str() {
+                "project" => true,
+                "secret" | "service" => zoom > 0.25,
+                "name" | "provider" => zoom > 0.5,
+                _ => false,
+            },
         }
     }
 
     /// Greedy: a label that would overlap one already drawn is skipped, except the hovered
     /// or focused node's own, which are placed first.
-    fn labels(&self, v: View, window: &mut Window, cx: &mut App) {
+    fn labels(&self, v: View, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let l = &self.layout;
         let mut order: Vec<usize> = (0..l.nodes.len()).collect();
         order.sort_by_key(|i| {
@@ -635,7 +684,15 @@ impl Scene {
                 l.nodes[*i].kind != "project",
             )
         });
-        let mut taken: Vec<(f32, f32, f32, f32)> = vec![];
+        // Every dot is taken first, so a label never covers another node.
+        let mut taken: Vec<(f32, f32, f32, f32)> = (0..l.nodes.len())
+            .map(|i| {
+                let r = if l.nodes[i].kind == "project" { 9. } else { 6. } * v.zoom.clamp(0.6, 1.6);
+                let p = v.at(l.pos[i]);
+                let (x, y) = (f32::from(p.x), f32::from(p.y));
+                (x - r, y - r, x + r, y + r)
+            })
+            .collect();
         for i in order.into_iter().filter(|i| self.labelled(*i, v.zoom)) {
             let text: SharedString = l.nodes[i].label.clone().into();
             let color = if Some(i) == self.hover {
@@ -653,8 +710,15 @@ impl Scene {
             };
             let line = window.text_system().shape_line(text, px(11.), &[run], None);
             let p = v.at(l.pos[i]);
-            let (x, y) = (f32::from(p.x) + 12., f32::from(p.y) - 7.);
-            let rect = (x, y, x + f32::from(line.width), y + 14.);
+            let width = f32::from(line.width);
+            // On the left of its node where the right edge would cut it.
+            let x = if f32::from(p.x) + 16. + width > f32::from(b.right()) {
+                f32::from(p.x) - 12. - width
+            } else {
+                f32::from(p.x) + 12.
+            };
+            let y = f32::from(p.y) - 7.;
+            let rect = (x, y, x + width, y + 14.);
             let must = Some(i) == self.hover || Some(i) == self.focused;
             let overlaps = |t: &(f32, f32, f32, f32)| {
                 rect.0 < t.2 && t.0 < rect.2 && rect.1 < t.3 && t.1 < rect.3
