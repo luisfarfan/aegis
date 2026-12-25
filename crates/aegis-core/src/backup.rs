@@ -512,6 +512,10 @@ fn build_home(
         "UPDATE run_profiles SET revoked_at=?1 WHERE revoked_at IS NULL",
         [&now],
     )?;
+    let revoked_project_grants = reg.conn.execute(
+        "UPDATE project_grants SET revoked_at=?1 WHERE revoked_at IS NULL",
+        [&now],
+    )?;
     let suspended_devices = reg.conn.execute(
         "UPDATE devices SET revoked_at=?1 WHERE revoked_at IS NULL",
         [&now],
@@ -538,7 +542,7 @@ fn build_home(
         "ok",
         serde_json::json!({"backup_created_at": manifest.created_at, "format": manifest.format,
             "revoked_sessions": revoked_sessions, "expired_requests": expired_requests,
-            "revoked_profiles": revoked_profiles, "suspended_devices": suspended_devices,
+            "revoked_profiles": revoked_profiles, "revoked_project_grants": revoked_project_grants, "suspended_devices": suspended_devices,
             "revoked_owner_keys": revoked_owner_keys, "dropped_schema_objects": planted}),
     );
     // ---- verify: the fingerprint key and every version of every vault secret

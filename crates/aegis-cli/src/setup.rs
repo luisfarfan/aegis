@@ -2,8 +2,9 @@
 //! (docs/isolation.md, docs/agent-integration.md).
 //!
 //! None of this adds a privilege. `isolation` runs the setup script the release already
-//! ships, `admin` is `sudo -u <custodian> aegis …` spelled once, and `client` creates a
-//! session the way `aegis session create` does and points the agent client at it.
+//! ships, `admin` is `sudo -u <custodian> aegis …` spelled once, and `client` asks for a
+//! session over the owner plane (Touch ID), or with `aegis session renew` as the vault's
+//! user where there is none, and points the agent client at it.
 
 use crate::cli::{ClientCmd, IsolationCmd};
 use aegis_core::Result;
@@ -42,6 +43,25 @@ pub const LAYOUT: Layout = Layout {
 };
 
 const MCP_NAME: &str = "aegis";
+
+/// Where to go from a command that needs a vault, on a machine whose vault is the
+/// custodian's.
+pub const ISOLATED_HINT: &str = "the owner uses `aegis owner <command>` or Studio (Touch ID), or `aegis admin <command>` (sudo); an agent uses `aegis run -- <command>` and the MCP tools (docs/isolation.md)";
+
+/// The vault of this machine is a custodian's, and no other home was named.
+pub fn isolated(explicit_home: bool) -> bool {
+    !explicit_home && Path::new(LAYOUT.socket).exists()
+}
+
+/// The answer of a gateway or an owner plane to a request of a later version.
+pub fn is_unknown_request(message: &str) -> bool {
+    message.contains("not a valid gateway request") || message.contains("not a valid owner request")
+}
+
+pub fn old_gateway() -> Error {
+    Error::unsupported("the gateway is older than this aegis and cannot do this yet")
+        .with_hint("the owner runs `sudo aegis isolation refresh --apply`")
+}
 
 pub(crate) fn exe() -> Result<PathBuf> {
     std::env::current_exe()
@@ -276,7 +296,7 @@ enum Mode {
 }
 
 fn mode(home: &Path, explicit_home: bool) -> Mode {
-    if !explicit_home && Path::new(LAYOUT.socket).exists() {
+    if isolated(explicit_home) {
         Mode::Isolated
     } else {
         Mode::Local {
@@ -400,18 +420,11 @@ impl Admin {
     }
 
     fn revoke_active(&self, name: &str) -> Result<usize> {
-        let list = self.json(&["session", "list"])?;
-        let mut n = 0;
-        for s in list.as_array().into_iter().flatten() {
-            if s["principal"] == name
-                && s["status"] == "active"
-                && let Some(id) = s["id"].as_str()
-            {
-                self.json(&["session", "revoke", id])?;
-                n += 1;
-            }
+        let ids = active_sessions(&self.json(&["session", "list"])?, name);
+        for id in &ids {
+            self.json(&["session", "revoke", id])?;
         }
-        Ok(n)
+        Ok(ids.len())
     }
 }
 
@@ -439,33 +452,89 @@ fn write_token(dir: &Path, name: &str, token: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// A new session for `name`, its token in the client's token file. Earlier sessions of the
-/// same client are revoked first: one live session per client.
-fn issue(admin: &Admin, dir: &Path, name: &str, ttl: &str) -> Result<Value> {
-    admin.revoke_active(name)?;
-    let created = admin.json(&[
-        "session",
-        "create",
-        "--agent",
-        name,
-        "--ttl",
-        ttl,
-        "--note",
-        "aegis client",
-    ])?;
-    let token = Zeroizing::new(
-        created["token"]
-            .as_str()
-            .ok_or_else(|| Error::internal("no token in the new session"))?
-            .to_string(),
-    );
-    let file = write_token(dir, name, &token)?;
-    Ok(json!({
-        "client": name,
-        "session": created["session"]["id"],
-        "expires_at": created["session"]["expires_at"],
-        "token_file": file,
-    }))
+/// A session for each client, its token in the client's file: a new one, or the one it had
+/// with a new token and the same approvals. One confirmation for all of them: Touch ID where
+/// there is an owner plane, else sudo (separate-user) or nothing (this user's own vault).
+fn issue(admin: &Admin, dir: &Path, names: &[String], ttl: &str) -> Result<Vec<Value>> {
+    let plane = match admin.mode {
+        Mode::Isolated => crate::owner_cmd::client_if_enrolled()?,
+        Mode::Local { .. } => None,
+    };
+    let mut made = match plane {
+        Some(c) => c
+            .call(
+                aegis_core::owner_api::Req::ClientIssue {
+                    clients: names.to_vec(),
+                    ttl_secs: aegis_core::policy::parse_duration(ttl)?,
+                },
+                &crate::owner_cmd::sign,
+            )
+            .map_err(crate::owner_cmd::plane_err)?,
+        None => {
+            let mut a = vec!["session", "renew", "--ttl", ttl];
+            for n in names {
+                a.extend(["--agent", n]);
+            }
+            admin.json(&a).map_err(|e| match admin.mode {
+                Mode::Isolated => e.with_hint(
+                    "if the custodian's aegis is older than this one: sudo aegis isolation refresh --apply",
+                ),
+                Mode::Local { .. } => e,
+            })?
+        }
+    };
+    let mut out = vec![];
+    for v in made.as_array_mut().into_iter().flatten() {
+        let Some(Value::String(token)) = v.get_mut("token").map(Value::take) else {
+            return Err(Error::internal("no token in the new session"));
+        };
+        let token = Zeroizing::new(token);
+        let name = v["client"].as_str().unwrap_or_default().to_string();
+        // The name becomes a file name: only one this command asked for.
+        if !names.contains(&name) {
+            return Err(Error::internal("a session for another client was returned"));
+        }
+        out.push(json!({
+            "client": name,
+            "session": v["session"],
+            "expires_at": v["expires_at"],
+            "renewed": v["renewed"],
+            "token_file": write_token(dir, &name, &token)?,
+        }));
+    }
+    if out.len() != names.len() {
+        return Err(Error::internal("a client did not get its session"));
+    }
+    Ok(out)
+}
+
+/// Revoke every live session of a client.
+fn revoke(admin: &Admin, name: &str) -> Result<()> {
+    use aegis_core::owner_api::Req;
+    let plane = match admin.mode {
+        Mode::Isolated => crate::owner_cmd::client_if_enrolled()?,
+        Mode::Local { .. } => None,
+    };
+    let Some(c) = plane else {
+        return admin.revoke_active(name).map(|_| ());
+    };
+    let call = |r| {
+        c.call(r, &crate::owner_cmd::sign)
+            .map_err(crate::owner_cmd::plane_err)
+    };
+    for id in active_sessions(&call(Req::Sessions {})?, name) {
+        call(Req::SessionRevoke { id })?;
+    }
+    Ok(())
+}
+
+fn active_sessions(list: &Value, name: &str) -> Vec<String> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["principal"] == name && s["status"] == "active")
+        .filter_map(|s| s["id"].as_str().map(str::to_string))
+        .collect()
 }
 
 fn register(name: &str, mcp: &[OsString]) -> &'static str {
@@ -493,7 +562,7 @@ fn register(name: &str, mcp: &[OsString]) -> &'static str {
     }
 }
 
-fn token_clients(dir: &Path) -> Vec<String> {
+pub(crate) fn token_clients(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -549,7 +618,7 @@ pub fn cmd_client(json: bool, home: &Path, explicit_home: bool, c: ClientCmd) ->
             no_register,
         } => {
             valid_name(&name)?;
-            let mut v = issue(&admin, &dir, &name, &ttl)?;
+            let mut v = issue(&admin, &dir, std::slice::from_ref(&name), &ttl)?.remove(0);
             if !no_register {
                 let file = dir.join(format!("{name}.token"));
                 v["mcp"] = json!(register(
@@ -567,13 +636,11 @@ pub fn cmd_client(json: bool, home: &Path, explicit_home: bool, c: ClientCmd) ->
                         .with_hint("aegis client add claude-code"),
                 );
             }
-            for name in names {
-                done.push(issue(&admin, &dir, &name, &ttl)?);
-            }
+            done = issue(&admin, &dir, &names, &ttl)?;
         }
         ClientCmd::Remove { name } => {
             valid_name(&name)?;
-            admin.revoke_active(&name)?;
+            revoke(&admin, &name)?;
             let file = dir.join(format!("{name}.token"));
             match std::fs::remove_file(&file) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {

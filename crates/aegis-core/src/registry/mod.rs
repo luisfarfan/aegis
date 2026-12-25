@@ -75,7 +75,16 @@ CREATE TABLE owner_sessions(
   created_at TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT);
 "#;
 
-pub const SCHEMA_VERSION: i64 = 4;
+/// Unreleased (ADR 0024): sessions renewed in place, and projects whose development values
+/// the owner lets agents use.
+const SCHEMA_V5: &str = r#"
+ALTER TABLE sessions ADD COLUMN renewed_at TEXT;
+CREATE TABLE project_grants(
+  project TEXT NOT NULL, environment TEXT NOT NULL, granted_at TEXT NOT NULL, granted_by TEXT NOT NULL,
+  revoked_at TEXT, PRIMARY KEY(project, environment));
+"#;
+
+pub const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -297,6 +306,12 @@ impl Registry {
             tx.execute("UPDATE meta SET value='4' WHERE key='schema_version'", [])?;
             tx.commit()?;
         }
+        if version < 5 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(SCHEMA_V5)?;
+            tx.execute("UPDATE meta SET value='5' WHERE key='schema_version'", [])?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -457,7 +472,7 @@ mod tests {
     #[test]
     fn migrates_in_memory() {
         let r = Registry::in_memory().unwrap();
-        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("4"));
+        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("5"));
         assert!(r.local_machine().unwrap() > 0);
     }
     #[test]
@@ -466,7 +481,7 @@ mod tests {
         let p = t.path().join("r.db");
         drop(Registry::open_path(&p, false).unwrap());
         let r = Registry::open_path(&p, false).unwrap();
-        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("4"));
+        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("5"));
     }
     #[test]
     fn migrates_a_v1_database() {
@@ -482,7 +497,7 @@ mod tests {
             .unwrap();
         }
         let r = Registry::open_path(&p, false).unwrap();
-        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("4"));
+        assert_eq!(r.meta_get("schema_version").unwrap().as_deref(), Some("5"));
         r.conn
             .execute("SELECT expires_at, target_sha256 FROM access_requests", [])
             .ok();
@@ -495,5 +510,9 @@ mod tests {
             .unwrap();
         r.conn.prepare("SELECT keys FROM generated_files").unwrap();
         r.conn.prepare("SELECT public_key FROM owner_keys").unwrap();
+        r.conn.prepare("SELECT renewed_at FROM sessions").unwrap();
+        r.conn
+            .prepare("SELECT revoked_at FROM project_grants")
+            .unwrap();
     }
 }
