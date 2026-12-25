@@ -4,9 +4,9 @@
 //! unknown fields fail to deserialize before any code runs.
 //!
 //! Invariants:
-//! * Only `SecretValue` and `ProfileRun` return values, and only to the owner: locally (same
-//!   user, no boundary) or over the owner plane after a presence signature bound to that
-//!   request.
+//! * Only `SecretValue` and `ProfileRun` return values, and only `ClientIssue` returns
+//!   session tokens, and only to the owner: locally (same user, no boundary) or over the
+//!   owner plane after a presence signature bound to that request.
 //! * Operations that widen access go through `crate::admin`, which refuses them in an
 //!   agent environment and audits them with the caller's `via`.
 
@@ -163,6 +163,25 @@ pub enum Req {
     ProfileRevoke {
         id: String,
     },
+    /// Create or renew the sessions of agent clients; returns their tokens, which the
+    /// owner's CLI writes to private files (`aegis client add|renew`).
+    ClientIssue {
+        clients: Vec<String>,
+        ttl_secs: i64,
+    },
+    /// Let agents run commands with a project's development values (ADR 0024), sharing with
+    /// it the other namespaces it uses.
+    ProjectAllow {
+        project: String,
+        environment: String,
+        #[serde(default)]
+        namespaces: Vec<String>,
+    },
+    ProjectDisallow {
+        project: String,
+        environment: Option<String>,
+    },
+    ProjectGrants {},
     PolicyApply {
         path: String,
     },
@@ -181,6 +200,14 @@ pub enum Req {
         secret_type: Option<String>,
         value_b64: String,
         description: Option<String>,
+    },
+    /// Store several values with one confirmation (`aegis owner fill`). With `allow_all`,
+    /// the same confirmation lets agents use every project's values in that environment
+    /// (`aegis owner setup`).
+    SecretFill {
+        items: Vec<FillItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allow_all: Option<String>,
     },
     SecretRollback {
         reference: String,
@@ -235,6 +262,29 @@ pub enum Req {
     },
 }
 
+/// How many values one `SecretFill` stores at most.
+pub const MAX_FILL: usize = 1024;
+
+/// One value of `SecretFill`, base64-encoded.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FillItem {
+    pub reference: String,
+    pub value_b64: String,
+}
+
+impl FillItem {
+    pub fn new(reference: &str, value: &crate::secret::SecretValue) -> Self {
+        FillItem {
+            reference: reference.into(),
+            value_b64: base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                value.expose(),
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ValuePurpose {
@@ -259,6 +309,9 @@ impl Req {
             Req::SecretValue { .. }
             | Req::ProfileRun { .. }
             | Req::SecretPut { .. }
+            | Req::SecretFill { .. }
+            | Req::ClientIssue { .. }
+            | Req::ProjectAllow { .. }
             | Req::SecretRollback { .. }
             | Req::SecretDelete { .. }
             | Req::Import { .. }
@@ -296,6 +349,47 @@ impl Req {
                 environment,
             } => format!("Run {project}/{profile} ({environment}) with its values"),
             Req::SecretPut { reference, .. } => format!("Store a new value for {reference}"),
+            Req::SecretFill { items, allow_all } => {
+                let allow = match allow_all {
+                    Some(env) => {
+                        format!("Let agents use the {env} values of every project, and store")
+                    }
+                    None => "Store".into(),
+                };
+                format!(
+                    "{allow} {} new value{}: {}",
+                    items.len(),
+                    if items.len() == 1 { "" } else { "s" },
+                    some_of(items.iter().map(|i| i.reference.as_str()))
+                )
+            }
+            Req::ClientIssue { clients, ttl_secs } => format!(
+                "Renew the AEGIS session of {} for {}",
+                some_of(clients.iter().map(String::as_str)),
+                span(*ttl_secs)
+            ),
+            Req::ProjectAllow {
+                project,
+                environment,
+                ..
+            } if project == crate::grants::ALL_PROJECTS => {
+                format!("Let agents use the {environment} values of every project")
+            }
+            Req::ProjectAllow {
+                project,
+                environment,
+                namespaces,
+            } => format!(
+                "Let agents use the {environment} values of {project}{}",
+                if namespaces.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        ", and share {} with it",
+                        some_of(namespaces.iter().map(String::as_str))
+                    )
+                }
+            ),
             Req::SecretRollback { reference, to } => format!("Restore version {to} of {reference}"),
             Req::SecretDelete { reference, .. } => format!("Delete {reference}"),
             Req::Import {
@@ -363,6 +457,35 @@ impl Req {
             ),
         }
     }
+}
+
+/// The first few of a list, for a confirmation prompt that must stay readable. The
+/// signature covers the whole request, not this text.
+fn some_of<'a>(it: impl Iterator<Item = &'a str>) -> String {
+    let all: Vec<&str> = it.collect();
+    match all.len() {
+        0..=4 => all.join(", "),
+        n => format!("{} and {} more", all[..3].join(", "), n - 3),
+    }
+}
+
+fn span(secs: i64) -> String {
+    match secs {
+        s if s >= 86400 && s % 86400 == 0 => format!("{} days", s / 86400),
+        s if s >= 3600 && s % 3600 == 0 => format!("{} hours", s / 3600),
+        s => format!("{} minutes", s / 60),
+    }
+}
+
+fn decode_value(value_b64: &str) -> Result<crate::secret::SecretValue, String> {
+    let bytes = zeroize::Zeroizing::new(
+        base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            value_b64.as_bytes(),
+        )
+        .map_err(|_| "the value is not valid base64".to_string())?,
+    );
+    Ok(crate::secret::SecretValue::new(bytes.to_vec()))
 }
 
 fn scan_progress() -> &'static ScanProgress {
@@ -598,14 +721,50 @@ pub fn dispatch(home: &AegisHome, req: Req, via: Via) -> R {
                 Some(t) => Some(crate::secret_type::SecretType::parse(t).ok_or_else(|| format!("unknown type '{t}'"))?),
                 None => None,
             };
-            let bytes = zeroize::Zeroizing::new(
-                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, value_b64.as_bytes())
-                    .map_err(|_| "the value is not valid base64".to_string())?,
-            );
-            let value = crate::secret::SecretValue::new(bytes.to_vec());
+            let value = decode_value(&value_b64)?;
             to(admin::put_secret(r, &Vault::unlock(home).map_err(|e| e.message)?, &reference, &value, ty, description.as_deref(), via)
                 .map(|(view, version)| json!({"ref": view.reference, "version": version, "type": view.secret_type})))
         }
+        Req::SecretFill { items, allow_all } => {
+            if items.is_empty() || items.len() > MAX_FILL {
+                return Err(format!("give between 1 and {MAX_FILL} values"));
+            }
+            // Decode and check every item first, so a bad one stores nothing.
+            let mut values = vec![];
+            for i in &items {
+                let r = crate::manifest::normalize_ref(&i.reference).map_err(|e| e.message)?;
+                let v = decode_value(&i.value_b64)?;
+                if v.expose().is_empty() {
+                    return Err(format!("the value for {r} is empty"));
+                }
+                values.push((r, v));
+            }
+            let vault = Vault::unlock(home).map_err(|e| e.message)?;
+            // First, because it refuses an environment agents may not have.
+            if let Some(env) = &allow_all {
+                admin::allow_project(r, crate::grants::ALL_PROJECTS, env, &[], via).map_err(|e| e.message)?;
+            }
+            let mut stored = vec![];
+            for (r, v) in &values {
+                let (view, version) = admin::put_secret(&reg, &vault, r, v, None, None, via)
+                    .map_err(|e| format!("{r}: {} ({} of {} values stored)", e.message, stored.len(), values.len()))?;
+                stored.push(json!({"ref": view.reference, "version": version, "type": view.secret_type}));
+            }
+            Ok(json!({"stored": stored, "allowed_all": allow_all.is_some()}))
+        }
+        Req::ClientIssue { clients, ttl_secs } => to(admin::issue_clients(r, &clients, ttl_secs, via).map(|l| {
+            l.into_iter()
+                .map(|(i, renewed)| json!({"client": i.session.principal, "session": i.session.id, "expires_at": i.session.expires_at, "renewed": renewed, "token": i.token.as_str()}))
+                .collect::<Vec<_>>()
+        })),
+        Req::ProjectAllow { project, environment, namespaces } => {
+            to(admin::allow_project(r, &project, &environment, &namespaces, via)
+                .map(|_| json!({"project": project, "environment": crate::registry::model::normalize_env(&environment), "shared": namespaces})))
+        }
+        Req::ProjectDisallow { project, environment } => {
+            to(admin::disallow_project(r, &project, env_opt(&environment), via).map(|n| json!({"project": project, "revoked": n})))
+        }
+        Req::ProjectGrants {} => to(crate::grants::allowed_projects(r)),
         Req::SecretRollback { reference, to: n } => {
             let v = Vault::unlock(home).map_err(|e| e.message)?;
             to(admin::rollback_secret(r, &v, &reference, n, via).map(|(view, version)| json!({"ref": view.reference, "version": version, "restored": n})))

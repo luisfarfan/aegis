@@ -197,7 +197,12 @@ fn version_json_reports_the_registry_schema() {
 #[test]
 fn check_reports_method_and_caches() {
     let fx = fx();
-    release(&fx, "99.0.0", Some(4), false);
+    release(
+        &fx,
+        "99.0.0",
+        Some(aegis_core::registry::SCHEMA_VERSION),
+        false,
+    );
     let o = fx.aegis(&["--json", "self", "check"]);
     assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
@@ -235,7 +240,12 @@ fn standalone_update_swaps_the_link_and_never_touches_aegis_home() {
     let fx = fx();
     init_vault(&fx);
     let before = snapshot(&fx.p("vault-home"));
-    release(&fx, "99.0.0", Some(4), false);
+    release(
+        &fx,
+        "99.0.0",
+        Some(aegis_core::registry::SCHEMA_VERSION),
+        false,
+    );
 
     let o = fx.aegis(&["self", "update", "--dry-run"]);
     assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
@@ -294,7 +304,12 @@ fn standalone_update_swaps_the_link_and_never_touches_aegis_home() {
 #[test]
 fn a_corrupt_checksum_is_refused() {
     let fx = fx();
-    release(&fx, "99.0.0", Some(4), true);
+    release(
+        &fx,
+        "99.0.0",
+        Some(aegis_core::registry::SCHEMA_VERSION),
+        true,
+    );
     let o = fx.aegis(&["--json", "self", "update", "--yes"]);
     assert_eq!(code(&o), 8, "{}", String::from_utf8_lossy(&o.stderr));
     assert!(String::from_utf8_lossy(&o.stderr).contains("does not match SHA256SUMS"));
@@ -336,7 +351,12 @@ fn update_waits_while_the_home_is_locked() {
     use std::os::unix::io::AsRawFd;
     let fx = fx();
     init_vault(&fx);
-    release(&fx, "99.0.0", Some(4), false);
+    release(
+        &fx,
+        "99.0.0",
+        Some(aegis_core::registry::SCHEMA_VERSION),
+        false,
+    );
     let f = std::fs::File::open(fx.p("vault-home/.lock")).unwrap();
     // SAFETY: valid fd, held for the duration of the call below.
     assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) }, 0);
@@ -350,7 +370,12 @@ fn update_waits_while_the_home_is_locked() {
 #[test]
 fn agents_cannot_swap_the_binary() {
     let fx = fx();
-    release(&fx, "99.0.0", Some(4), false);
+    release(
+        &fx,
+        "99.0.0",
+        Some(aegis_core::registry::SCHEMA_VERSION),
+        false,
+    );
     let o = fx.run(
         &fx.real(),
         &["self", "update", "--yes"],
@@ -370,7 +395,12 @@ fn agents_cannot_swap_the_binary() {
 #[test]
 fn an_unknown_install_gets_instructions_not_changes() {
     let fx = fx();
-    release(&fx, "99.0.0", Some(4), false);
+    release(
+        &fx,
+        "99.0.0",
+        Some(aegis_core::registry::SCHEMA_VERSION),
+        false,
+    );
     // the build output itself: target/debug/aegis is no known layout
     let dev = assert_cmd::cargo::cargo_bin("aegis");
     let o = fx.run(&dev, &["--json", "self", "update"], &[]);
@@ -418,9 +448,19 @@ fn doctor_has_an_installation_section() {
 #[test]
 fn rollback_refuses_a_previous_version_that_changed() {
     let fx = fx();
-    release(&fx, "99.0.0", Some(4), false);
+    release(
+        &fx,
+        "99.0.0",
+        Some(aegis_core::registry::SCHEMA_VERSION),
+        false,
+    );
     assert_eq!(code(&fx.aegis(&["self", "update", "--yes"])), 0);
-    release(&fx, "98.0.0", Some(4), false);
+    release(
+        &fx,
+        "98.0.0",
+        Some(aegis_core::registry::SCHEMA_VERSION),
+        false,
+    );
     let o = fx.aegis(&["self", "update", "--version", "98.0.0", "--yes"]);
     assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
     // 99.0.0 is the previous version now; change it behind aegis's back
@@ -450,7 +490,11 @@ fn an_archive_whose_top_directory_is_a_symlink_is_refused() {
     let name = format!("aegis-{version}-{}", triple());
     let work = fx.p("work-link");
     std::fs::create_dir_all(work.join("elsewhere")).unwrap();
-    script(&work.join("elsewhere/aegis"), version, Some(4));
+    script(
+        &work.join("elsewhere/aegis"),
+        version,
+        Some(aegis_core::registry::SCHEMA_VERSION),
+    );
     std::os::unix::fs::symlink("elsewhere", work.join(&name)).unwrap();
     let out = fx.p(&format!("rel/v{version}"));
     std::fs::create_dir_all(&out).unwrap();

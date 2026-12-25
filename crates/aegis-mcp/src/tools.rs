@@ -62,11 +62,11 @@ pub fn definitions() -> Value {
          "inputSchema": schema(json!({"project": {"type": "string", "maxLength": 128}, "environment": env}), &["project", "environment"]),
          "annotations": ro()},
         {"name": "secrets_request_access", "title": "Request access",
-         "description": "Ask the human administrator to approve an operation (service.invoke, runtime.inject or secret.describe). Returns a request id; approval happens outside the agent.",
+         "description": "Ask the owner for something. secret.write: a new development secret (give the reference to create; the owner types the value, never you). service.invoke, runtime.inject, secret.describe: approval of an operation the policy allows with approval. Returns a request id; the decision happens outside the agent.",
          "inputSchema": schema(json!({
             "target_kind": {"type": "string", "enum": ["service", "secret"]},
             "target": {"type": "string", "maxLength": 512},
-            "operation": {"type": "string", "enum": ["service.invoke", "runtime.inject", "secret.describe"]},
+            "operation": {"type": "string", "enum": ["service.invoke", "secret.write", "runtime.inject", "secret.describe"]},
             "service_operation": {"type": "string", "maxLength": 64, "description": "For service.invoke: the one service operation you need (approvals are per operation and expire)"},
             "environment": env,
             "reason": {"type": "string", "maxLength": 500}
@@ -232,16 +232,19 @@ impl Ctx<'_> {
 
 pub fn call(server: &Server, name: &str, args: Value) -> Result<Value, String> {
     let reg = Registry::open(&server.home).map_err(|e| e.message)?;
-    let Some(token) = server.token.as_ref() else {
-        let _ = audit::record(
-            &reg,
-            &Actor::unknown(),
-            &format!("mcp.{name}"),
-            None,
-            "denied",
-            json!({"reason": "no session"}),
-        );
-        return Err("no AEGIS session: the administrator must create one with `aegis session create --agent <name>` and set AEGIS_SESSION_TOKEN for this MCP server".into());
+    let token = match server.token() {
+        Ok(t) => t,
+        Err(m) => {
+            let _ = audit::record(
+                &reg,
+                &Actor::unknown(),
+                &format!("mcp.{name}"),
+                None,
+                "denied",
+                json!({"reason": "no session"}),
+            );
+            return Err(m);
+        }
     };
     if !server.isolated
         && aegis_core::policy::active(&reg)
@@ -258,7 +261,7 @@ pub fn call(server: &Server, name: &str, args: Value) -> Result<Value, String> {
         );
         return Err("denied: the policy requires separate-user isolation; run the MCP server as `aegis mcp --connect <gateway socket>` from the agent's own OS user (docs/isolation.md)".into());
     }
-    let session = match session::authenticate(&reg, token) {
+    let session = match session::authenticate(&reg, &token) {
         Ok(s) => s,
         Err(e) => {
             let _ = audit::record(
@@ -728,6 +731,11 @@ fn request_access(ctx: &Ctx, a: RequestArgs) -> Result<Value, String> {
     {
         return Err(unavailable());
     }
+    if a.operation != "secret.write"
+        && let Some(why) = never_allowed(ctx, &a, env.as_deref())
+    {
+        return Err(why);
+    }
     let r = session::request_access_for(
         &ctx.reg,
         &ctx.session,
@@ -745,9 +753,84 @@ fn request_access(ctx: &Ctx, a: RequestArgs) -> Result<Value, String> {
             e.message
         }
     })?;
-    Ok(
-        json!({"request": r, "next": format!("ask the administrator to run `aegis access approve {}`", r.id)}),
-    )
+    let next = match (r.status.as_str(), r.operation.as_str()) {
+        ("approved", _) => "already approved: go on".to_string(),
+        (_, "secret.write") => format!(
+            "tell the owner that {} needs a value: they type it with `aegis owner fill` or in AEGIS Studio (Agents). Declare it in the project's aegis.yaml with `aegis bind <VARIABLE> {}`, then use `aegis run -- <command>`",
+            r.target, r.target
+        ),
+        _ => format!(
+            "ask the owner to approve it in AEGIS Studio (Agents) or with `{} {}`",
+            if ctx.server.isolated {
+                "aegis owner approve"
+            } else {
+                "aegis access approve"
+            },
+            r.id
+        ),
+    };
+    Ok(json!({"request": r, "next": next}))
+}
+
+/// Why an approval could not help, if so: the policy has no rule that allows the operation,
+/// with approval or without. A request like that would wait for a human for nothing.
+fn never_allowed(ctx: &Ctx, a: &RequestArgs, env: Option<&str>) -> Option<String> {
+    let service = a.target_kind == "service";
+    let ns = aegis_core::manifest::parse_ref(&a.target)
+        .ok()
+        .map(|r| r.namespace);
+    // A rule may name projects: a secret counts for its own namespace and for the projects
+    // that use it.
+    let mut projects = vec![None];
+    if !service {
+        projects.extend(ns.into_iter().map(Some));
+        projects.extend(ref_projects(ctx, &a.target).into_iter().map(Some));
+    }
+    // A service rule may name the operation or its method; an unknown operation is reported
+    // by the request itself.
+    let method = if service {
+        let m = aegis_core::services::get(&ctx.reg, &a.target).ok()?;
+        Some(
+            m.operations
+                .get(a.service_operation.as_deref()?)?
+                .method
+                .clone(),
+        )
+    } else {
+        None
+    };
+    let mut reason = None;
+    for project in projects {
+        let d = session::authorize(
+            &ctx.reg,
+            &ctx.session,
+            Request {
+                operation: a.operation.clone(),
+                project,
+                environment: env.map(Into::into),
+                service: service.then(|| a.target.clone()),
+                secret: (!service).then(|| a.target.clone()),
+                service_operation: a.service_operation.clone(),
+                method: method.clone(),
+                ..Default::default()
+            },
+        )
+        .ok()?;
+        if d.allowed || d.requires_approval {
+            return None;
+        }
+        if d.rule.is_some() {
+            reason = Some(d.reason);
+        }
+    }
+    Some(match reason {
+        Some(r) => format!("denied: {r}"),
+        None if a.operation == "runtime.inject" => "denied: no approval is needed or possible for this. Use `aegis run -- <command>` in the project; if it says the project is not allowed, the owner runs `aegis owner allow` in it once (development only)".into(),
+        None => format!(
+            "denied: the policy does not allow {} here, so an approval would change nothing; the owner has to change the policy first",
+            a.operation
+        ),
+    })
 }
 
 fn access_status(ctx: &Ctx, a: StatusArgs) -> Result<Value, String> {
@@ -806,7 +889,7 @@ fn services_describe(ctx: &Ctx, name: &str) -> Result<Value, String> {
 }
 
 fn invoke(ctx: &Ctx, a: InvokeArgs) -> Result<Value, String> {
-    let token = ctx.server.token.as_ref().ok_or("no session")?;
+    let token = ctx.server.token()?;
     let req = aegis_gateway::InvokeRequest {
         session_token: token.to_string(),
         service: a.service,

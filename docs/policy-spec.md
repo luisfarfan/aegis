@@ -87,6 +87,11 @@ Session scope is checked **before** the policy. A session created with `--projec
   invalidates its approvals. Approvals expire (`aegis access approve --ttl`, default 1h,
   at most 7d). Approvals from 1.0 have no operation or expiry, and never count.
 
+**Allowed projects.** For `runtime.inject` in development, local or test, a project the owner
+allowed (`aegis owner allow`, ADR 0024) is authorized where the policy is silent. A matching
+`deny` rule still denies, session scope still applies, and so does the `max_session_ttl` of a
+matching allow rule. `max_session_ttl` counts from the last renewal of the session.
+
 ## Validation (on apply)
 
 Apply rejects a policy that:

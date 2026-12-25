@@ -71,7 +71,12 @@ fn aegis(l: &Lab) -> Command {
     for m in MARKERS {
         c.env_remove(m);
     }
-    c.env("AEGIS_HOME", &l.home).env("NO_COLOR", "1");
+    // never this machine's own client tokens or presence key
+    c.env("AEGIS_HOME", &l.home)
+        .env("XDG_CONFIG_HOME", l.home.with_file_name("config"))
+        .env_remove("AEGIS_OWNER_SOCKET")
+        .env_remove("AEGIS_GATEWAY_SOCKET")
+        .env("NO_COLOR", "1");
     c
 }
 
@@ -975,12 +980,12 @@ fn client_add_renew_remove() {
     assert!(v[0].get("mcp").is_none());
     assert_eq!(active().len(), 2);
 
-    // renew: same clients, new sessions, the old tokens stop working
+    // renew: the same sessions (so their approvals stand) with new tokens
     let (v, _, _) = client(&["renew"]);
     assert_eq!(v.as_array().unwrap().len(), 2);
     let renewed = active();
     assert_eq!(renewed.len(), 2);
-    assert!(renewed.iter().all(|(_, id)| first[0].1 != *id));
+    assert!(renewed.contains(&first[0]), "{renewed:?} {first:?}");
     assert_ne!(std::fs::read_to_string(&file).unwrap(), token);
 
     client(&["remove", "claude-code"]);
@@ -1554,4 +1559,195 @@ fn import_mcp_config_and_credential_files() {
         ]
     );
     sweep(&l);
+}
+
+struct Child(std::process::Child);
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The whole path of ADR 0024 as an agent and its owner live it: a project without a
+/// manifest, `project init`, the values, `owner allow`, and `aegis run -- <command>` in the
+/// checkout and in a worktree, with the vault's own user and through a gateway.
+#[test]
+fn an_agent_runs_a_project_with_its_development_values() {
+    let l = lab();
+    ok_json(aegis(&l).args(["init", "--backend", "file"]));
+    let app = l.root.join("shop-api");
+    let agent = |dir: &Path, args: &[&str]| {
+        let out = aegis(&l)
+            .env("CLAUDECODE", "1")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    // no manifest: CI can see it, and the agent is told how to get one
+    let (code, so, _) = agent(&app, &["project", "check"]);
+    assert_eq!(code, 1);
+    assert!(so.contains("PAYMENTS_KEY") && so.contains("aegis project init"));
+    let (code, _, se) = agent(&app, &["run", "--", "true"]);
+    assert_ne!(code, 0);
+    assert!(se.contains("aegis project init"), "{se}");
+    let (code, so, se) = agent(&app, &["project", "init"]);
+    assert_eq!(code, 0, "{se}");
+    assert!(!so.contains(CANARY) && so.contains("aegis owner allow"));
+    let manifest = std::fs::read_to_string(app.join("aegis.yaml")).unwrap();
+    assert!(manifest.contains("aegis://shop-api/development/payments-key"));
+    assert!(!manifest.contains(CANARY));
+    assert_eq!(agent(&app, &["project", "check"]).0, 0);
+    assert_ne!(agent(&app, &["project", "init"]).0, 0, "never overwritten");
+
+    // step by step, each refusal names the next thing to do
+    let show = ["run", "--", "sh", "-c", "printf %s \"$PAYMENTS_KEY\""];
+    let (code, _, se) = agent(&app, &show);
+    assert_eq!(code, 5);
+    assert!(se.contains("aegis client add claude-code"), "{se}");
+    ok_json(aegis(&l).args(["client", "add", "claude-code", "--no-register"]));
+    let (code, _, se) = agent(&app, &show);
+    assert_eq!(code, 5);
+    assert!(se.contains("aegis owner allow shop-api"), "{se}");
+    // the agent cannot allow itself, and production is never allowed
+    assert_eq!(agent(&app, &["owner", "allow", "--yes"]).0, 5);
+    aegis(&l)
+        .args(["owner", "allow", "shop-api", "--env", "production", "--yes"])
+        .assert()
+        .failure();
+    ok_json(
+        aegis(&l)
+            .current_dir(&app)
+            .args(["owner", "allow", "--yes"]),
+    );
+    // nothing is stored: a run goes on without what is optional, and says so
+    let (code, so, se) = agent(&app, &show);
+    assert_eq!((code, so.as_str()), (0, ""), "{se}");
+    assert!(se.contains("without MISSING_TOKEN, PAYMENTS_KEY"), "{se}");
+    // what the project requires stops it
+    let yaml = std::fs::read_to_string(app.join("aegis.yaml")).unwrap();
+    let strict = yaml.replacen(
+        "payments-key\n    required: false",
+        "payments-key\n    required: true",
+        1,
+    );
+    assert_ne!(yaml, strict);
+    std::fs::write(app.join("aegis.yaml"), strict).unwrap();
+    let (code, _, se) = agent(&app, &show);
+    assert_ne!(code, 0);
+    assert!(
+        se.contains("payments-key") && se.contains("aegis owner fill"),
+        "{se}"
+    );
+    // the owner takes what the local .env has: not an agent, and not a production file
+    assert_eq!(
+        agent(&app, &["owner", "fill", "--from", ".env", "--yes"]).0,
+        5
+    );
+    let prod = app.join(".env.production");
+    std::fs::write(&prod, "PAYMENTS_KEY=synthetic-production\n").unwrap();
+    aegis(&l)
+        .current_dir(&app)
+        .args(["owner", "fill", "--from", ".env.production", "--yes"])
+        .assert()
+        .code(5);
+    std::fs::remove_file(&prod).unwrap();
+    let v = ok_json(
+        aegis(&l)
+            .current_dir(&app)
+            .args(["owner", "fill", "--from", ".env", "--yes"]),
+    );
+    assert_eq!(v["stored"].as_array().unwrap().len(), 1, "{v}");
+    aegis(&l)
+        .args([
+            "secret",
+            "put",
+            "aegis://shop-api/development/missing-token",
+        ])
+        .write_stdin("synthetic-missing")
+        .assert()
+        .success();
+    let (code, so, se) = agent(&app, &show);
+    assert_eq!((code, so.as_str()), (0, CANARY), "{se}");
+    let (_, so, _) = agent(&app, &["run", "--dry-run"]);
+    assert!(so.contains("would inject: MISSING_TOKEN, PAYMENTS_KEY") && !so.contains(CANARY));
+
+    // another directory with the same manifest (a worktree) needs nothing else
+    let tree = l.root.join("shop-api-feature");
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::copy(app.join("aegis.yaml"), tree.join("aegis.yaml")).unwrap();
+    assert_eq!(agent(&tree, &show).1, CANARY);
+
+    // through a gateway, as in separate-user mode
+    let sock = l.home.join("t.sock");
+    let _gw = Child(
+        std::process::Command::new(assert_cmd::cargo::cargo_bin("aegis"))
+            .env_clear()
+            .env("AEGIS_HOME", &l.home)
+            .args(["gateway", "serve", "--allow-weak-isolation", "--socket"])
+            .arg(&sock)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    for _ in 0..250 {
+        if sock.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let s = sock.to_str().unwrap();
+    let mut remote = vec!["run", "--connect", s];
+    remote.extend(&show[1..]);
+    let (code, so, se) = agent(&tree, &remote);
+    assert_eq!((code, so.as_str()), (0, CANARY), "{se}");
+
+    // a manifest edited to ask for production gets nothing
+    let prod = "aegis://shop-api/production/payments-key";
+    aegis(&l)
+        .args(["secret", "put", prod])
+        .write_stdin("synthetic-production")
+        .assert()
+        .success();
+    std::fs::write(
+        tree.join("aegis.yaml"),
+        format!("version: 1\nproject: shop-api\nenvironment: development\nconfiguration:\n  PAYMENTS_KEY: {{ref: {prod}}}\n"),
+    )
+    .unwrap();
+    for args in [&remote[..], &show[..]] {
+        let (code, so, se) = agent(&tree, args);
+        assert_ne!(code, 0, "{se}");
+        assert!(!so.contains("synthetic-production"));
+    }
+    ok_json(aegis(&l).args(["owner", "disallow", "shop-api"]));
+    assert_eq!(agent(&app, &show).0, 5);
+    let log = ok_json(aegis(&l).args(["audit", "list"])).to_string();
+    for a in ["project.allow", "project.disallow", "runtime.inject"] {
+        assert!(log.contains(a), "{a}");
+    }
+    sweep(&l);
+}
+
+/// The binding is a line in the project's file: it can be written where there is no vault.
+#[test]
+fn bind_works_without_a_vault_of_ones_own() {
+    let l = lab();
+    let app = l.root.join("shop-api");
+    let out = aegis(&l)
+        .current_dir(&app)
+        .args(["bind", "PAYMENTS_KEY", "aegis://shop/dev/payments"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("was not checked"));
+    let m = std::fs::read_to_string(app.join("aegis.yaml")).unwrap();
+    assert!(m.contains("project: shop-api") && m.contains("aegis://shop/development/payments"));
+    assert!(!l.home.exists(), "no vault was created");
 }

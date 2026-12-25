@@ -39,6 +39,9 @@ pub struct Session {
     pub revoked_at: Option<String>,
     pub created_by: String,
     pub note: Option<String>,
+    /// When the owner last renewed it (same id, new token, later expiry).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renewed_at: Option<String>,
     pub status: String,
 }
 
@@ -86,11 +89,22 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         revoked_at,
         created_by: r.get(7)?,
         note: r.get(8)?,
+        renewed_at: r.get(9)?,
     })
 }
 
 const COLS: &str =
-    "id, kind, principal, scope, created_at, expires_at, revoked_at, created_by, note";
+    "id, kind, principal, scope, created_at, expires_at, revoked_at, created_by, note, renewed_at";
+
+/// What an agent (or its human) reads when a session no longer works: the way back is the
+/// owner's, in one command.
+const RENEW: &str = "ask the owner of this machine to run `aegis client renew`";
+
+/// Agent sessions live at most this long after they are issued or renewed.
+const MAX_AGENT_DAYS: i64 = 30;
+
+/// The note of the one session each agent client has (`aegis client`).
+pub const CLIENT_NOTE: &str = "aegis client";
 
 /// Issue a session. Only humans issue sessions; `kind` must be agent or ci.
 pub fn create(
@@ -121,7 +135,11 @@ pub fn create(
         ));
     }
     // Machine identities (ci, app) may live up to 90 days; agent sessions up to 30.
-    let max_days = if kind == PrincipalKind::Agent { 30 } else { 90 };
+    let max_days = if kind == PrincipalKind::Agent {
+        MAX_AGENT_DAYS
+    } else {
+        90
+    };
     if !(60..=max_days * 86400).contains(&ttl_secs) {
         return Err(Error::invalid(format!(
             "session TTL must be between 1 minute and {max_days} days"
@@ -147,6 +165,102 @@ pub fn create(
         session: get(reg, &id)?,
         token,
     })
+}
+
+/// The session of an agent client (`aegis client add` / `renew`), with a new token.
+///
+/// A live or expired client session is renewed **in place**: same id, same scope, so the
+/// approvals granted to it still count until they expire; the old token stops working in the
+/// same write. A revoked session is never brought back: a new one is created. Other active
+/// sessions of the same agent are revoked, so each client has one.
+pub fn issue_client(
+    reg: &Registry,
+    principal: &str,
+    ttl_secs: i64,
+    by: &str,
+) -> Result<(IssuedSession, bool)> {
+    reg.atomic(|| {
+        let current: Option<String> = reg
+            .conn
+            .query_row(
+                "SELECT id FROM sessions WHERE kind='agent' AND principal=?1 AND note=?2
+                 AND revoked_at IS NULL ORDER BY COALESCE(renewed_at, created_at) DESC, rowid DESC LIMIT 1",
+                [principal, CLIENT_NOTE],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let (issued, renewed) = match current {
+            Some(id) => {
+                if !(60..=MAX_AGENT_DAYS * 86400).contains(&ttl_secs) {
+                    return Err(Error::invalid(format!(
+                        "session TTL must be between 1 minute and {MAX_AGENT_DAYS} days"
+                    )));
+                }
+                let token = new_token();
+                let now = crate::paths::now();
+                reg.conn.execute(
+                    "UPDATE sessions SET token_hash=?1, expires_at=?2, renewed_at=?3 WHERE id=?4",
+                    params![
+                        sha256_hex(token.as_bytes()),
+                        crate::paths::fmt_ts(now + time::Duration::seconds(ttl_secs)),
+                        crate::paths::fmt_ts(now),
+                        id
+                    ],
+                )?;
+                let session = get(reg, &id)?;
+                (IssuedSession { session, token }, true)
+            }
+            None => (
+                create(
+                    reg,
+                    PrincipalKind::Agent,
+                    principal,
+                    ttl_secs,
+                    Scope::default(),
+                    by,
+                    Some(CLIENT_NOTE),
+                )?,
+                false,
+            ),
+        };
+        reg.conn.execute(
+            "UPDATE sessions SET revoked_at=?1 WHERE kind='agent' AND principal=?2 AND id<>?3 AND revoked_at IS NULL",
+            params![crate::paths::now_rfc3339(), principal, issued.session.id],
+        )?;
+        Ok((issued, renewed))
+    })
+}
+
+/// Read a token file. Another user able to read it could act as this agent, so a file with
+/// group or world permissions is refused. Read on every use: a renewal replaces the file
+/// while long-running programs (`aegis mcp`) keep going.
+pub fn read_token_file(path: &std::path::Path) -> Result<Zeroizing<String>> {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let mut f = std::fs::File::open(path).map_err(|e| {
+        let missing = e.kind() == std::io::ErrorKind::NotFound;
+        let e = crate::error::io_ctx(e, "cannot read", path);
+        if missing {
+            Error::denied(format!("no AEGIS session token at {}", path.display()))
+                .with_hint("the owner of this machine creates it with `aegis client add <client>`")
+        } else {
+            e
+        }
+    })?;
+    let mode = f.metadata()?.permissions().mode();
+    if mode & 0o077 != 0 {
+        return Err(Error::invalid(format!(
+            "{} is readable by other users (mode {:o}); run `chmod 600` on it",
+            path.display(),
+            mode & 0o777
+        )));
+    }
+    let mut s = Zeroizing::new(String::new());
+    f.by_ref()
+        .take(4096)
+        .read_to_string(&mut s)
+        .map_err(|e| crate::error::io_ctx(e, "cannot read", path))?;
+    Ok(Zeroizing::new(s.trim().to_string()))
 }
 
 pub fn get(reg: &Registry, id: &str) -> Result<Session> {
@@ -194,11 +308,17 @@ pub fn authenticate(reg: &Registry, token: &str) -> Result<Session> {
             row,
         )
         .optional()?
-        .ok_or_else(|| Error::denied("invalid session token"))?;
+        .ok_or_else(|| Error::denied(format!("invalid session token; {RENEW}")))?;
     match s.status.as_str() {
         "active" => Ok(s),
-        "revoked" => Err(Error::denied(format!("session {} has been revoked", s.id))),
-        _ => Err(Error::denied(format!("session {} has expired", s.id))),
+        "revoked" => Err(Error::denied(format!(
+            "session {} has been revoked; {RENEW}",
+            s.id
+        ))),
+        _ => Err(Error::denied(format!(
+            "session {} has expired; {RENEW}",
+            s.id
+        ))),
     }
 }
 
@@ -251,15 +371,9 @@ pub fn authorize(reg: &Registry, s: &Session, mut req: Request) -> Result<Decisi
     if !d.allowed {
         return Ok(d);
     }
-    if let Some(max) = d.max_session_ttl_secs
-        && let Some(created) = crate::paths::parse_ts(&s.created_at)
-        && crate::paths::now() > created + time::Duration::seconds(max)
-    {
+    if let Some(reason) = ttl_exceeded(s, &d) {
         d.allowed = false;
-        d.reason = format!(
-            "session exceeds the maximum TTL allowed by rule '{}'",
-            d.rule.clone().unwrap_or_default()
-        );
+        d.reason = reason;
         return Ok(d);
     }
     if d.requires_approval && req.operation != "access.request" && req.operation != "inventory.read"
@@ -294,15 +408,51 @@ pub fn authorize(reg: &Registry, s: &Session, mut req: Request) -> Result<Decisi
             .optional()?;
         if approved.is_none() {
             d.allowed = false;
-            d.reason = "human approval required: call request_access, then ask the administrator to run `aegis access approve`".into();
+            d.reason = "human approval required: call secrets_request_access, then ask the owner of this machine to approve it in AEGIS Studio or with `aegis owner approve <id>`".into();
         }
     }
     Ok(d)
 }
 
+/// Authorize something the owner granted by name (a development grant, ADR 0024): the
+/// session's scope and the policy's `deny` rules still apply. An allow rule is not needed,
+/// because the grant is the owner's decision about exactly this; a policy TTL cap that
+/// matches applies as always.
+pub fn authorize_granted(reg: &Registry, s: &Session, mut req: Request) -> Result<()> {
+    req.principal_kind = Some(s.kind);
+    req.principal = s.principal.clone();
+    if s.kind == PrincipalKind::Unknown {
+        return Err(Error::denied("unknown principal"));
+    }
+    if !scope_allows(&s.scope, &req) {
+        return Err(Error::denied("outside the session scope"));
+    }
+    let d = policy::active(reg)?.evaluate(&req);
+    if !d.allowed && d.rule.is_some() {
+        return Err(Error::denied(d.reason));
+    }
+    if let Some(reason) = ttl_exceeded(s, &d) {
+        return Err(Error::denied(reason));
+    }
+    Ok(())
+}
+
+/// Why the session is too old for the rule that matched, if it is. A renewal is the owner
+/// deciding again, so the cap counts from the last one.
+fn ttl_exceeded(s: &Session, d: &Decision) -> Option<String> {
+    let max = d.max_session_ttl_secs?;
+    let issued = crate::paths::parse_ts(s.renewed_at.as_deref().unwrap_or(&s.created_at))?;
+    (crate::paths::now() > issued + time::Duration::seconds(max)).then(|| {
+        format!(
+            "session exceeds the maximum TTL allowed by rule '{}'; {RENEW}",
+            d.rule.clone().unwrap_or_default()
+        )
+    })
+}
+
 // ---------------------------------------------------------------- access requests
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccessRequest {
     pub id: String,
     pub session_id: String,
@@ -373,6 +523,24 @@ pub fn request_access_for(
     if target.is_empty() || target.len() > 256 {
         return Err(Error::invalid("invalid target"));
     }
+    // An agent prepares a secret it needs: the reference and why, never a value. The owner
+    // types the value, which is what fulfils the request (`fulfil_value_requests`).
+    let normalized;
+    let (target, environment) = if operation == "secret.write" {
+        let r = crate::manifest::parse_ref(target)?;
+        if target_kind != "secret"
+            || !crate::grants::GRANTABLE_ENVIRONMENTS.contains(&r.environment.as_str())
+        {
+            return Err(Error::denied(format!(
+                "agents can only ask for new {} secrets",
+                crate::grants::GRANTABLE_ENVIRONMENTS.join(", ")
+            )));
+        }
+        normalized = (r.to_uri(), r.environment);
+        (normalized.0.as_str(), Some(normalized.1.as_str()))
+    } else {
+        (target, environment)
+    };
     let reason = reason.map(|r| r.chars().take(500).collect::<String>());
     let (method, sha): (Option<String>, Option<String>) =
         if target_kind == "service" && operation == "service.invoke" {
@@ -498,6 +666,12 @@ pub fn decide_for(
             ),
         ));
     }
+    if approve && r.operation == "secret.write" {
+        return Err(Error::invalid(format!(
+            "request {id} is for a value: store it to approve it"
+        ))
+        .with_hint("`aegis owner fill`, or \"Store value\" in AEGIS Studio"));
+    }
     let now = crate::paths::now();
     let expires = approve.then(|| crate::paths::fmt_ts(now + time::Duration::seconds(ttl_secs)));
     reg.conn.execute(
@@ -511,6 +685,16 @@ pub fn decide_for(
         ],
     )?;
     get_request(reg, id)
+}
+
+/// The owner stored a value for `reference`: every agent waiting for it is told so. It
+/// approves nothing else, and grants no access to the value.
+pub fn fulfil_value_requests(reg: &Registry, reference: &str, by: &str) -> Result<usize> {
+    Ok(reg.conn.execute(
+        "UPDATE access_requests SET status='approved', decided_at=?1, decided_by=?2
+         WHERE operation='secret.write' AND target=?3 AND status='pending'",
+        params![crate::paths::now_rfc3339(), by, reference],
+    )?)
 }
 
 #[cfg(test)]
@@ -696,6 +880,178 @@ mod tests {
         );
         assert!(authenticate(&reg, "aegis_st_forged").is_err());
         assert!(authenticate(&reg, "not-a-token").is_err());
+    }
+
+    #[test]
+    fn renewing_a_client_keeps_its_id_scope_and_approvals() {
+        let reg = Registry::in_memory().unwrap();
+        policy::apply(&reg, P, "t").unwrap();
+        svc(&reg, "");
+        let (first, renewed) = issue_client(&reg, "claude-code", 3600, "admin").unwrap();
+        assert!(!renewed);
+        let s = authenticate(&reg, &first.token).unwrap();
+        let ar = request_access_for(
+            &reg,
+            &s,
+            "service",
+            "gemini",
+            "service.invoke",
+            Some("list"),
+            Some("development"),
+            None,
+        )
+        .unwrap();
+        decide(&reg, &ar.id, true, "admin").unwrap();
+        // a day later it has expired
+        reg.conn
+            .execute("UPDATE sessions SET expires_at='2000-01-01T00:00:00Z', created_at='2000-01-01T00:00:00Z'", [])
+            .unwrap();
+        let e = authenticate(&reg, &first.token).unwrap_err();
+        assert!(e.message.contains("aegis client renew"), "{}", e.message);
+        let (second, renewed) = issue_client(&reg, "claude-code", 3600, "admin").unwrap();
+        assert!(renewed);
+        assert_eq!(second.session.id, first.session.id);
+        assert!(second.session.renewed_at.is_some());
+        assert_ne!(*second.token, *first.token);
+        assert!(
+            authenticate(&reg, &first.token).is_err(),
+            "the old token is dead"
+        );
+        let s = authenticate(&reg, &second.token).unwrap();
+        assert!(authorize(&reg, &s, invoke("list")).unwrap().allowed);
+        // and nothing it was not approved for
+        assert!(!authorize(&reg, &s, invoke("generate")).unwrap().allowed);
+        assert!(issue_client(&reg, "claude-code", 5, "admin").is_err());
+        assert!(issue_client(&reg, "claude-code", 90 * 86400, "admin").is_err());
+        assert!(
+            authenticate(&reg, &second.token).is_ok(),
+            "a refused renewal changes nothing"
+        );
+    }
+
+    #[test]
+    fn an_agent_prepares_a_secret_and_the_value_approves_it() {
+        let reg = Registry::in_memory().unwrap();
+        let s = issue_client(&reg, "claude-code", 3600, "admin")
+            .unwrap()
+            .0
+            .session;
+        let ask = |target: &str| {
+            request_access(
+                &reg,
+                &s,
+                "secret",
+                target,
+                "secret.write",
+                Some("production"),
+                Some("x"),
+            )
+        };
+        for bad in [
+            "aegis://app/production/key",
+            "aegis://app/staging/key",
+            "aegis://app/any/key",
+            "https://example.com",
+        ] {
+            assert!(ask(bad).is_err(), "{bad}");
+        }
+        let r = ask("aegis://app/dev/key").unwrap();
+        assert_eq!(r.target, "aegis://app/development/key");
+        assert_eq!(r.environment.as_deref(), Some("development"));
+        assert_eq!(ask("aegis://app/development/key").unwrap().id, r.id);
+        // there is nothing to approve without a value
+        let e = decide(&reg, &r.id, true, "admin").unwrap_err();
+        assert!(e.hint.unwrap().contains("aegis owner fill"));
+        assert_eq!(get_request(&reg, &r.id).unwrap().status, "pending");
+        assert_eq!(
+            fulfil_value_requests(&reg, "aegis://app/development/other", "admin").unwrap(),
+            0
+        );
+        assert_eq!(fulfil_value_requests(&reg, &r.target, "admin").unwrap(), 1);
+        let done = get_request(&reg, &r.id).unwrap();
+        assert_eq!(done.status, "approved");
+        assert!(done.expires_at.is_none(), "it grants nothing");
+        // refusing one still works
+        let r = ask("aegis://app/dev/other").unwrap();
+        assert_eq!(
+            decide(&reg, &r.id, false, "admin").unwrap().status,
+            "denied"
+        );
+    }
+
+    #[test]
+    fn a_revoked_client_session_never_comes_back() {
+        let reg = Registry::in_memory().unwrap();
+        let (first, _) = issue_client(&reg, "codex", 3600, "admin").unwrap();
+        revoke(&reg, &first.session.id).unwrap();
+        let (second, renewed) = issue_client(&reg, "codex", 3600, "admin").unwrap();
+        assert!(!renewed);
+        assert_ne!(second.session.id, first.session.id);
+        assert!(authenticate(&reg, &first.token).is_err());
+        // one live session per client, and other clients are left alone
+        let scoped = create(
+            &reg,
+            PrincipalKind::Agent,
+            "codex",
+            3600,
+            Scope::default(),
+            "admin",
+            None,
+        )
+        .unwrap();
+        let (other, _) = issue_client(&reg, "claude-code", 3600, "admin").unwrap();
+        let (third, renewed) = issue_client(&reg, "codex", 3600, "admin").unwrap();
+        assert!(renewed);
+        assert_eq!(third.session.id, second.session.id);
+        assert!(authenticate(&reg, &scoped.token).is_err());
+        assert!(authenticate(&reg, &other.token).is_ok());
+    }
+
+    #[test]
+    fn the_policy_ttl_counts_from_the_last_renewal() {
+        let reg = Registry::in_memory().unwrap();
+        policy::apply(
+            &reg,
+            &P.replace("require_approval: true", "max_session_ttl: 2h"),
+            "t",
+        )
+        .unwrap();
+        svc(&reg, "");
+        issue_client(&reg, "claude-code", 7 * 86400, "admin").unwrap();
+        reg.conn
+            .execute("UPDATE sessions SET created_at='2000-01-01T00:00:00Z'", [])
+            .unwrap();
+        let (s, _) = issue_client(&reg, "claude-code", 7 * 86400, "admin").unwrap();
+        assert!(authorize(&reg, &s.session, invoke("list")).unwrap().allowed);
+        reg.conn
+            .execute("UPDATE sessions SET renewed_at='2000-01-01T00:00:00Z'", [])
+            .unwrap();
+        let s = get(&reg, &s.session.id).unwrap();
+        let d = authorize(&reg, &s, invoke("list")).unwrap();
+        assert!(
+            !d.allowed && d.reason.contains("aegis client renew"),
+            "{}",
+            d.reason
+        );
+    }
+
+    #[test]
+    fn token_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("claude-code.token");
+        let e = read_token_file(&p).unwrap_err();
+        assert!(e.hint.unwrap().contains("aegis client add"));
+        std::fs::write(&p, "aegis_st_x\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            read_token_file(&p)
+                .unwrap_err()
+                .message
+                .contains("chmod 600")
+        );
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(*read_token_file(&p).unwrap(), "aegis_st_x");
     }
 
     #[test]

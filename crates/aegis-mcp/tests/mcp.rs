@@ -649,3 +649,105 @@ fn literal_manifest_values_are_not_returned() {
         "literal value returned: {raw}"
     );
 }
+
+#[test]
+fn an_agent_prepares_a_secret_without_its_value() {
+    let t = setup();
+    let mut s = server(&t);
+    let new = "aegis://acme/development/stripe/api-key";
+    let ask = |target: &str| json!({"target_kind": "secret", "target": target, "operation": "secret.write", "reason": "the checkout tests"});
+    let r = call(&mut s, "secrets_request_access", ask(new));
+    assert_eq!(r["isError"], false, "{r}");
+    let c = &r["structuredContent"];
+    assert_eq!(c["request"]["status"], "pending");
+    assert!(
+        c["next"].as_str().unwrap().contains("aegis owner fill"),
+        "{c}"
+    );
+    let id = c["request"]["id"].as_str().unwrap().to_string();
+    // production, and a value smuggled in the call, are refused
+    let r = call(
+        &mut s,
+        "secrets_request_access",
+        ask("aegis://acme/production/stripe/api-key"),
+    );
+    assert_eq!(r["isError"], true, "{r}");
+    let mut with_value = ask(new);
+    with_value["value"] = json!("synthetic");
+    let r = call(&mut s, "secrets_request_access", with_value);
+    assert_eq!(r["isError"], true, "{r}");
+    // the owner stores the value; the agent sees it is there
+    for k in aegis_core::runtime::AGENT_MARKERS {
+        // SAFETY: only this test binary's own environment.
+        unsafe { std::env::remove_var(k) };
+    }
+    let reg = Registry::open(&t.home).unwrap();
+    let v = Vault::unlock(&t.home).unwrap();
+    aegis_core::admin::put_secret(
+        &reg,
+        &v,
+        new,
+        &SecretValue::from_str_value(CANARY_DEV),
+        None,
+        None,
+        aegis_core::admin::Via::Cli,
+    )
+    .unwrap();
+    let r = call(&mut s, "secrets_access_status", json!({"request_id": id}));
+    assert_eq!(
+        r["structuredContent"]["request"]["status"], "approved",
+        "{r}"
+    );
+}
+
+#[test]
+fn requests_that_no_approval_could_help_are_refused_with_the_way_out() {
+    let t = setup();
+    let mut s = server(&t);
+    let inject = json!({"target_kind": "secret", "target": DEV_REF, "operation": "runtime.inject", "reason": "tests"});
+    let r = call(&mut s, "secrets_request_access", inject.clone());
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(r.to_string().contains("aegis owner allow"), "{r}");
+    let reg = Registry::open(&t.home).unwrap();
+    assert!(session::list_requests(&reg, None, None).unwrap().is_empty());
+    // with a rule that asks for approval, the request is real; the rule may name a project
+    aegis_core::policy::apply(
+        &reg,
+        &format!("{POLICY}  - id: inject\n    effect: allow\n    principals: [{{kind: agent}}]\n    operations: [runtime.inject]\n    environments: [development]\n    projects: [acme]\n    require_approval: true\n"),
+        "admin",
+    )
+    .unwrap();
+    let r = call(&mut s, "secrets_request_access", inject);
+    assert_eq!(r["isError"], false, "{r}");
+}
+
+#[test]
+fn a_renewed_token_file_is_used_without_a_restart() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = setup();
+    let reg = Registry::open(&t.home).unwrap();
+    let file = t._d.path().join("claude-code.token");
+    let write = |token: &str| {
+        std::fs::write(&file, token).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    let mut s = Server::new(t.home.clone(), None).with_token_file(file.clone());
+    let status = |s: &mut Server| call(s, "secrets_access_status", json!({}));
+    let r = status(&mut s);
+    assert!(r.to_string().contains("aegis client add"), "{r}");
+    let (first, _) = session::issue_client(&reg, "claude-code", 3600, "admin").unwrap();
+    write(&first.token);
+    assert_eq!(status(&mut s)["isError"], false);
+    reg.conn()
+        .execute("UPDATE sessions SET expires_at='2000-01-01T00:00:00Z'", [])
+        .unwrap();
+    let r = status(&mut s);
+    assert!(r.to_string().contains("aegis client renew"), "{r}");
+    let (second, _) = session::issue_client(&reg, "claude-code", 3600, "admin").unwrap();
+    write(&second.token);
+    let r = status(&mut s);
+    assert_eq!(r["isError"], false, "{r}");
+    // a file others can read is not used
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(status(&mut s).to_string().contains("chmod 600"));
+}

@@ -4,6 +4,7 @@
 //! JSON with `--json`); exit codes are stable (see aegis_core::Code::exit_code). No command
 //! prints a secret value.
 
+mod agent_run;
 mod cli;
 mod human;
 mod install;
@@ -44,9 +45,16 @@ impl Ctx {
                 "cannot access {} (permission denied)",
                 self.home.root().display()
             ))
-            .with_hint("in separate-user mode, agents use the gateway: --connect <socket> or AEGIS_GATEWAY_SOCKET (docs/isolation.md)"));
+            .with_hint(setup::ISOLATED_HINT));
         }
         if !self.home.is_initialized() {
+            if setup::isolated(self.explicit_home) {
+                return Err(Error::new(
+                    Code::NotInitialized,
+                    "this machine's vault belongs to the custodian (separate-user mode); this command has no vault of its own to open",
+                )
+                .with_hint(setup::ISOLATED_HINT));
+            }
             return Err(Error::new(Code::NotInitialized, "AEGIS is not initialized")
                 .with_hint("run `aegis init`"));
         }
@@ -323,14 +331,6 @@ fn manifest_path(explicit: Option<&Path>) -> Result<PathBuf> {
     })
 }
 
-fn session_from_env(reg: &Registry) -> Result<aegis_core::session::Session> {
-    let t = Zeroizing::new(
-        std::env::var(aegis_core::session::TOKEN_ENV)
-            .map_err(|_| Error::denied("AEGIS_SESSION_TOKEN is not set"))?,
-    );
-    aegis_core::session::authenticate(reg, &t)
-}
-
 fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
     match cmd {
         Command::Init {
@@ -400,6 +400,7 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             }
             Ok(0)
         }
+        Command::Project(c) => agent_run::cmd_project(ctx, c),
         Command::Describe { target, project } => {
             let reg = ctx.reg()?;
             if target.starts_with("aegis://") || target.contains("://") {
@@ -453,6 +454,32 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             dir,
             project,
         } => {
+            let access = Access::parse(&access)
+                .ok_or_else(|| Error::invalid("access must be runtime, value or brokered"))?;
+            // The manifest is a file of the project, not of the vault: without a vault of
+            // this user's own (separate-user mode, CI) only the reference goes unchecked.
+            if project.is_none() && !ctx.home.is_initialized() {
+                let dir = match dir {
+                    Some(d) => d,
+                    None => std::env::current_dir()?,
+                };
+                let name = aegis_core::bootstrap::project_name(&dir);
+                let out = aegis_core::ops::bind(
+                    &dir,
+                    &name,
+                    &key,
+                    &reference,
+                    access,
+                    env.as_deref(),
+                    service.as_deref(),
+                )?;
+                ctx.emit(&out, human::pretty)?;
+                eprintln!(
+                    "note: whether {} exists was not checked; `aegis owner fill` asks for the values that are missing",
+                    out.reference
+                );
+                return Ok(0);
+            }
             let reg = ctx.reg()?;
             let dir = match (dir, project) {
                 (_, Some(p)) => {
@@ -462,8 +489,6 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
                 (Some(d), None) => d,
                 (None, None) => std::env::current_dir()?,
             };
-            let access = Access::parse(&access)
-                .ok_or_else(|| Error::invalid("access must be runtime, value or brokered"))?;
             let out = aegis_core::admin::bind(
                 &reg,
                 &dir,
@@ -516,8 +541,11 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             manifest,
             dry_run,
             connect,
+            token_file,
             argv,
-        } => cmd_run(ctx, env, profile, project, manifest, dry_run, connect, argv),
+        } => cmd_run(
+            ctx, env, profile, project, manifest, dry_run, connect, token_file, argv,
+        ),
         Command::Providers(c) => cmd_providers(ctx, c),
         Command::Env(c) => cmd_env(ctx, c),
         Command::Identity(c) => cmd_identity(ctx, c),
@@ -533,7 +561,12 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
         }
         Command::Doctor { connect: None } => {
             let mut checks = install::checks();
-            checks.extend(aegis_core::ops::doctor(&ctx.home));
+            // In separate-user mode this user has no vault to examine: look at the
+            // custodian's from outside, as an agent does.
+            match agent_run::default_gateway(ctx) {
+                Some(socket) => checks.extend(doctor_connect(&socket)),
+                None => checks.extend(aegis_core::ops::doctor(&ctx.home)),
+            }
             let fail = checks.iter().any(|c| c.status == "fail");
             ctx.emit(&checks, human::doctor)?;
             Ok(if fail { 1 } else { 0 })
@@ -646,40 +679,36 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
             token_file,
             connect,
         } => {
-            if let Some(f) = &token_file {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = std::fs::metadata(f)
-                    .map_err(|e| aegis_core::error::io_ctx(e, "cannot read", f))?
-                    .permissions()
-                    .mode();
-                if mode & 0o077 != 0 {
-                    return Err(Error::invalid(format!(
-                        "{} is readable by other users (mode {:o}); run `chmod 600` on it",
-                        f.display(),
-                        mode & 0o777
-                    )));
+            // A token file others can read is refused now; a missing one may appear later
+            // (`aegis client renew`), and until then every call says what to do.
+            match token_file.as_deref().filter(|f| f.exists()) {
+                Some(f) => {
+                    aegis_core::session::read_token_file(f)?;
+                }
+                None => {
+                    if let Some(f) = &token_file {
+                        eprintln!("aegis mcp: {} does not exist yet", f.display());
+                    }
                 }
             }
             let token = match token_file {
-                Some(f) => Some(Zeroizing::new(
-                    std::fs::read_to_string(&f)
-                        .map_err(|e| aegis_core::error::io_ctx(e, "cannot read", &f))?
-                        .trim()
-                        .to_string(),
-                )),
+                Some(_) => None,
                 None => std::env::var(aegis_core::session::TOKEN_ENV)
                     .ok()
                     .map(Zeroizing::new),
             };
-            if token.is_none() {
+            if token.is_none() && token_file.is_none() {
                 eprintln!(
-                    "aegis mcp: no session token (AEGIS_SESSION_TOKEN); every tool call will be denied"
+                    "aegis mcp: no session token (--token-file or AEGIS_SESSION_TOKEN); every tool call will be denied"
                 );
             }
-            let mut server = match connect {
+            let mut server = match connect.or_else(|| agent_run::default_gateway(ctx)) {
                 Some(socket) => aegis_mcp::Server::connect(socket, token),
                 None => aegis_mcp::Server::new(ctx.home.clone(), token),
             };
+            if let Some(f) = token_file {
+                server = server.with_token_file(f);
+            }
             server.run_stdio()?;
             Ok(0)
         }
@@ -687,7 +716,7 @@ fn run(ctx: &Ctx, cmd: Command) -> Result<i32> {
         Command::Isolation(c) => setup::cmd_isolation(c),
         Command::Admin { args } => setup::cmd_admin(ctx.json, args),
         Command::Client(c) => setup::cmd_client(ctx.json, ctx.home.root(), ctx.explicit_home, c),
-        Command::Owner(c) => owner_cmd::cmd_owner(ctx.json, c),
+        Command::Owner(c) => owner_cmd::cmd_owner(ctx, c),
         Command::Version => {
             let v = json!({"name": "aegis", "version": aegis_core::VERSION, "registry_schema": aegis_core::registry::SCHEMA_VERSION, "mcp_protocols": aegis_mcp::supported_versions()});
             ctx.emit(&v, |_| println!("aegis {}", aegis_core::VERSION))?;
@@ -715,6 +744,12 @@ fn cmd_init(ctx: &Ctx, backend: Option<String>, force_file: bool) -> Result<i32>
             "AEGIS is already initialized at {}",
             ctx.home.root().display()
         )));
+    }
+    if setup::isolated(ctx.explicit_home) {
+        return Err(Error::conflict(
+            "this machine already has a vault, held by the custodian (separate-user mode); a second one here would hide it from your commands",
+        )
+        .with_hint("name a directory if you do want another vault: aegis --home <dir> init"));
     }
     let backend = match backend.as_deref() {
         Some(b) => Some(
@@ -1281,10 +1316,34 @@ fn cmd_run(
     manifest: Option<PathBuf>,
     dry_run: bool,
     connect: Option<PathBuf>,
+    token_file: Option<PathBuf>,
     argv: Vec<String>,
 ) -> Result<i32> {
-    if is_agent_context() || connect.is_some() {
-        return cmd_run_agent(ctx, env, profile, project, manifest, dry_run, connect, argv);
+    if is_agent_context() || connect.is_some() || token_file.is_some() {
+        let connect = connect.or_else(|| agent_run::default_gateway(ctx));
+        return match profile {
+            Some(p) => cmd_run_agent(
+                ctx,
+                env,
+                p,
+                project,
+                manifest,
+                dry_run,
+                connect,
+                token_file.as_deref(),
+                argv,
+            ),
+            None => agent_run::run_project(
+                ctx,
+                env.as_deref(),
+                project.as_deref(),
+                manifest.as_deref(),
+                dry_run,
+                connect.as_deref(),
+                token_file.as_deref(),
+                &argv,
+            ),
+        };
     }
     let reg = ctx.reg()?;
     let path = manifest_path(manifest.as_deref())?;
@@ -1435,23 +1494,7 @@ fn finish_run(
     dry_run: bool,
 ) -> Result<i32> {
     if dry_run {
-        ctx.emit(&plan, |p| {
-            println!("project {} / {}", p.project, p.environment);
-            println!("would inject: {}", p.injected.join(", "));
-            if !p.skipped_brokered.is_empty() {
-                println!("brokered (not injected): {}", p.skipped_brokered.join(", "));
-            }
-            if !p.skipped_optional_missing.is_empty() {
-                println!(
-                    "optional, missing: {}",
-                    p.skipped_optional_missing.join(", ")
-                );
-            }
-            if !p.as_files.is_empty() {
-                println!("as files: {}", p.as_files.join(", "));
-            }
-            println!("inherited: {}", p.inherited.join(", "));
-        })?;
+        ctx.emit(&plan, human::run_plan)?;
         return Ok(0);
     }
     drop(vault);
@@ -1478,17 +1521,14 @@ fn finish_run(
 fn cmd_run_agent(
     ctx: &Ctx,
     env: Option<String>,
-    profile: Option<String>,
+    profile: String,
     project: Option<String>,
     manifest: Option<PathBuf>,
     dry_run: bool,
     connect: Option<PathBuf>,
+    token_file: Option<&Path>,
     argv: Vec<String>,
 ) -> Result<i32> {
-    let profile = profile.ok_or_else(|| {
-        Error::denied("agent sessions can only run an approved profile: aegis run --profile <name>")
-            .with_hint("brokered services (services_invoke) never expose credentials to the agent")
-    })?;
     let local = manifest_path(manifest.as_deref())
         .ok()
         .and_then(|p| aegis_core::manifest::load(&p).ok());
@@ -1503,8 +1543,9 @@ fn cmd_run_agent(
                 .and_then(|p| p.environment.clone())
         })
         .ok_or_else(|| Error::invalid("give --env"))?;
+    let token = agent_run::token(token_file)?;
     if let Some(socket) = connect {
-        return cmd_run_agent_remote(&socket, &project, &profile, &env, dry_run, &argv);
+        return cmd_run_agent_remote(&socket, &token, &project, &profile, &env, dry_run, &argv);
     }
     let reg = ctx.reg().map_err(|e| {
         if e.code == Code::NotInitialized {
@@ -1513,15 +1554,8 @@ fn cmd_run_agent(
             e
         }
     })?;
-    if aegis_core::policy::active(&reg)
-        .map(|p| p.require_isolation)
-        .unwrap_or(true)
-    {
-        return Err(Error::denied(
-            "the policy requires separate-user isolation: run as the agent's own OS user with --connect <gateway socket>",
-        ));
-    }
-    let s = session_from_env(&reg)?;
+    refuse_if_isolation_required(&reg)?;
+    let s = aegis_core::session::authenticate(&reg, &token)?;
     let actor = Actor {
         kind: s.kind,
         name: s.principal.clone(),
@@ -1566,21 +1600,43 @@ fn cmd_run_agent(
     finish_run(ctx, reg, vault, leases, plan, &argv, dry_run)
 }
 
+/// This process runs as the vault's own user, so a policy that requires isolation refuses it.
+fn refuse_if_isolation_required(reg: &Registry) -> Result<()> {
+    if aegis_core::policy::active(reg)
+        .map(|p| p.require_isolation)
+        .unwrap_or(true)
+    {
+        return Err(Error::denied(
+            "the policy requires separate-user isolation: run as the agent's own OS user with --connect <gateway socket>",
+        ));
+    }
+    Ok(())
+}
+
+/// The result of an agent-plane request, or its error with the matching exit code.
+fn plane_result(r: std::result::Result<aegis_gateway::PlaneResponse, String>) -> Result<Value> {
+    let resp = r.map_err(Error::unsupported)?;
+    match (resp.ok, resp.result, resp.error) {
+        (true, Some(v), _) => Ok(v),
+        (_, _, Some(e)) if e.code == "denied" => Err(Error::denied(e.message)),
+        (_, _, Some(e)) if e.code == "not_found" => Err(Error::not_found(e.message)),
+        (_, _, Some(e)) => Err(Error::invalid(format!("{} ({})", e.message, e.code))),
+        _ => Err(Error::internal("invalid response from the gateway")),
+    }
+}
+
 /// Agent on another OS user (ADR 0014): the gateway authorizes the approved profile and
 /// returns its variables; this process never opens `AEGIS_HOME`.
 fn cmd_run_agent_remote(
     socket: &Path,
+    token: &str,
     project: &str,
     profile: &str,
     env: &str,
     dry_run: bool,
     argv: &[String],
 ) -> Result<i32> {
-    let token = Zeroizing::new(
-        std::env::var(aegis_core::session::TOKEN_ENV)
-            .map_err(|_| Error::denied("AEGIS_SESSION_TOKEN is not set"))?,
-    );
-    let resp = aegis_gateway::client::plane(
+    let mut v = plane_result(aegis_gateway::client::plane(
         socket,
         &aegis_gateway::PlaneRequest::Run {
             session_token: token.to_string(),
@@ -1590,15 +1646,7 @@ fn cmd_run_agent_remote(
             argv: argv.to_vec(),
         },
         std::time::Duration::from_secs(60),
-    )
-    .map_err(Error::unsupported)?;
-    let mut v = match (resp.ok, resp.result, resp.error) {
-        (true, Some(v), _) => v,
-        (_, _, Some(e)) if e.code == "denied" => return Err(Error::denied(e.message)),
-        (_, _, Some(e)) if e.code == "not_found" => return Err(Error::not_found(e.message)),
-        (_, _, Some(e)) => return Err(Error::invalid(format!("{} ({})", e.message, e.code))),
-        _ => return Err(Error::internal("invalid response from the gateway")),
-    };
+    ))?;
     let command: Vec<String> = serde_json::from_value(v["command"].take()).unwrap_or_default();
     let inherit: Option<Vec<String>> =
         serde_json::from_value(v["inherit_env"].take()).unwrap_or(None);
@@ -1642,7 +1690,16 @@ fn doctor_connect(socket: &Path) -> Vec<aegis_core::ops::Check> {
         .into(),
         detail: d,
     };
-    let token = std::env::var(aegis_core::session::TOKEN_ENV).ok();
+    let (token, no_token) = match agent_run::token(None) {
+        Ok(t) => (Some(t.to_string()), String::new()),
+        Err(e) => (
+            None,
+            match e.hint {
+                Some(h) => format!("{}: {h}", e.message),
+                None => e.message,
+            },
+        ),
+    };
     let hello = aegis_gateway::client::plane(
         socket,
         &aegis_gateway::PlaneRequest::Hello {
@@ -1732,7 +1789,7 @@ fn doctor_connect(socket: &Path) -> Vec<aegis_core::ops::Check> {
         },
     ));
     match (&token, h.get("session")) {
-        (None, _) => v.push(c("session", None, "AEGIS_SESSION_TOKEN is not set".into())),
+        (None, _) => v.push(c("session", None, no_token)),
         (Some(_), Some(s)) if s["valid"] == true => v.push(c(
             "session",
             Some(true),
@@ -2574,6 +2631,27 @@ fn cmd_session(ctx: &Ctx, c: SessionCmd) -> Result<i32> {
                     "the token is shown once; give it to the agent's MCP config as AEGIS_SESSION_TOKEN:"
                 );
                 println!("{}", issued.token.as_str());
+            }
+        }
+        SessionCmd::Renew { agents, ttl } => {
+            let l = aegis_core::admin::issue_clients(&reg, &agents, parse_ttl(&ttl)?, VIA)?;
+            // The same shape as the owner plane's answer: `aegis client` reads either.
+            let v: Vec<Value> = l
+                .iter()
+                .map(|(i, renewed)| {
+                    json!({"client": i.session.principal, "session": i.session.id, "expires_at": i.session.expires_at, "renewed": renewed, "token": i.token.as_str()})
+                })
+                .collect();
+            if ctx.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                for (i, _) in &l {
+                    eprintln!(
+                        "session {} of {} until {}",
+                        i.session.id, i.session.principal, i.session.expires_at
+                    );
+                    println!("{}", i.token.as_str());
+                }
             }
         }
         SessionCmd::List { all } => {

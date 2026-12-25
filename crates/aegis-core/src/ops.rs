@@ -513,7 +513,7 @@ pub fn validate(
         {
             match crate::secrets::get(reg, reference) {
                 Err(_) => extra.push(manifest::Issue {
-                    severity: "error".into(),
+                    severity: if e.required { "error" } else { "warning" }.into(),
                     key: Some(e.key.clone()),
                     code: "broken_ref".into(),
                     message: format!("{}: {reference} does not exist in the registry", e.key),
@@ -535,7 +535,7 @@ pub fn validate(
                     }
                     if s.current_version.is_none() && s.provider == crate::secrets::VAULT_PROVIDER {
                         extra.push(manifest::Issue {
-                            severity: "error".into(),
+                            severity: if e.required { "error" } else { "warning" }.into(),
                             key: Some(e.key.clone()),
                             code: "no_value".into(),
                             message: format!("{}: {reference} has no stored value", e.key),

@@ -18,7 +18,7 @@ def subcommands(text):
     m = re.search(r"Commands:\n(.*?)\n\n", text, re.S)
     if not m:
         return []
-    return [l.split()[0] for l in m.group(1).splitlines() if l.startswith("  ") and l.split()[0] != "help"]
+    return [l.split()[0] for l in m.group(1).splitlines() if re.match(r"  \S", l) and l.split()[0] != "help"]
 
 
 out = ["# CLI reference", "", "Generated from `aegis --help` by `scripts/gen_cli_docs.py`. Do not edit by hand.",

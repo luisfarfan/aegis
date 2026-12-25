@@ -553,6 +553,7 @@ fn busy(req: Req) -> Value {
         Req::Requests {} => json!([
             { "id": "r1", "status": "pending", "principal": "claude-checkout", "operation": "service.invoke", "target": "payments", "service_operation": "create_refund", "method": "POST", "environment": "staging", "reason": "Reproduce the partial refund bug from ticket 4821", "manifest": "payments.yaml", "created_at": at(-4) },
             { "id": "r2", "status": "pending", "principal": "codex-web", "operation": "runtime.inject", "target": "web / dev", "environment": "development", "reason": null, "created_at": at(-52) },
+            { "id": "r6", "status": "pending", "principal": "claude-checkout", "operation": "secret.write", "target": "aegis://checkout/development/openai-api-key", "environment": "development", "reason": "The checkout assistant reads OPENAI_API_KEY", "created_at": at(-9) },
             { "id": "r3", "status": "approved", "principal": "claude-checkout", "operation": "inventory.read", "target": "checkout", "environment": "", "created_at": at(-5 * HOUR), "expires_at": at(3 * HOUR) },
             { "id": "r4", "status": "denied", "principal": "codex-web", "operation": "secret.describe", "target": "aegis://identity/production/jwt-signing-key", "environment": "production", "created_at": at(-DAY), "expires_at": null },
             { "id": "r5", "status": "expired", "principal": "claude-checkout", "operation": "service.invoke", "target": "mailer", "service_operation": "send_test", "method": "POST", "environment": "staging", "created_at": at(-3 * DAY), "expires_at": at(-3 * DAY + HOUR) },
@@ -561,6 +562,9 @@ fn busy(req: Req) -> Value {
             { "id": "ses_01jey8q2m4", "principal": "claude-checkout", "kind": "agent", "status": "active", "expires_at": at(6 * HOUR), "scope": { "projects": ["checkout"], "environments": ["development", "staging"], "services": ["payments", "mailer"] } },
             { "id": "ses_01jexv7r90", "principal": "codex-web", "kind": "agent", "status": "active", "expires_at": at(40), "scope": { "projects": ["web"], "environments": ["development"], "services": [] } },
             { "id": "ses_01jdq4k7xa", "principal": "ci-nightly", "kind": "ci", "status": "expired", "expires_at": at(-4 * DAY), "scope": {} },
+        ]),
+        Req::ProjectGrants {} => json!([
+            { "project": "checkout", "environment": "development", "granted_at": at(-6 * DAY), "granted_by": "owner", "revoked_at": null },
         ]),
         Req::Profiles {} => json!([
             { "id": "p1", "project": "checkout", "profile": "dev", "environment": "development", "command": ["pnpm", "--filter", "checkout", "dev"], "sha256": "9f2c41d07b3ae65512aa", "mapping": [{ "key": "A", "ref": "x" }, { "key": "B", "ref": "y" }, { "key": "C", "ref": "z" }], "revoked_at": null },
@@ -629,4 +633,23 @@ fn busy(req: Req) -> Value {
             json!({})
         }
     }
+}
+
+/// A folder with two synthetic projects, for the sheet that sets them up. It is left in the
+/// build directory, so that the picture shows the same path every time.
+#[allow(dead_code)]
+pub fn projects_folder() -> String {
+    let base = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("projects");
+    for (name, env) in [
+        (
+            "checkout",
+            "OPENAI_API_KEY=synthetic-a\nMAIL_TOKEN=\nSTRIPE_SECRET_KEY=sk_live_synthetic\n",
+        ),
+        ("web", "SESSION_SECRET=synthetic-b\n"),
+    ] {
+        let d = base.join(name);
+        std::fs::create_dir_all(d.join(".git")).unwrap();
+        std::fs::write(d.join(".env"), env).unwrap();
+    }
+    base.display().to_string()
 }

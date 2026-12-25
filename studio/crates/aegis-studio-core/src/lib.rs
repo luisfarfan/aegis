@@ -12,6 +12,7 @@ pub mod backend;
 pub mod forms;
 pub mod json;
 pub mod route;
+pub mod setup;
 pub mod values;
 
 pub use aegis_core::owner_api::Req;

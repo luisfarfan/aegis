@@ -17,6 +17,7 @@ Commands:
   status       Inventory overview
   search       Full-text search over names, refs, projects, providers and services
   projects     List projects, or show one project's requirements
+  project      This project's aegis.yaml: create it, and check it names every credential
   describe     Describe a secret reference or a variable name (metadata only)
   graph        Dependency graph queries
   findings     Security findings
@@ -226,6 +227,66 @@ Arguments:
 
 Options:
       --env <ENV>    
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+## `aegis project`
+
+```text
+This project's aegis.yaml: create it, and check it names every credential
+
+Usage: aegis project [OPTIONS] <COMMAND>
+
+Commands:
+  init   Write the first aegis.yaml: one reference per credential the project's files name. Needs no
+         vault and never writes a value; agents may run it
+  check  Exit 1 if the project uses a credential its aegis.yaml does not declare (for CI)
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis project init`
+
+```text
+Write the first aegis.yaml: one reference per credential the project's files name. Needs no vault
+and never writes a value; agents may run it
+
+Usage: aegis project init [OPTIONS]
+
+Options:
+      --dir <DIR>           Project directory (default: the root of this worktree)
+      --json                Machine-readable JSON output
+      --home <HOME>         AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                            ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --name <NAME>         Project name, which is also its namespace (default: from its files or
+                            repository)
+      --env <ENV>           [default: development]
+      --ref <VARIABLE=REF>  Reference to use for a variable, e.g. one already in the vault
+                            (repeatable)
+      --dry-run             Print the file; write nothing
+  -h, --help                Print help
+  -V, --version             Print version
+```
+
+### `aegis project check`
+
+```text
+Exit 1 if the project uses a credential its aegis.yaml does not declare (for CI)
+
+Usage: aegis project check [OPTIONS]
+
+Options:
+      --dir <DIR>    
       --json         Machine-readable JSON output
       --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                      ~/.local/share/aegis) [env: AEGIS_HOME=]
@@ -581,18 +642,6 @@ Options:
   -V, --version              Print version
 ```
 
-### `aegis secret provider's`
-
-```text
-
-```
-
-### `aegis secret dynamic`
-
-```text
-
-```
-
 ### `aegis secret share`
 
 ```text
@@ -749,12 +798,6 @@ Options:
   -V, --version                Print version
 ```
 
-### `aegis import never`
-
-```text
-
-```
-
 ### `aegis import file`
 
 ```text
@@ -775,12 +818,6 @@ Options:
   -y, --yes                 
   -h, --help                Print help
   -V, --version             Print version
-```
-
-### `aegis import any`
-
-```text
-
 ```
 
 ## `aegis bind`
@@ -847,25 +884,54 @@ Options:
 ```text
 Run a command with the resolved environment injected
 
+An agent session runs any command with the development values of a project the owner allowed (`aegis
+owner allow`), or an approved profile (--profile).
+
 Usage: aegis run [OPTIONS] [-- <ARGV>...]
 
 Arguments:
-  [ARGV]...  
+  [ARGV]...
+          
 
 Options:
-      --env <ENV>            
-      --json                 Machine-readable JSON output
-      --home <HOME>          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
-                             ~/.local/share/aegis) [env: AEGIS_HOME=]
-      --profile <PROFILE>    
-      --project <PROJECT>    Project of an approved profile (agent sessions; default: the manifest's
-                             project)
-      --manifest <MANIFEST>  
-      --dry-run              Show what would be injected (names only) without running
-      --connect <CONNECT>    Agent on another OS user: ask the gateway at this socket (env
-                             AEGIS_GATEWAY_SOCKET) [env: AEGIS_GATEWAY_SOCKET=]
-  -h, --help                 Print help
-  -V, --version              Print version
+      --env <ENV>
+          
+
+      --json
+          Machine-readable JSON output
+
+      --home <HOME>
+          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis, ~/.local/share/aegis)
+          
+          [env: AEGIS_HOME=]
+
+      --profile <PROFILE>
+          
+
+      --project <PROJECT>
+          Project of an approved profile (agent sessions; default: the manifest's project)
+
+      --manifest <MANIFEST>
+          
+
+      --dry-run
+          Show what would be injected (names only) without running
+
+      --connect <CONNECT>
+          Ask the gateway at this socket (env AEGIS_GATEWAY_SOCKET). Default for agents: this
+          machine's gateway in separate-user mode
+          
+          [env: AEGIS_GATEWAY_SOCKET=]
+
+      --token-file <PATH>
+          Agent session token (default: AEGIS_SESSION_TOKEN, else the file `aegis client add` wrote
+          for this agent)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
 ```
 
 ## `aegis providers`
@@ -1659,6 +1725,8 @@ Usage: aegis session [OPTIONS] <COMMAND>
 
 Commands:
   create  
+  renew   Create or renew the session of agent clients (what `aegis client` runs). A renewed session
+          keeps its id and approvals; its old token stops working
   list    
   revoke  
   help    Print this message or the help of the given subcommand(s)
@@ -1689,6 +1757,24 @@ Options:
       --note <NOTE>        
   -h, --help               Print help
   -V, --version            Print version
+```
+
+### `aegis session renew`
+
+```text
+Create or renew the session of agent clients (what `aegis client` runs). A renewed session keeps its
+id and approvals; its old token stops working
+
+Usage: aegis session renew [OPTIONS] --agent <AGENTS>
+
+Options:
+      --agent <AGENTS>  
+      --json            Machine-readable JSON output
+      --home <HOME>     AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                        ~/.local/share/aegis) [env: AEGIS_HOME=]
+      --ttl <TTL>       [default: 7d]
+  -h, --help            Print help
+  -V, --version         Print version
 ```
 
 ### `aegis session list`
@@ -2205,12 +2291,6 @@ Options:
   -V, --version                  Print version
 ```
 
-### `aegis isolation only`
-
-```text
-
-```
-
 ### `aegis isolation refresh`
 
 ```text
@@ -2226,12 +2306,6 @@ Options:
                      ~/.local/share/aegis) [env: AEGIS_HOME=]
   -h, --help         Print help
   -V, --version      Print version
-```
-
-### `aegis isolation service.`
-
-```text
-
 ```
 
 ### `aegis isolation remove`
@@ -2279,7 +2353,8 @@ Usage: aegis client [OPTIONS] <COMMAND>
 Commands:
   add     New session for a client; its token goes to ~/.config/aegis/<name>.token (0600) and the
           MCP server is registered in the client (claude-code, codex)
-  renew   New sessions for every client that has a token file (the old ones are revoked)
+  renew   Renew the session of every client that has a token file: new tokens, same approvals.
+          Running agents pick them up; in separate-user mode it asks for Touch ID, not sudo
   remove  Revoke a client's sessions, delete its token file and its MCP registration
   help    Print this message or the help of the given subcommand(s)
 
@@ -2304,7 +2379,7 @@ Arguments:
 
 Options:
       --json         Machine-readable JSON output
-      --ttl <TTL>    [default: 12h]
+      --ttl <TTL>    [default: 7d]
       --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                      ~/.local/share/aegis) [env: AEGIS_HOME=]
       --no-register  Only create the session and the token file
@@ -2312,22 +2387,17 @@ Options:
   -V, --version      Print version
 ```
 
-### `aegis client MCP`
-
-```text
-
-```
-
 ### `aegis client renew`
 
 ```text
-New sessions for every client that has a token file (the old ones are revoked)
+Renew the session of every client that has a token file: new tokens, same approvals. Running agents
+pick them up; in separate-user mode it asks for Touch ID, not sudo
 
 Usage: aegis client renew [OPTIONS]
 
 Options:
       --json         Machine-readable JSON output
-      --ttl <TTL>    [default: 12h]
+      --ttl <TTL>    [default: 7d]
       --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
                      ~/.local/share/aegis) [env: AEGIS_HOME=]
   -h, --help         Print help
@@ -2368,6 +2438,15 @@ Commands:
   reveal    Show a value on this terminal (Touch ID)
   copy      Copy a value to the clipboard, hidden from history, cleared afterwards (Touch ID)
   put       Store a value through the custodian (Touch ID)
+  fill      Type the values that are missing, all with one confirmation (Touch ID): what agents
+            asked for, and what the aegis.yaml found from here names and AEGIS does not have
+  setup     Set up every project under a directory with one confirmation (Touch ID)
+  allow     Let agents run commands with a project's development values, in any worktree (Touch ID)
+  disallow  Agents may no longer use a project's values
+  allowed   Projects whose development values agents may use
+  requests  What agents are waiting for
+  approve   Approve an access request (Touch ID)
+  deny      Refuse an access request
   run       Run an approved profile's command with its values (Touch ID)
   help      Print this message or the help of the given subcommand(s)
 
@@ -2522,6 +2601,199 @@ Options:
   -V, --version                    Print version
 ```
 
+### `aegis owner fill`
+
+```text
+Type the values that are missing, all with one confirmation (Touch ID): what agents asked for, and
+what the aegis.yaml found from here names and AEGIS does not have
+
+Usage: aegis owner fill [OPTIONS] [REF|VARIABLE]...
+
+Arguments:
+  [REF|VARIABLE]...  Only these: references, or variables of the aegis.yaml found from here
+
+Options:
+      --from <PATH>  Take the missing values from this dotenv file instead of typing them (the file
+                     is not modified)
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -y, --yes          
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis owner setup`
+
+```text
+Set up every project under a directory with one confirmation (Touch ID)
+
+Finds the repositories, writes the aegis.yaml of those that have none, stores the development values
+their local .env files hold and AEGIS does not, and lets agents use the development values of every
+project. It shows the plan first, by name. Env files are not modified, stored values are not
+replaced, and nothing is committed. Running it again only adds what is new.
+
+Usage: aegis owner setup [OPTIONS] [DIR]
+
+Arguments:
+  [DIR]
+          Where your projects are (default: the current directory)
+
+Options:
+      --dry-run
+          Show the plan; change nothing
+
+      --json
+          Machine-readable JSON output
+
+      --home <HOME>
+          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis, ~/.local/share/aegis)
+          
+          [env: AEGIS_HOME=]
+
+      --no-allow
+          Do not let agents use the values: allow the projects yourself
+
+  -y, --yes
+          
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+```
+
+### `aegis owner allow`
+
+```text
+Let agents run commands with a project's development values, in any worktree (Touch ID)
+
+Without a name, the project is the one of the aegis.yaml found from here, and the other namespaces
+it refers to are shared with it after you confirm them.
+
+Usage: aegis owner allow [OPTIONS] [PROJECT]
+
+Arguments:
+  [PROJECT]
+          
+
+Options:
+      --all
+          Every project, those you create later included
+
+      --json
+          Machine-readable JSON output
+
+      --env <ENV>
+          [default: development]
+
+      --home <HOME>
+          AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis, ~/.local/share/aegis)
+          
+          [env: AEGIS_HOME=]
+
+      --share <NAMESPACE>
+          Also share this namespace with the project (repeatable)
+
+  -y, --yes
+          
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+```
+
+### `aegis owner disallow`
+
+```text
+Agents may no longer use a project's values
+
+Usage: aegis owner disallow [OPTIONS] [PROJECT]
+
+Arguments:
+  [PROJECT]  
+
+Options:
+      --all          Withdraw every grant
+      --json         Machine-readable JSON output
+      --env <ENV>    
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis owner allowed`
+
+```text
+Projects whose development values agents may use
+
+Usage: aegis owner allowed [OPTIONS]
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis owner requests`
+
+```text
+What agents are waiting for
+
+Usage: aegis owner requests [OPTIONS]
+
+Options:
+      --all          Decided requests too
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis owner approve`
+
+```text
+Approve an access request (Touch ID)
+
+Usage: aegis owner approve [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json         Machine-readable JSON output
+      --ttl <TTL>    [default: 1h]
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
+### `aegis owner deny`
+
+```text
+Refuse an access request
+
+Usage: aegis owner deny [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json         Machine-readable JSON output
+      --home <HOME>  AEGIS home directory (default: $AEGIS_HOME, $XDG_DATA_HOME/aegis,
+                     ~/.local/share/aegis) [env: AEGIS_HOME=]
+  -h, --help         Print help
+  -V, --version      Print version
+```
+
 ### `aegis owner run`
 
 ```text
@@ -2629,12 +2901,6 @@ Options:
                          ~/.local/share/aegis) [env: AEGIS_HOME=]
       --yes              Do not ask for confirmation (and, for Homebrew/cargo, run their command)
   -h, --help             Print help
-```
-
-### `aegis self and`
-
-```text
-
 ```
 
 ### `aegis self rollback`

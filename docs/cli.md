@@ -16,7 +16,7 @@ The complete, generated reference for every command and flag is
   `access approve`, `profile approve`, `policy apply`, `service apply|remove`,
   `providers add|remove`, `providers leases --revoke`, `key *`, `backup`, `restore`,
   `device card|add|grant|export|import`, `findings --triage`, `gateway serve`,
-  `isolation`, `client`, `self update|rollback` (except `--dry-run`). Markers are a speed bump against agents that follow instructions or act by
+  `isolation`, `client`, `owner setup|allow|fill|approve|put|copy|reveal|run`, `session renew`, `self update|rollback` (except `--dry-run`). Markers are a speed bump against agents that follow instructions or act by
   accident, **not a security boundary**: a same-user process can unset them. Separate-user
   isolation is the boundary (docs/isolation.md). Under `sudo` the markers are gone (sudo
   resets the environment): for `sudo aegis isolation …` the sudo password is the guard. The refusal does not name the markers it
@@ -30,7 +30,7 @@ The complete, generated reference for every command and flag is
 | Code | Meaning |
 |---:|---|
 | 0 | success |
-| 1 | completed, but a check failed (`validate`, `audit verify`, `policy test`, `doctor` errors) |
+| 1 | completed, but a check failed (`validate`, `project check`, `audit verify`, `policy test`, `doctor` errors) |
 | 2 | invalid input or usage |
 | 3 | not found |
 | 4 | conflict (already exists, ambiguous) |
@@ -63,16 +63,18 @@ is 8).
 | Hygiene | `aegis security`, `aegis findings --severity high`, `aegis graph duplicates`, `aegis graph conflicts` |
 | Store a value | `aegis secret put aegis://ns/env/path` (prompt without echo, or stdin) |
 | Import a dotenv | `aegis import dotenv .env --namespace ns --env development` |
-| Wire a project | `aegis bind KEY aegis://…`, `aegis validate`, `aegis example -o .env.example` |
+| Wire a project | `aegis project init`, `aegis project check`, `aegis bind KEY aegis://…`, `aegis validate`, `aegis example -o .env.example` |
+| Set up every project | `aegis owner setup ~/code --dry-run`, `aegis owner setup ~/code --skip infra`, `aegis owner allow --all` |
+| Let agents develop one | `aegis owner allow`, `aegis owner fill`, `aegis owner allowed`, `aegis owner disallow PROJECT` |
 | Run | `aegis run -- cmd`, `aegis run --env staging --profile migrate`, `aegis run --dry-run` |
 | Providers | `aegis providers add NAME --config file.yaml`, `aegis providers sync`, `aegis providers caps` |
-| Agents | `aegis client add claude-code`, `aegis client renew`, `aegis session create --agent NAME --ttl 2h --env development`, `aegis access list`, `aegis access approve ID`, `aegis session revoke ID` |
+| Agents | `aegis client add claude-code`, `aegis client renew`, `aegis session create --agent NAME --ttl 2h --env development`, `aegis owner requests`, `aegis owner approve ID`, `aegis session revoke ID` |
 | Policy | `aegis policy test suite.yaml --policy p.yaml`, `aegis policy apply p.yaml`, `aegis policy show` |
 | Services | `aegis service apply svc.yaml`, `aegis gateway serve`, `aegis gateway invoke SERVICE OP` |
 | Audit | `aegis audit list --session ID`, `aegis audit verify` |
 | Keys and backup | `aegis key export --out id.age`, `aegis key rotate`, `aegis backup --out b.age`, `aegis restore --from b.age --identity-export id.age` |
 | Use a provider's value | `aegis secret link aegis://ns/env/path --provider NAME --id ITEM`, `aegis secret share NS --with PROJECT` |
-| Agent runs | `aegis profile approve test --manifest aegis.yaml`, `aegis run --profile test` |
+| Agent runs | `aegis run -- cmd` (allowed project), `aegis profile approve test --manifest aegis.yaml`, `aegis run --profile test` |
 | Other devices | `aegis device card`, `aegis device export NAME --out f.age`, `aegis device import f.age` ([devices.md](devices.md)) |
 | Health | `aegis doctor`, `aegis backup --verify b.age` |
 | Completions | `aegis completions zsh > ~/.zfunc/_aegis` |

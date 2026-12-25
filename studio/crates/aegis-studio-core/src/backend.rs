@@ -48,6 +48,10 @@ pub fn refusal(req: &Req) -> Option<&'static str> {
         Req::ProfileRun { .. } => {
             Some("run profiles with `aegis owner run`: their values never reach Studio")
         }
+        // Session tokens go from the custodian to the clients' files (`aegis client`).
+        Req::ClientIssue { .. } => {
+            Some("use `aegis client add` or `aegis client renew`: tokens never reach Studio")
+        }
         _ => None,
     }
 }
@@ -61,6 +65,58 @@ pub fn send(b: &dyn Backend, req: Req) -> R {
         return Err("values are shown only through Reveal".into());
     }
     b.call(req)
+}
+
+/// Bind a variable from this process, as the user who owns the project: the custodian of a
+/// separate-user installation can read the project's directory at most, never write to it.
+/// `ask` is the owner plane, which knows where the project is and which references exist.
+fn bind_here(ask: &mut dyn FnMut(Req) -> R, req: Req) -> R {
+    let Req::Bind {
+        project,
+        worktree,
+        key,
+        reference,
+        environment,
+    } = req
+    else {
+        return Err("internal error".into());
+    };
+    let reference = aegis_core::manifest::normalize_ref(&reference).map_err(|e| e.message)?;
+    ask(Req::Describe {
+        target: reference.clone(),
+    })?;
+    let found = ask(Req::Project {
+        project,
+        environment: None,
+    })?;
+    let p = &found["project"];
+    let trees = p["worktrees"].as_array().cloned().unwrap_or_default();
+    let tree = match &worktree {
+        Some(w) => trees.iter().find(|t| t["path"] == w.as_str()),
+        None => trees
+            .iter()
+            .find(|t| t["is_main"] == true)
+            .or(trees.first()),
+    }
+    .and_then(|t| t["path"].as_str())
+    .ok_or("the project has no such worktree")?;
+    let root = PathBuf::from(tree.strip_prefix("dir:").unwrap_or(tree));
+    let dir = match p["rel_path"].as_str() {
+        None | Some("" | ".") => root,
+        Some(rel) => root.join(rel),
+    };
+    let name = p["name"].as_str().unwrap_or_default();
+    aegis_core::ops::bind(
+        &dir,
+        name,
+        &key,
+        &reference,
+        aegis_core::registry::model::Access::Runtime,
+        environment.as_deref(),
+        None,
+    )
+    .map_err(|e| e.message)
+    .and_then(|b| serde_json::to_value(b).map_err(|_| "internal error".into()))
 }
 
 /// The real planes.
@@ -118,7 +174,10 @@ impl Backend for Live {
                 if self.logout.swap(false, Ordering::SeqCst) {
                     client.logout();
                 }
-                let r = client.request(req, &sign);
+                let r = match req {
+                    Req::Bind { .. } => bind_here(&mut |q| client.request(q, &sign), req),
+                    req => client.request(req, &sign),
+                };
                 self.session.store(client.logged_in(), Ordering::SeqCst);
                 // "End session" pressed while this request waited: end it now. Checked after
                 // the store above, so a press at any point leaves `session` false: end_session
@@ -201,6 +260,43 @@ mod tests {
             },
         );
         assert!(r.unwrap_err().contains("aegis owner run"));
+        let r = send(
+            &Echo,
+            Req::ClientIssue {
+                clients: vec!["claude-code".into()],
+                ttl_secs: 60,
+            },
+        );
+        assert!(r.unwrap_err().contains("aegis client"));
+    }
+
+    #[test]
+    fn in_owner_mode_a_binding_is_written_by_the_user() {
+        let d = tempfile::tempdir().unwrap();
+        let main = d.path().join("shop");
+        std::fs::create_dir_all(main.join("apps/web")).unwrap();
+        let mut ask = |q: Req| match q {
+            Req::Describe { target } if target.ends_with("/known") => Ok(serde_json::json!({})),
+            Req::Describe { .. } => Err("unknown secret reference".into()),
+            Req::Project { .. } => Ok(serde_json::json!({"project": {
+                "name": "web", "rel_path": "apps/web",
+                "worktrees": [{"path": main, "is_main": true}],
+            }})),
+            q => panic!("{q:?} must not reach the plane"),
+        };
+        let bind = |reference: &str, worktree: Option<&str>| Req::Bind {
+            project: "1".into(),
+            worktree: worktree.map(Into::into),
+            key: "API_KEY".into(),
+            reference: reference.into(),
+            environment: None,
+        };
+        assert!(bind_here(&mut ask, bind("aegis://web/dev/unknown", None)).is_err());
+        assert!(bind_here(&mut ask, bind("aegis://web/dev/known", Some("/etc"))).is_err());
+        assert!(!main.join("apps/web/aegis.yaml").exists());
+        bind_here(&mut ask, bind("aegis://web/dev/known", None)).unwrap();
+        let text = std::fs::read_to_string(main.join("apps/web/aegis.yaml")).unwrap();
+        assert!(text.contains("aegis://web/development/known"), "{text}");
     }
 
     #[test]

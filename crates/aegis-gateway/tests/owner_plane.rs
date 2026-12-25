@@ -485,3 +485,184 @@ fn owner_runs_an_approved_profile_with_presence() {
     assert!(!r.ok);
     assert!(!format!("{r:?}").contains(CANARY));
 }
+
+/// The whole path of ADR 0024: the owner allows a project once, agents get its development
+/// values and nothing else, and renewing the client's session changes nothing but the token.
+#[test]
+fn agents_of_an_allowed_project_get_its_development_values() {
+    use aegis_gateway::{PlaneRequest, PlaneResponse};
+    let e = env();
+    let prompts = Arc::new(Mutex::new(vec![]));
+    let p2 = prompts.clone();
+    let sign = |m: &str, s: &str| -> Result<String, String> {
+        p2.lock().unwrap().push(s.to_string());
+        Ok(e.key.sign(m))
+    };
+    let mut c = OwnerClient::new(&e.owner_socket);
+    c.login(&sign).unwrap();
+    let issue = || {
+        let v = c
+            .call(
+                Req::ClientIssue {
+                    clients: vec!["claude-code".into(), "codex".into()],
+                    ttl_secs: 7 * 86400,
+                },
+                &sign,
+            )
+            .unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 2);
+        (v[0]["token"].as_str().unwrap().to_string(), v[0].clone())
+    };
+    let (token, first) = issue();
+    let dev = "aegis://acme/development/llm/key";
+    let run = |token: &str, project: &str, env: &str, refs: &[&str]| -> PlaneResponse {
+        client::plane(
+            &e.home.socket_path(),
+            &PlaneRequest::RunProject {
+                session_token: token.into(),
+                project: project.into(),
+                environment: env.into(),
+                refs: refs.iter().map(|r| r.to_string()).collect(),
+            },
+            Duration::from_secs(20),
+        )
+        .unwrap()
+    };
+    let why = |r: PlaneResponse| {
+        assert!(!r.ok && r.result.is_none());
+        r.error.unwrap().message
+    };
+    let m = why(run(&token, "acme", "development", &[dev]));
+    assert!(m.contains("aegis owner allow acme"), "{m}");
+    let allow = |env: &str| {
+        c.call(
+            Req::ProjectAllow {
+                project: "acme".into(),
+                environment: env.into(),
+                namespaces: vec!["shared".into()],
+            },
+            &sign,
+        )
+    };
+    assert!(allow("production").is_err());
+    allow("development").unwrap();
+    let v = run(&token, "acme", "development", &[dev]).result.unwrap();
+    assert_eq!(v["missing"], serde_json::json!([dev]));
+    assert_eq!(v["values_b64"], serde_json::json!({}));
+    // one confirmation for several values
+    let before = prompts.lock().unwrap().len();
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+    let item = |r: &str, v: &str| aegis_core::owner_api::FillItem {
+        reference: r.into(),
+        value_b64: b64(v),
+    };
+    let shared = "aegis://shared/development/key";
+    let bad = c.call(
+        Req::SecretFill {
+            items: vec![item(dev, "synthetic-dev"), item(shared, "")],
+            allow_all: None,
+        },
+        &sign,
+    );
+    assert!(bad.unwrap_err().contains("empty"));
+    c.call(
+        Req::SecretFill {
+            items: vec![item(dev, "synthetic-dev"), item(shared, "synthetic-shared")],
+            allow_all: None,
+        },
+        &sign,
+    )
+    .unwrap();
+    assert_eq!(prompts.lock().unwrap().len(), before + 2);
+    let r = run(&token, "acme", "development", &[dev, shared]);
+    assert!(r.ok, "{r:?}");
+    let v = r.result.unwrap();
+    assert_eq!(v["values_b64"][dev], b64("synthetic-dev"));
+    assert_eq!(v["values_b64"][shared], b64("synthetic-shared"));
+    // production stays out, whatever the request calls itself
+    why(run(&token, "acme", "development", &[dev, REF]));
+    why(run(&token, "acme", "production", &[REF]));
+    why(run(&token, "other", "development", &[dev]));
+    why(run("aegis_st_forged", "acme", "development", &[dev]));
+    // the agent's token opens nothing on the owner plane
+    let r = client::owner(
+        &e.owner_socket,
+        &OwnerRequest::Api {
+            token: token.clone(),
+            req: Req::ProjectGrants {},
+            presence: None,
+        },
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(!r.ok);
+    // renewed: same session, new token, the old one is dead
+    let (token2, second) = issue();
+    assert_eq!(first["session"], second["session"]);
+    assert_eq!(second["renewed"], true);
+    let m = why(run(&token, "acme", "development", &[dev]));
+    assert!(m.contains("aegis client renew"), "{m}");
+    assert!(run(&token2, "acme", "development", &[dev]).ok);
+    c.call(
+        Req::ProjectDisallow {
+            project: "acme".into(),
+            environment: None,
+        },
+        &sign,
+    )
+    .unwrap();
+    why(run(&token2, "acme", "development", &[dev]));
+    let prompts = prompts.lock().unwrap().join("\n");
+    for p in [
+        "Renew the AEGIS session of claude-code, codex for 7 days",
+        "Let agents use the development values of acme, and share shared with it",
+        "Store 2 new values: aegis://acme/development/llm/key, aegis://shared/development/key",
+    ] {
+        assert!(prompts.contains(p), "{prompts}");
+    }
+    let reg = Registry::open(&e.home).unwrap();
+    let log = aegis_core::audit::query(
+        &reg,
+        &aegis_core::audit::AuditQuery {
+            limit: Some(500),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let log = serde_json::to_string(&log).unwrap();
+    for never in ["synthetic-dev", "synthetic-shared", CANARY, &token, &token2] {
+        assert!(!log.contains(never) && !prompts.contains(never));
+    }
+    assert!(log.contains("project.allow") && log.contains("session.renew"));
+}
+
+/// Isolation is the policy's to require, for this path as for every other.
+#[test]
+fn project_runs_honour_require_isolation() {
+    let e = env();
+    let reg = Registry::open(&e.home).unwrap();
+    aegis_core::grants::allow_project(&reg, "acme", "development", "human").unwrap();
+    aegis_core::policy::apply(
+        &reg,
+        "version: 1\nrequire_isolation: true\nrules: []\n",
+        "human",
+    )
+    .unwrap();
+    let r = client::plane(
+        &e.home.socket_path(),
+        &aegis_gateway::PlaneRequest::RunProject {
+            session_token: e.agent_token.clone(),
+            project: "acme".into(),
+            environment: "development".into(),
+            refs: vec![],
+        },
+        Duration::from_secs(20),
+    )
+    .unwrap();
+    assert!(r.error.unwrap().message.contains("isolation"));
+    assert!(
+        audit_actions(&e.home)
+            .iter()
+            .any(|(a, o)| a == "runtime.inject" && o == "denied")
+    );
+}

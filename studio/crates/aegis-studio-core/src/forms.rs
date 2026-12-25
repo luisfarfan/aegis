@@ -55,6 +55,12 @@ pub fn ref_query(typed: &str) -> Option<String> {
     (q.chars().count() >= 2).then_some(q)
 }
 
+/// The namespace and environment of a reference (`aegis://a/dev/k` → `a`, `development`).
+pub fn ref_scope(reference: &str) -> Option<(String, String)> {
+    let r = aegis_core::manifest::parse_ref(reference).ok()?;
+    Some((r.namespace, r.environment))
+}
+
 /// Provider names: `[a-z0-9_-]{1,64}`.
 pub fn provider_name_ok(name: &str) -> bool {
     (1..=64).contains(&name.len())

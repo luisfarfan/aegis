@@ -165,6 +165,7 @@ jobs:
         run: |
           cargo build --locked -p aegis-cli
           lab/owner/e2e.sh target/debug/aegis
+          python3 lab/owner/agents.py target/debug/aegis
 
   fuzz-smoke:
     runs-on: ubuntu-24.04

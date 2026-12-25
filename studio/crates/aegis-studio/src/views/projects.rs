@@ -53,6 +53,13 @@ fn list(s: &mut Studio, window: &mut Window, cx: &mut Context<Studio>) -> AnyEle
     });
     ui::page(s, "Projects")
         .description("Found in your authorized directories. Git worktrees count as one project.")
+        .action(
+            Button::new("setup-all", "Set up projects…")
+                .primary()
+                .on_click(Studio::click(cx, |s, w, cx| {
+                    sheets::setup::open(s, None, w, cx)
+                })),
+        )
         .child(body)
         .into_any_element()
 }
@@ -126,6 +133,7 @@ fn detail(s: &mut Studio, id: String, _: &mut Window, cx: &mut Context<Studio>) 
         page = page.action(environment(envs, env.as_deref(), cx));
     }
     if v.opt("manifest").is_some() {
+        page = page.action(allow_agents(&v, cx));
         page = page.action(
             Button::new("validate", "Validate aegis.yaml")
                 .primary()
@@ -145,6 +153,47 @@ fn detail(s: &mut Studio, id: String, _: &mut Window, cx: &mut Context<Studio>) 
         );
     }
     page.child(body).into_any_element()
+}
+
+/// Let agents run programs with this project's development values, naming exactly which
+/// namespaces that reaches.
+fn allow_agents(v: &Value, cx: &mut Context<Studio>) -> AnyElement {
+    const ENVIRONMENT: &str = "development";
+    let project = v["project"].s("name");
+    let mut others: Vec<String> = vec![];
+    for b in v.list("bindings") {
+        if let Some((ns, env)) = b.opt("ref").as_deref().and_then(forms::ref_scope)
+            && env == ENVIRONMENT
+            && ns != project
+            && !others.contains(&ns)
+        {
+            others.push(ns);
+        }
+    }
+    Button::new("allow-agents", "Allow agents…")
+        .outline()
+        .on_click(Studio::click(cx, move |s, w, cx| {
+            let shared = match others.is_empty() {
+                true => String::new(),
+                false => format!(
+                    " It also shares with it what it uses from {}.",
+                    others.join(", ")
+                ),
+            };
+            let ask = crate::app::Ask {
+                title: format!("Allow agents in {project}?").into(),
+                consequence: format!("Agents on this Mac can run any command with the development values of {project}, in every worktree, so they can read those values.{shared} Never those stored as production. You can withdraw it in Agents.").into(),
+                button: "Allow".into(),
+                destructive: false,
+            };
+            let req = Req::ProjectAllow {
+                project: project.clone(),
+                environment: ENVIRONMENT.into(),
+                namespaces: others.clone(),
+            };
+            s.confirm_act(ask, req, "Agents can use it now.", |_, _, _, _| {}, w, cx)
+        }))
+        .into_any_element()
 }
 
 /// Which environment the page resolves references for.

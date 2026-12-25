@@ -70,6 +70,9 @@ pub enum Command {
         #[arg(long)]
         env: Option<String>,
     },
+    /// This project's aegis.yaml: create it, and check it names every credential
+    #[command(subcommand)]
+    Project(ProjectCmd),
     /// Describe a secret reference or a variable name (metadata only)
     Describe {
         target: String,
@@ -138,6 +141,9 @@ pub enum Command {
         output: Option<PathBuf>,
     },
     /// Run a command with the resolved environment injected
+    ///
+    /// An agent session runs any command with the development values of a project the owner
+    /// allowed (`aegis owner allow`), or an approved profile (--profile).
     Run {
         #[arg(long)]
         env: Option<String>,
@@ -151,9 +157,14 @@ pub enum Command {
         /// Show what would be injected (names only) without running
         #[arg(long)]
         dry_run: bool,
-        /// Agent on another OS user: ask the gateway at this socket (env AEGIS_GATEWAY_SOCKET)
+        /// Ask the gateway at this socket (env AEGIS_GATEWAY_SOCKET). Default for agents:
+        /// this machine's gateway in separate-user mode
         #[arg(long, env = "AEGIS_GATEWAY_SOCKET")]
         connect: Option<PathBuf>,
+        /// Agent session token (default: AEGIS_SESSION_TOKEN, else the file `aegis client
+        /// add` wrote for this agent)
+        #[arg(long, value_name = "PATH")]
+        token_file: Option<PathBuf>,
         #[arg(last = true)]
         argv: Vec<String>,
     },
@@ -720,12 +731,47 @@ pub enum SessionCmd {
         #[arg(long)]
         note: Option<String>,
     },
+    /// Create or renew the session of agent clients (what `aegis client` runs). A renewed
+    /// session keeps its id and approvals; its old token stops working
+    Renew {
+        #[arg(long = "agent", required = true)]
+        agents: Vec<String>,
+        #[arg(long, default_value = "7d")]
+        ttl: String,
+    },
     List {
         #[arg(long)]
         all: bool,
     },
     Revoke {
         id: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ProjectCmd {
+    /// Write the first aegis.yaml: one reference per credential the project's files name.
+    /// Needs no vault and never writes a value; agents may run it
+    Init {
+        /// Project directory (default: the root of this worktree)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Project name, which is also its namespace (default: from its files or repository)
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "development")]
+        env: String,
+        /// Reference to use for a variable, e.g. one already in the vault (repeatable)
+        #[arg(long = "ref", value_name = "VARIABLE=REF")]
+        refs: Vec<String>,
+        /// Print the file; write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Exit 1 if the project uses a credential its aegis.yaml does not declare (for CI)
+    Check {
+        #[arg(long)]
+        dir: Option<PathBuf>,
     },
 }
 
@@ -939,6 +985,85 @@ pub enum OwnerCmd {
         #[arg(long)]
         description: Option<String>,
     },
+    /// Type the values that are missing, all with one confirmation (Touch ID): what agents
+    /// asked for, and what the aegis.yaml found from here names and AEGIS does not have
+    Fill {
+        /// Only these: references, or variables of the aegis.yaml found from here
+        #[arg(value_name = "REF|VARIABLE")]
+        references: Vec<String>,
+        /// Take the missing values from this dotenv file instead of typing them (the file is
+        /// not modified)
+        #[arg(long, value_name = "PATH")]
+        from: Option<PathBuf>,
+        #[arg(long, short, requires = "from")]
+        yes: bool,
+    },
+    /// Set up every project under a directory with one confirmation (Touch ID)
+    ///
+    /// Finds the repositories, writes the aegis.yaml of those that have none, stores the
+    /// development values their local .env files hold and AEGIS does not, and lets agents use
+    /// the development values of every project. It shows the plan first, by name. Env files are
+    /// not modified, stored values are not replaced, and nothing is committed. Running it again
+    /// only adds what is new.
+    Setup {
+        /// Where your projects are (default: the current directory)
+        dir: Option<PathBuf>,
+        /// Show the plan; change nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// Leave this project out: its directory, as the plan names it (repeatable). For those
+        /// whose local .env holds production credentials
+        #[arg(long = "skip", value_name = "PROJECT")]
+        skip: Vec<String>,
+        /// Do not let agents use the values: allow the projects yourself
+        #[arg(long)]
+        no_allow: bool,
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Let agents run commands with a project's development values, in any worktree (Touch ID)
+    ///
+    /// Without a name, the project is the one of the aegis.yaml found from here, and the other
+    /// namespaces it refers to are shared with it after you confirm them.
+    Allow {
+        project: Option<String>,
+        /// Every project, those you create later included
+        #[arg(long, conflicts_with_all = ["project", "share"])]
+        all: bool,
+        #[arg(long, default_value = "development")]
+        env: String,
+        /// Also share this namespace with the project (repeatable)
+        #[arg(long = "share", value_name = "NAMESPACE")]
+        share: Vec<String>,
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Agents may no longer use a project's values
+    Disallow {
+        #[arg(required_unless_present = "all")]
+        project: Option<String>,
+        /// Withdraw every grant
+        #[arg(long, conflicts_with = "project")]
+        all: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Projects whose development values agents may use
+    Allowed,
+    /// What agents are waiting for
+    Requests {
+        /// Decided requests too
+        #[arg(long)]
+        all: bool,
+    },
+    /// Approve an access request (Touch ID)
+    Approve {
+        id: String,
+        #[arg(long, default_value = "1h")]
+        ttl: String,
+    },
+    /// Refuse an access request
+    Deny { id: String },
     /// Run an approved profile's command with its values (Touch ID)
     ///
     /// The project and environment come from the aegis.yaml found from here unless given.
@@ -963,15 +1088,16 @@ pub enum ClientCmd {
     /// the MCP server is registered in the client (claude-code, codex)
     Add {
         name: String,
-        #[arg(long, default_value = "12h")]
+        #[arg(long, default_value = "7d")]
         ttl: String,
         /// Only create the session and the token file
         #[arg(long)]
         no_register: bool,
     },
-    /// New sessions for every client that has a token file (the old ones are revoked)
+    /// Renew the session of every client that has a token file: new tokens, same approvals.
+    /// Running agents pick them up; in separate-user mode it asks for Touch ID, not sudo
     Renew {
-        #[arg(long, default_value = "12h")]
+        #[arg(long, default_value = "7d")]
         ttl: String,
     },
     /// Revoke a client's sessions, delete its token file and its MCP registration

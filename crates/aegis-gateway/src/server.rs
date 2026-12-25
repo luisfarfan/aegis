@@ -782,18 +782,7 @@ async fn process_plane(
                         return Err(e);
                     }
                 };
-                let plan = aegis_core::runtime::plan_snapshot(&p, |r| {
-                    match aegis_core::secrets::remote_target(&reg, r)? {
-                        None => {
-                            let vault = st2.current_vault()?;
-                            aegis_core::secrets::read_vault_value(&reg, &vault, r)
-                        }
-                        Some((provider, ext)) => {
-                            let cfg = aegis_core::providers::get(&reg, &provider)?;
-                            handle.block_on(aegis_core::providers::read(&cfg, &ext))
-                        }
-                    }
-                })?;
+                let plan = aegis_core::runtime::plan_snapshot(&p, |r| read_ref(&st2, &reg, &handle, r))?;
                 let _ = audit::record(&reg, &actor, "runtime.inject", Some(&p.project), "ok",
                     serde_json::json!({"profile": p.profile, "environment": p.environment, "snapshot": p.sha256, "injected": plan.injected, "via": "gateway", "isolation": match iso { Isolation::SeparateUser => "separate-user", _ => "same-user" }}));
                 let injected = plan.injected.clone();
@@ -813,19 +802,90 @@ async fn process_plane(
                 }))
             })
             .await;
-            match res {
-                Ok(Ok(v)) => PlaneResponse::ok(rid, v),
-                Ok(Err(e)) => {
-                    let r = denied(rid, &e);
-                    let err = r.error.unwrap_or(crate::protocol::GatewayError {
-                        code: "internal".into(),
-                        message: "internal error".into(),
-                    });
-                    PlaneResponse::err(rid, &err.code, err.message)
-                }
-                Err(_) => PlaneResponse::err(rid, "internal", "internal error"),
-            }
+            run_response(rid, res)
         }
+        PlaneRequest::RunProject {
+            session_token,
+            project,
+            environment,
+            refs,
+        } => {
+            let st2 = st.clone();
+            let handle = tokio::runtime::Handle::current();
+            let res = tokio::task::spawn_blocking(move || -> aegis_core::Result<serde_json::Value> {
+                use base64::Engine;
+                let reg = st2.registry()?;
+                let s = aegis_core::session::authenticate(&reg, &session_token)?;
+                let actor = Actor {
+                    kind: s.kind,
+                    name: s.principal.clone(),
+                    session_id: Some(s.id.clone()),
+                };
+                let read = || -> aegis_core::Result<_> {
+                    require_isolation(&reg, iso)?;
+                    let (env, refs) = aegis_core::grants::authorize_project_run(&reg, &s, &project, &environment, &refs)?;
+                    let (refs, missing) = aegis_core::grants::stored(&reg, &refs)?;
+                    let mut values = serde_json::Map::new();
+                    for r in &refs {
+                        let v = read_ref(&st2, &reg, &handle, r)?;
+                        values.insert(r.clone(), base64::engine::general_purpose::STANDARD.encode(v.expose()).into());
+                    }
+                    Ok((env, refs, missing, values))
+                };
+                let (env, refs, missing, values) = match read() {
+                    Ok(x) => x,
+                    Err(e) => {
+                        let _ = audit::record(&reg, &actor, "runtime.inject", Some(&project), "denied",
+                            serde_json::json!({"grant": "project", "environment": environment, "via": "gateway", "reason": e.message}));
+                        return Err(e);
+                    }
+                };
+                let _ = audit::record(&reg, &actor, "runtime.inject", Some(&project), "ok",
+                    serde_json::json!({"grant": "project", "environment": env, "refs": refs, "missing": missing, "via": "gateway", "isolation": match iso { Isolation::SeparateUser => "separate-user", _ => "same-user" }}));
+                Ok(serde_json::json!({"project": project, "environment": env, "values_b64": values, "missing": missing}))
+            })
+            .await;
+            run_response(rid, res)
+        }
+    }
+}
+
+/// The value of a ref already authorized for this run: from the vault or its provider.
+fn read_ref(
+    st: &State,
+    reg: &Registry,
+    handle: &tokio::runtime::Handle,
+    r: &str,
+) -> aegis_core::Result<aegis_core::secret::SecretValue> {
+    match aegis_core::secrets::remote_target(reg, r)? {
+        None => {
+            let vault = st.current_vault()?;
+            aegis_core::secrets::read_vault_value(reg, &vault, r)
+        }
+        Some((provider, ext)) => {
+            let cfg = aegis_core::providers::get(reg, &provider)?;
+            handle.block_on(aegis_core::providers::read(&cfg, &ext))
+        }
+    }
+}
+
+/// A run's answer. The hint travels with the message: it is what the agent, and through it
+/// the owner, can do next.
+fn run_response(
+    rid: &str,
+    res: Result<aegis_core::Result<serde_json::Value>, tokio::task::JoinError>,
+) -> PlaneResponse {
+    match res {
+        Ok(Ok(v)) => PlaneResponse::ok(rid, v),
+        Ok(Err(e)) => {
+            let code = denied(rid, &e).error.map(|x| x.code);
+            let message = match &e.hint {
+                Some(h) => format!("{} ({h})", e.message),
+                None => e.message.clone(),
+            };
+            PlaneResponse::err(rid, code.as_deref().unwrap_or("internal"), message)
+        }
+        Err(_) => PlaneResponse::err(rid, "internal", "internal error"),
     }
 }
 

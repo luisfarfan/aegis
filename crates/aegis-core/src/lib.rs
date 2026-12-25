@@ -5,6 +5,7 @@
 pub mod admin;
 pub mod audit;
 pub mod backup;
+pub mod bootstrap;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
 pub mod destinations;
@@ -14,6 +15,7 @@ pub mod envfile;
 pub mod error;
 pub mod failpoint;
 pub mod fingerprint;
+pub mod fleet;
 pub mod grants;
 pub mod graph;
 pub mod identities;

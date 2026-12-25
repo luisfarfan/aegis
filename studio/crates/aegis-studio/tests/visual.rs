@@ -135,6 +135,12 @@ fn cases() -> Vec<(&'static str, Vault, String, Act)> {
         ("sheet-profile", Busy, r("projects/1"), |s, w, cx| {
             sheets::profile::open(s, "1".into(), "dev".into(), None, w, cx)
         }),
+        ("sheet-setup", Busy, r("projects"), |s, w, cx| {
+            sheets::setup::open(s, None, w, cx)
+        }),
+        ("sheet-setup-ready", Busy, r("projects"), |s, w, cx| {
+            sheets::setup::open(s, Some(support::projects_folder()), w, cx)
+        }),
         ("sheet-provider", Busy, r("providers"), |s, w, cx| {
             sheets::provider::open(s, w, cx)
         }),
