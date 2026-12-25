@@ -35,6 +35,7 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ### Changed
 
+- AEGIS Studio is built on PRISM UI 0.5.0.
 - A reference with `required: false` and no value yet no longer stops `aegis run`; `validate`
   reports it as a warning.
 - **Client sessions last 7 days by default** (12 hours before). `aegis client add|renew|remove`
