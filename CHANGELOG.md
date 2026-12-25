@@ -13,6 +13,9 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+### Changed
+- AEGIS Studio is built on PRISM UI 0.5.0.
+
 ### Security
 - `p521` 0.14.0 → 0.14.1 (RUSTSEC-2026-0662; 0.14.0 was yanked). AEGIS was not exposed: `age` pulls the crate in
   through `hpke`, and the affected ECDSA signer (`ecdsa`) was never in the build. No key needs rotation.
