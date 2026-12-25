@@ -52,6 +52,12 @@ are the public interface. A breaking change to any of them requires a new major 
   (`--home`). `aegis doctor` examines the gateway there.
 - Registry schema 5 (`self rollback` to 2.3.0 or earlier needs a backup made before).
 
+### Fixed
+
+- **`aegis isolation refresh` on macOS 27**: moving a service installed before 2.3.0 to the
+  root-owned copy left the old program as an extra argument, and the gateway did not start
+  (exit 2). A service already left like that is repaired by running it again.
+
 ### Security
 - `p521` 0.14.0 → 0.14.1 (RUSTSEC-2026-0662; 0.14.0 was yanked). AEGIS was not exposed: `age` pulls the crate in
   through `hpke`, and the affected ECDSA signer (`ecdsa`) was never in the build. No key needs rotation.
