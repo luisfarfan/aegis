@@ -25,7 +25,8 @@ aegis session create --agent claude-code --ttl 2h --env development [--project a
 ```
 
 The MCP server reads the token from `AEGIS_SESSION_TOKEN`, or from `--token-file <path>` (the
-file must be mode 0600, or the server refuses to start). Without a token, every tool call is
+file must be mode 0600, or the server refuses to start). The file is read again on every call,
+so `aegis client renew` takes effect without a restart. Without a token, every tool call is
 denied. No tool accepts an identity argument. Sessions expire, and `aegis session revoke <id>`
 (or Studio) ends them immediately.
 
@@ -41,7 +42,7 @@ policy, and audited as `mcp.<tool>`.
 | `secrets_describe` | `ref`* | Provider, classification, versions, and the consumers, bindings and services **this session may see** (each project is checked). No value, no value group | `secret.describe` (directly, or through a project in scope that uses the ref) |
 | `secrets_dependencies` | `ref` or `project` (+ `environment`) | Impact of a secret, or what a project needs | `secret.describe` (with `ref`) / `inventory.read` (with `project`) |
 | `secrets_validate_env` | `project`*, `environment`* | Missing, broken and mismatched references from the project's `aegis.yaml`. Literal values are reported as set, never returned | `inventory.read` |
-| `secrets_request_access` | `target_kind`*, `target`*, `operation`* (`service.invoke`, `runtime.inject` or `secret.describe`), `reason`*, `environment`, `service_operation` (required for `service.invoke`) | A pending request id. A human approves it with `aegis access approve <id> [--ttl 1h]`. A service approval covers that one operation, for the service manifest as applied now, until it expires | `access.request` |
+| `secrets_request_access` | `target_kind`*, `target`*, `operation`* (`service.invoke`, `secret.write`, `runtime.inject` or `secret.describe`), `reason`*, `environment`, `service_operation` (required for `service.invoke`) | A pending request id. A human approves it with `aegis owner approve <id> [--ttl 1h]` or in Studio. `secret.write` asks for a development reference to get a value: it takes no value, and the owner fulfils it with `aegis owner fill`. A request the policy could never allow is refused at once. A service approval covers that one operation, for the service manifest as applied now, until it expires | `access.request` |
 | `secrets_access_status` | `request_id` | The status of this session's own requests | none |
 | `services_list` | none | Services this session may invoke, each `invocable` or `approval_required`; others are not listed | `service.invoke` decision |
 | `services_describe` | `service`* | Operations, parameters and limits. No credential. A service the session cannot reach answers "service not found" | `service.invoke` decision |
@@ -97,8 +98,8 @@ telling the agent to ask the human to start it.
 
 ## Client configuration
 
-Create the session token as a human, in a terminal the agent does not control. Store it in a
-0600 file:
+`aegis client add claude-code` (or `codex`) does everything below. By hand, create the session
+token as a human, in a terminal the agent does not control, and store it in a 0600 file:
 
 ```bash
 umask 077; aegis session create --agent claude-code --ttl 8h --env development > ~/.config/aegis/claude-code.token

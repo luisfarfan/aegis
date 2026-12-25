@@ -131,7 +131,19 @@ aegis run -- npm run dev
 Si el proyecto no se llama `payments`, comparte antes el espacio de nombres con él:
 `aegis secret share payments --with <proyecto>`.
 
-**Deja que un agente use una API.** Los [ejemplos](examples) traen la política y el servicio:
+**Deja que los agentes trabajen en tus proyectos.** Una vez para todos; después un agente corre cualquier comando
+con los valores de desarrollo, en cualquier worktree:
+
+```bash
+aegis client add claude-code          # o codex: una vez por máquina
+aegis owner setup ~/code --dry-run    # el plan, por nombre
+aegis owner setup ~/code              # los aegis.yaml, los valores de tus .env locales y el acceso
+```
+
+Los agentes ya pueden usar `aegis run -- npm test`. Deja fuera los proyectos cuyo `.env` tenga credenciales de
+producción con `--skip <proyecto>`. Para uno solo: `aegis project init`, `aegis owner fill`, `aegis owner allow`.
+
+**Deja que un agente use una API sin la clave.** Los [ejemplos](examples) traen la política y el servicio:
 
 ```bash
 aegis policy apply examples/policy.yaml

@@ -60,8 +60,8 @@ Every row is a parity item. `P-` ids are referenced by the parity tests (§6).
 | P-24 | Secret detail | `secret_delete` (danger, `force` when consumers exist) |
 | P-25 | Variable | `describe{NAME}`: occurrences, projects, distinct value groups, matching refs |
 | P-26 | Graph | `graph{focus}`: 7 node kinds, 9 relations, confirmed/inferred, kind legend toggles (value hidden), hover highlights neighbours, focus on click, open secret, truncation notice |
-| P-27 | Agents | `requests` pending: approve with TTL 15m/1h/8h/1d (confirm), deny; recent decisions |
-| P-28 | Agents | `sessions` + `session_revoke`; `profiles` + `profile_revoke` |
+| P-27 | Agents | `requests` pending: approve with TTL 15m/1h/8h/1d (confirm), deny; a secret an agent prepared opens Store value; recent decisions |
+| P-28 | Agents | `sessions` + `session_revoke`; `profiles` + `profile_revoke`; `project_grants` + `project_disallow`, and `project_allow` from the project page or for every project; "Set up projects…" on Projects: folder, plan with a checkbox per project, one confirmation (ADR 0024) |
 | P-29 | Policy | `policy` rules and provenance; apply from file |
 | P-30 | Providers | `providers` with capabilities; check, refresh, refresh all, remove (confirm) |
 | P-31 | Providers | add: typed forms for dotenv, sops, openbao, aws-ssm, aws-secrets-manager, github, cloudflare |
