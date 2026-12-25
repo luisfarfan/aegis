@@ -770,6 +770,67 @@ mod tests {
         }
     }
 
+    /// The script's own functions, on service files as each version left them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn refresh_points_the_service_at_the_copy_and_keeps_its_arguments() {
+        let start = LAYOUT.script.find("service_arg() {").unwrap();
+        let end = LAYOUT.script.find("if [ $REFRESH = 1 ]; then").unwrap();
+        let stable = format!("{}/aegis", crate::install::STABLE_DIR);
+        let rest = [
+            "gateway",
+            "serve",
+            "--socket",
+            "/var/aegis-run/gateway.sock",
+        ];
+        let d = tempfile::tempdir().unwrap();
+        let plist = d.path().join("service.plist");
+        for (programs, ok_before) in [
+            // before 2.3.0: the binary where it was installed
+            (vec!["/usr/local/bin/aegis"], false),
+            // after a 2.3.0 refresh on macOS 27: the old program left as an argument
+            (vec![stable.as_str(), "/usr/local/bin/aegis"], false),
+            (vec![stable.as_str()], true),
+        ] {
+            let args: String = programs
+                .iter()
+                .chain(&rest)
+                .map(|a| format!("<string>{a}</string>"))
+                .collect();
+            std::fs::write(
+                &plist,
+                format!(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+                     <key>ProgramArguments</key><array>{args}</array></dict></plist>"
+                ),
+            )
+            .unwrap();
+            let script = format!(
+                "set -euo pipefail\nSTABLE={stable}\n{}\n\
+                 service_ok \"$1\" && echo before\npoint_service \"$1\"\nservice_ok \"$1\" && echo after\n\
+                 plutil -extract ProgramArguments json -o - \"$1\"",
+                &LAYOUT.script[start..end]
+            );
+            let o = Command::new("/bin/bash")
+                .args(["-c", &script, "bash"])
+                .arg(&plist)
+                .output()
+                .unwrap();
+            let out = String::from_utf8(o.stdout).unwrap();
+            assert!(
+                o.status.success(),
+                "{out}{}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+            assert_eq!(out.contains("before\n"), ok_before, "{programs:?}: {out}");
+            assert!(out.contains("after\n"), "{programs:?}: {out}");
+            let got: Vec<String> = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+            let mut want = vec![stable.as_str()];
+            want.extend(rest);
+            assert_eq!(got, want, "{programs:?}");
+        }
+    }
+
     /// The plan of the platform's setup script for a `--bin` the caller owns.
     fn plan_for_user_owned_bin(version: Option<&str>) -> (i32, String) {
         plan_with(root_script_command(), version)

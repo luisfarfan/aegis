@@ -160,17 +160,33 @@ reload() {
   run launchctl bootstrap system "$PLIST"
 }
 
+# Argument $2 of the service in the plist $1; empty when there is none.
+service_arg() { /usr/libexec/PlistBuddy -c "Print :ProgramArguments:$2" "$1" 2>/dev/null || true; }
+# Does the plist $1 run $STABLE, with no second path to aegis after it?
+service_ok() {
+  [ "$(service_arg "$1" 0)" = "$STABLE" ] || return 1
+  case $(service_arg "$1" 1) in */aegis) return 1 ;; esac
+}
+# Make the plist $1 run $STABLE with the arguments it has. Not with `plutil -replace`: given
+# an array item, macOS 27 inserts and keeps the old program as an argument, and the gateway
+# exits with a usage error. A plist left like that by 2.3.0 is repaired too.
+point_service() {
+  /usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 $STABLE" "$1"
+  while case $(service_arg "$1" 1) in */aegis) true ;; *) false ;; esac; do
+    /usr/libexec/PlistBuddy -c "Delete :ProgramArguments:1" "$1"
+  done
+}
+
 if [ $REFRESH = 1 ]; then
   [ -e "$PLIST" ] || { echo "separate-user mode is not set up ($PLIST is missing): run aegis isolation setup"; exit 1; }
   install_bin
-  CUR=$(plutil -extract ProgramArguments.0 raw -o - "$PLIST")
-  if [ "$CUR" != "$STABLE" ]; then
-    # an install from before 2.3.0 runs $CUR in place: point the service at the copy
-    echo "+ point $PLIST at $STABLE (was $CUR)"
+  if ! service_ok "$PLIST"; then
+    # an install from before 2.3.0 runs its binary in place: point the service at the copy
+    echo "+ point $PLIST at $STABLE (was $(service_arg "$PLIST" 0) $(service_arg "$PLIST" 1))"
     if [ $APPLY = 1 ]; then
       T=$(mktemp); cp "$PLIST" "$T"
-      plutil -replace ProgramArguments.0 -string "$STABLE" "$T"
-      plutil -lint "$T" >/dev/null || { echo "rewritten plist is not valid"; rm -f "$T"; exit 1; }
+      point_service "$T"
+      { plutil -lint "$T" >/dev/null && service_ok "$T"; } || { echo "rewritten plist is not valid"; rm -f "$T"; exit 1; }
       install -m 0644 -o root -g wheel "$T" "$PLIST"; rm -f "$T"
     fi
     reload
