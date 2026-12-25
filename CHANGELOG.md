@@ -13,8 +13,44 @@ are the public interface. A breaking change to any of them requires a new major 
 
 ## [Unreleased]
 
+### Added
+
+- **Development access for agents** (ADR 0024). `aegis owner allow` (or "Allow agents…" in
+  Studio) lets agents run any command with a project's development values, in every worktree:
+  `aegis run -- <command>`. Never production, nor a value that is also production's, nor the
+  credential of a brokered service. `aegis owner disallow` withdraws it, `aegis owner allowed`
+  lists it.
+- **Every project at once**: `aegis owner setup <folder>`, or "Set up projects…" in Studio, writes
+  the missing `aegis.yaml` files, stores the development values that local `.env` files hold and
+  allows every project, with one confirmation. `--dry-run` shows the plan and `--skip` leaves a
+  project out. `aegis owner allow --all` and `aegis owner disallow --all` do only the grant.
+- **`aegis project init` and `aegis project check`**: create a project's first `aegis.yaml`
+  from the credentials its files name, and fail when one is not declared. No vault needed.
+- **Secrets an agent prepares**: `secrets_request_access` accepts `secret.write` (a name and a
+  reason, never a value), and `aegis owner fill` asks for every missing value, or takes them from
+  a local file (`--from .env`), and stores them with one confirmation. Studio offers "Store value…" on such a request.
+- `aegis owner requests|approve|deny`, over the owner plane or on your own vault.
+- `aegis session renew`, and `aegis run --token-file`.
+- An `aegis-secrets` skill: how agents use all of this.
+
 ### Changed
+
 - AEGIS Studio is built on PRISM UI 0.5.0.
+- A reference with `required: false` and no value yet no longer stops `aegis run`; `validate`
+  reports it as a warning.
+- **Client sessions last 7 days by default** (12 hours before). `aegis client add|renew|remove`
+  use Touch ID in separate-user mode when you have a presence key, not sudo. Renewing keeps
+  the session's id and approvals and changes its token.
+- **The MCP server reads its token file on every call**: a renewed session works without
+  restarting the agent. A missing file no longer stops the server from starting.
+- An agent's `aegis run` finds its session and the machine's gateway by itself.
+- A request no approval could satisfy is refused when it is made, with what to do instead.
+- `aegis bind` works without a vault of your own. Studio, in owner mode, writes `aegis.yaml` as
+  you: the custodian could not.
+- In separate-user mode, commands that found no vault point to `aegis owner` and
+  `aegis admin`, not to `aegis init`, which now refuses unless you name a directory
+  (`--home`). `aegis doctor` examines the gateway there.
+- Registry schema 5 (`self rollback` to 2.3.0 or earlier needs a backup made before).
 
 ### Security
 - `p521` 0.14.0 → 0.14.1 (RUSTSEC-2026-0662; 0.14.0 was yanked). AEGIS was not exposed: `age` pulls the crate in

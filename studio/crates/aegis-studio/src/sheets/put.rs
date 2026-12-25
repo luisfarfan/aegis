@@ -36,6 +36,15 @@ pub fn open(
     cx: &mut Context<Studio>,
 ) {
     let _ = s;
+    show(reference, "", window, cx)
+}
+
+/// A new secret whose reference an agent already prepared.
+pub fn open_prepared(reference: &str, window: &mut Window, cx: &mut Context<Studio>) {
+    show(None, reference, window, cx)
+}
+
+fn show(reference: Option<String>, prepared: &str, window: &mut Window, cx: &mut Context<Studio>) {
     let studio = cx.entity().downgrade();
     let title = if reference.is_some() {
         "Store a new value"
@@ -53,7 +62,7 @@ pub fn open(
             studio,
             reference: input(
                 "aegis://payments/development/stripe-key",
-                reference.as_deref().unwrap_or(""),
+                reference.as_deref().unwrap_or(prepared),
                 window,
                 cx,
             ),

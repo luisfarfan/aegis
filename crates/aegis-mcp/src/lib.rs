@@ -29,7 +29,11 @@ pub const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 pub const MAX_LINE: usize = 1024 * 1024;
 pub const MAX_OUTPUT: usize = 256 * 1024;
 
-const INSTRUCTIONS: &str = "AEGIS exposes metadata about secrets and configuration (names, references, locations, dependencies, validation) and brokered calls to declared services. It never returns secret values. To use a service, call services_describe, then services_invoke; if access needs approval, call secrets_request_access and ask the human administrator to approve it with `aegis access approve <id>`. To run a program with secrets, ask the human to use `aegis run`.";
+const INSTRUCTIONS: &str = "AEGIS exposes metadata about secrets and configuration (names, references, locations, dependencies, validation) and brokered calls to declared services. It never returns secret values. \
+To run a program with a project's development secrets, run it yourself in your shell: `aegis run -- <command>` in the project (any worktree). It reads the project's aegis.yaml; if there is none, create it with `aegis project init` and commit it. If the project is not allowed yet, ask the owner to run `aegis owner allow` in it once. \
+If a secret is missing, call secrets_request_access with operation secret.write and the reference to create (never a value); the owner types the value with `aegis owner fill` or in AEGIS Studio. \
+To use a service, call services_describe, then services_invoke; if access needs approval, call secrets_request_access and ask the owner to approve it in AEGIS Studio or with `aegis owner approve <id>`. \
+If a call says the session expired or was revoked, ask the owner to run `aegis client renew`; the next call uses the new session, with no restart.";
 
 pub const ERR_PARSE: i64 = -32700;
 pub const ERR_INVALID_REQUEST: i64 = -32600;
@@ -39,13 +43,28 @@ pub const ERR_UNSUPPORTED_VERSION: i64 = -32022;
 
 pub struct Server {
     pub(crate) home: AegisHome,
-    pub(crate) token: Option<Zeroizing<String>>,
+    token: Token,
     pub(crate) socket: PathBuf,
     legacy_version: Option<String>,
     /// Forward every tool call to the gateway instead of opening `AEGIS_HOME`.
     remote: bool,
     /// The caller was verified to run as another OS user (set by the gateway).
     pub(crate) isolated: bool,
+}
+
+/// Where the session token comes from.
+enum Token {
+    None,
+    Fixed(Zeroizing<String>),
+    /// Read again on every call: `aegis client renew` replaces the file while this server,
+    /// and the agent session it belongs to, keep running.
+    File(PathBuf),
+}
+
+impl From<Option<Zeroizing<String>>> for Token {
+    fn from(t: Option<Zeroizing<String>>) -> Self {
+        t.map(Token::Fixed).unwrap_or(Token::None)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -85,7 +104,7 @@ impl Server {
         let socket = home.socket_path();
         Self {
             home,
-            token,
+            token: token.into(),
             socket,
             legacy_version: None,
             remote: false,
@@ -98,7 +117,7 @@ impl Server {
     pub fn connect(socket: PathBuf, token: Option<Zeroizing<String>>) -> Self {
         Self {
             home: AegisHome::at(PathBuf::from("/nonexistent/aegis-connect-mode")),
-            token,
+            token: token.into(),
             socket,
             legacy_version: None,
             remote: true,
@@ -109,6 +128,24 @@ impl Server {
     pub fn with_socket(mut self, socket: PathBuf) -> Self {
         self.socket = socket;
         self
+    }
+
+    /// Take the session token from this file, on every call.
+    pub fn with_token_file(mut self, path: PathBuf) -> Self {
+        self.token = Token::File(path);
+        self
+    }
+
+    /// The session token to use now.
+    pub(crate) fn token(&self) -> Result<Zeroizing<String>, String> {
+        match &self.token {
+            Token::Fixed(t) => Ok(t.clone()),
+            Token::File(p) => aegis_core::session::read_token_file(p).map_err(|e| match e.hint {
+                Some(h) => format!("{} ({h})", e.message),
+                None => e.message,
+            }),
+            Token::None => Err("no AEGIS session: the owner of this machine creates one with `aegis client add <client>`, which also registers this MCP server with its token file".into()),
+        }
     }
 
     /// Handle one JSON-RPC message; returns the response (None for notifications).
@@ -241,9 +278,7 @@ impl Server {
         if !tools::exists(name) {
             return Err(format!("unknown tool: {name}"));
         }
-        let token = self.token.as_ref().ok_or(
-            "no AEGIS session: the administrator must create one and set AEGIS_SESSION_TOKEN for this MCP server",
-        )?;
+        let token = self.token()?;
         let resp = aegis_gateway::client::plane(
             &self.socket,
             &aegis_gateway::PlaneRequest::Tool {
@@ -347,7 +382,7 @@ pub fn execute_tool(
 ) -> Result<Value, String> {
     let server = Server {
         home,
-        token: Some(Zeroizing::new(token.to_string())),
+        token: Token::Fixed(Zeroizing::new(token.to_string())),
         socket,
         legacy_version: None,
         remote: false,

@@ -12,6 +12,24 @@ pub fn pretty<T: Serialize>(v: &T) {
     }
 }
 
+pub fn run_plan(p: &aegis_core::runtime::RunPlan) {
+    println!("project {} / {}", p.project, p.environment);
+    println!("would inject: {}", p.injected.join(", "));
+    if !p.skipped_brokered.is_empty() {
+        println!("brokered (not injected): {}", p.skipped_brokered.join(", "));
+    }
+    if !p.skipped_optional_missing.is_empty() {
+        println!(
+            "optional, missing: {}",
+            p.skipped_optional_missing.join(", ")
+        );
+    }
+    if !p.as_files.is_empty() {
+        println!("as files: {}", p.as_files.join(", "));
+    }
+    println!("inherited: {}", p.inherited.join(", "));
+}
+
 pub fn scan(o: &ScanOutcome) {
     let r = &o.report;
     println!(
@@ -214,9 +232,17 @@ pub fn requests(l: &Vec<aegis_core::session::AccessRequest>) {
             target,
             r.principal,
             until,
-            r.reason.as_deref().unwrap_or("")
+            printable(r.reason.as_deref().unwrap_or(""))
         );
     }
+}
+
+/// Text an agent wrote, for the owner's terminal: no control characters, not endless.
+pub fn printable(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(200)
+        .collect()
 }
 
 pub fn audit(l: &Vec<aegis_core::audit::AuditEvent>) {

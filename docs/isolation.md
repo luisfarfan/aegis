@@ -91,14 +91,14 @@ The examples below use the macOS values.
 4. **Connect each agent client**, as the agent user:
    ```bash
    aegis client add claude-code        # also: codex
-   aegis client renew                  # when the sessions expire (12h by default)
+   aegis client renew                  # when the sessions expire (7 days by default)
    ```
-   `add` creates a session as the custodian (sudo asks for your password: a process without
-   it cannot mint one), writes the token to `~/.config/aegis/<client>.token` (0600) and
+   `add` asks the custodian for a session: with Touch ID over the owner plane, or with sudo
+   if you have no presence key. A process without either cannot mint one. It writes the token to `~/.config/aegis/<client>.token` (0600) and
    registers `aegis mcp --connect /var/aegis-run/gateway.sock --token-file …` in the client.
    The token is never printed. For any other client, `aegis client add <name>
-   --no-register` and point its MCP config at that command yourself; for runs, set
-   `AEGIS_GATEWAY_SOCKET=/var/aegis-run/gateway.sock`.
+   --no-register` and point its MCP config at that command yourself. `aegis run` finds the
+   token and the socket by itself.
 5. **Check the agent's view:**
    ```bash
    aegis doctor --connect /var/aegis-run/gateway.sock
@@ -111,14 +111,17 @@ The examples below use the macOS values.
 - **Who can connect.** The gateway accepts a connection only from the UIDs given with
   `--allow-user` / `--allow-uid`. Other local users get `forbidden_peer`. Every request
   also needs a valid, unrevoked session.
-- **What the socket offers.** It carries four kinds of request: brokered service calls, MCP
-  tool calls (the output guard runs on the custodian side), approved-profile runs, and
-  diagnostics. Sessions, approvals, policies, keys, backups and imports are not reachable
+- **What the socket offers.** It carries five kinds of request: brokered service calls, MCP
+  tool calls (the output guard runs on the custodian side), approved-profile runs,
+  development runs of allowed projects, and diagnostics. Sessions, approvals, policies, keys, backups and imports are not reachable
   through it.
 - **Approved runs.** An approved profile's values cross the socket to the agent user's
   `aegis run`, which execs the pinned command. The values are then in that process, by
   design. Approve only commands you trust, and prefer brokered services, whose
   credentials never leave the custodian.
+- **Allowed projects (ADR 0024).** After `aegis owner allow` (or `--all`, or `aegis owner setup`), a project's development values
+  cross the socket for any command its agents choose, so those agents can read them. The
+  custodian checks every reference on every run; what is stored as production never crosses this way.
 - **Out of scope.** root, users with sudo to the custodian, and `CAP_SYS_PTRACE` are
   outside the model.
 - **Studio and the owner plane (ADR 0019).** Studio runs as you and talks to the

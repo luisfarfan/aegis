@@ -441,6 +441,101 @@ pub fn describe_request(r: &AccessRequest) -> String {
     )
 }
 
+/// Issue or renew the session of each agent client. The result carries the tokens, for the
+/// caller to write to the clients' private token files; they are audited by session id only.
+pub fn issue_clients(
+    reg: &Registry,
+    clients: &[String],
+    ttl_secs: i64,
+    via: Via,
+) -> Result<Vec<(session::IssuedSession, bool)>> {
+    require_human("aegis client")?;
+    if clients.is_empty() || clients.len() > 32 {
+        return Err(Error::invalid("give between 1 and 32 clients"));
+    }
+    // All of them or none: a token is lost for good if a later client fails.
+    let out = reg.atomic(|| {
+        clients
+            .iter()
+            .map(|name| session::issue_client(reg, name, ttl_secs, &Actor::human().name))
+            .collect::<Result<Vec<_>>>()
+    })?;
+    for (issued, renewed) in &out {
+        let s = &issued.session;
+        record(
+            reg,
+            via,
+            if *renewed {
+                "session.renew"
+            } else {
+                "session.create"
+            },
+            Some(&s.id),
+            json!({"principal": s.principal, "kind": "agent", "expires_at": s.expires_at}),
+        );
+    }
+    Ok(out)
+}
+
+/// Let agents run commands with `project`'s values in a development environment, and share
+/// with it the other namespaces its manifest uses (ADR 0024, ADR 0016).
+pub fn allow_project(
+    reg: &Registry,
+    project: &str,
+    environment: &str,
+    namespaces: &[String],
+    via: Via,
+) -> Result<()> {
+    require_human("allow a project's agents")?;
+    if project == crate::grants::ALL_PROJECTS && !namespaces.is_empty() {
+        return Err(Error::invalid(
+            "every project already reaches every development namespace: there is nothing to share",
+        ));
+    }
+    reg.atomic(|| {
+        crate::grants::allow_project(reg, project, environment, &Actor::human().name)?;
+        for ns in namespaces.iter().filter(|n| *n != project) {
+            crate::grants::share(reg, ns, project, &Actor::human().name)?;
+        }
+        Ok(())
+    })?;
+    record(
+        reg,
+        via,
+        "project.allow",
+        Some(project),
+        json!({"environment": crate::registry::model::normalize_env(environment), "shared": namespaces}),
+    );
+    Ok(())
+}
+
+/// Withdrawing only reduces access.
+pub fn disallow_project(
+    reg: &Registry,
+    project: &str,
+    environment: Option<&str>,
+    via: Via,
+) -> Result<usize> {
+    let n = crate::grants::disallow_project(reg, project, environment)?;
+    if n == 0 {
+        return Err(Error::not_found(format!(
+            "{} allowed for agents",
+            match project {
+                crate::grants::ALL_PROJECTS => "no project is".to_string(),
+                p => format!("project '{p}' is not"),
+            }
+        )));
+    }
+    record(
+        reg,
+        via,
+        "project.disallow",
+        Some(project),
+        json!({"environment": environment}),
+    );
+    Ok(n)
+}
+
 pub fn approve_request(reg: &Registry, id: &str, ttl_secs: i64, via: Via) -> Result<AccessRequest> {
     require_human("aegis access approve")?;
     let r = session::decide_for(reg, id, true, &Actor::human().name, ttl_secs)?;
@@ -573,6 +668,7 @@ pub fn put_secret(
     if let Some(d) = description {
         crate::secrets::update_metadata(reg, &r, Some(d), None, None, None)?;
     }
+    let fulfilled = session::fulfil_value_requests(reg, &r, &Actor::human().name)?;
     reg.rebuild_search_index()?;
     let _ = audit::record(
         reg,
@@ -580,7 +676,7 @@ pub fn put_secret(
         "secret.write",
         Some(&r),
         "ok",
-        json!({"version": version, "type": view.secret_type, "via": via.as_str()}),
+        json!({"version": version, "type": view.secret_type, "requests": fulfilled, "via": via.as_str()}),
     );
     Ok((view, version))
 }

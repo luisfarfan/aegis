@@ -69,7 +69,8 @@ impl InvokeResponse {
 
 /// Agent-plane requests other than service calls (ADR 0014), tagged with `kind`. They let an
 /// agent that runs as another OS user use AEGIS without any access to `AEGIS_HOME`: the MCP
-/// server forwards tool calls, `aegis run` asks for an approved profile's variables, and
+/// server forwards tool calls, `aegis run` asks for an approved profile's variables or an
+/// allowed project's development values, and
 /// `aegis doctor --connect` asks what isolation the gateway sees. There is no administrative
 /// request: sessions, approvals, policies and keys are only reachable by the custodian user.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +93,16 @@ pub enum PlaneRequest {
         environment: String,
         #[serde(default)]
         argv: Vec<String>,
+    },
+    /// The development values of a project the owner allowed (ADR 0024), for a command the
+    /// agent chooses. `refs` are the references its `aegis.yaml` names; each one is
+    /// authorized by the gateway. The answer maps each ref to its base64-encoded value and
+    /// lists the ones without a value yet (`missing`).
+    RunProject {
+        session_token: String,
+        project: String,
+        environment: String,
+        refs: Vec<String>,
     },
 }
 

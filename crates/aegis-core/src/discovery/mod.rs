@@ -487,7 +487,7 @@ fn walk_root(root: &Path, excludes: &[String]) -> Result<Walked> {
     Ok(w)
 }
 
-fn project_name(dir: &Path, fallback: &str) -> String {
+pub(crate) fn project_name(dir: &Path, fallback: &str) -> String {
     let read = |n: &str| {
         std::fs::read_to_string(dir.join(n))
             .ok()

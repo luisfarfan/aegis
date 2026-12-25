@@ -10,6 +10,7 @@ pub mod profile;
 pub mod provider;
 pub mod put;
 pub mod reveal;
+pub mod setup;
 pub mod share;
 
 use crate::app::Studio;

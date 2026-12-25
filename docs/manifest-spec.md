@@ -36,6 +36,19 @@ profiles:
     keys: [PORT, LOG_LEVEL]
 ```
 
+## Creating and checking it
+
+`aegis project init` writes the first one: a reference, `aegis://<project>/development/<name>`,
+for each credential named by the project's code, `.env.example`, compose files and local
+`.env`. It writes no values and never replaces a file. The names are a guess, so every entry
+starts with `required: false`: `aegis run` goes on without the ones that have no value and says
+which. Remove what is not a credential, and that line where the project cannot start without it.
+A variable whose name says production gets no reference. `aegis project check` exits 1 when
+shared files name a credential the manifest does not declare. A variable AEGIS should not
+manage is declared without a source: `KEY: { required: false }`. Neither needs a vault.
+
+The file belongs to the project's repository: commit it (ADR 0024).
+
 ## Top-level fields
 
 | Field | Type | Required | Meaning |

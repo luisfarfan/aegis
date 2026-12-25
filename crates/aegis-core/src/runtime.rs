@@ -125,7 +125,13 @@ pub fn plan(
                 plan.skipped_brokered.push(e.key.clone());
                 continue;
             }
-            Resolution::Ref { reference, .. } => fetch(reference)?,
+            Resolution::Ref { reference, .. } => match fetch(reference) {
+                Err(err) if !e.required && err.code == Code::NotFound => {
+                    plan.skipped_optional_missing.push(e.key.clone());
+                    continue;
+                }
+                v => v?,
+            },
             Resolution::Missing => {
                 plan.skipped_optional_missing.push(e.key.clone());
                 continue;
