@@ -2,7 +2,8 @@
 //! and recent decisions. Tokens are credentials: Studio never shows one.
 
 use crate::app::Studio;
-use crate::ui::{self, sp, strs};
+use crate::ui::{self, sp, stack, strs};
+use aegis_core::grants::ALL_PROJECTS;
 use aegis_studio_core::Req;
 use aegis_studio_core::forms::{DEFAULT_TTL, TTLS};
 use aegis_studio_core::json::{Read, items};
@@ -23,6 +24,7 @@ fn what(r: &Value) -> String {
         "service.invoke" => "call".to_string(),
         "runtime.inject" => "run with".to_string(),
         "secret.describe" => "describe".to_string(),
+        "secret.write" => "have a value stored for".to_string(),
         "inventory.read" => "read the inventory of".to_string(),
         o => o.to_string(),
     };
@@ -56,12 +58,14 @@ pub fn render(s: &mut Studio, _window: &mut Window, cx: &mut Context<Studio>) ->
             .into_any_element()
     });
     let sessions = s.with(Req::Sessions {}, cx, |_, v, cx| sessions(items(v), cx));
+    let allowed = s.with(Req::ProjectGrants {}, cx, |_, v, cx| allowed(items(v), cx));
     let profiles = s.with(Req::Profiles {}, cx, |_, v, cx| profiles(items(v), cx));
     let decided = s.with(Req::Requests {}, cx, |_, v, _| decisions(items(v)));
     ui::page(s, "Agents")
-        .description("They see names, call brokered services and run approved profiles. They never receive a value.")
+        .description("They see names, call brokered services, and run programs with the development values of the projects you allow. No tool shows them a value.")
         .child(waiting)
         .child(Section::new("Sessions").child(sessions))
+        .child(Section::new("Allowed projects").child(allowed))
         .child(Section::new("Approved run profiles").child(profiles))
         .child(Section::new("Recent decisions").child(decided))
         .into_any_element()
@@ -94,14 +98,6 @@ fn request(s: &Studio, r: &Value, cx: &mut Context<Studio>) -> SettingsRow {
         }
     );
     let (id1, id2, id3) = (id.clone(), id.clone(), id.clone());
-    let duration = Picker::new(SharedString::from(format!("ttl-{id}")), "Approve for")
-        .value_only()
-        .size(ControlSize::Small)
-        .options(TTLS.iter().map(|(l, _)| format!("For {l}")))
-        .selected(pick)
-        .on_select(Studio::on(cx, move |s, ix: usize, _, _| {
-            s.view.ttl.insert(id1.clone(), ix);
-        }));
     let deny = Button::new(SharedString::from(format!("deny-{id}")), "Deny")
         .outline()
         .small()
@@ -109,6 +105,28 @@ fn request(s: &Studio, r: &Value, cx: &mut Context<Studio>) -> SettingsRow {
         .on_click(Studio::click(cx, move |s, w, cx| {
             let req = Req::RequestDeny { id: id3.clone() };
             s.act("Denying", req, "Denied.", |_, _, _, _| {}, w, cx)
+        }));
+    let about = format!("{reason} Asked {asked}.{manifest}");
+    // Storing the value is the approval: there is nothing to grant for a time.
+    if r.s("operation") == "secret.write" {
+        let target = r.s("target");
+        let store = Button::new(SharedString::from(format!("store-{id}")), "Store value…")
+            .tonal()
+            .small()
+            .accessibility_label(format!("Store a value for {target}"))
+            .on_click(Studio::click(cx, move |_, w, cx| {
+                crate::sheets::put::open_prepared(&target, w, cx)
+            }));
+        return SettingsRow::new(wants, ui::row(sp(cx).sm).child(deny).child(store))
+            .description(about);
+    }
+    let duration = Picker::new(SharedString::from(format!("ttl-{id}")), "Approve for")
+        .value_only()
+        .size(ControlSize::Small)
+        .options(TTLS.iter().map(|(l, _)| format!("For {l}")))
+        .selected(pick)
+        .on_select(Studio::on(cx, move |s, ix: usize, _, _| {
+            s.view.ttl.insert(id1.clone(), ix);
         }));
     let approve = Button::new(SharedString::from(format!("approve-{id}")), "Approve…")
         .tonal()
@@ -132,7 +150,7 @@ fn request(s: &Studio, r: &Value, cx: &mut Context<Studio>) -> SettingsRow {
         .child(duration)
         .child(deny)
         .child(approve);
-    SettingsRow::new(wants, controls).description(format!("{reason} Asked {asked}.{manifest}"))
+    SettingsRow::new(wants, controls).description(about)
 }
 
 fn decisions(all: &[Value]) -> AnyElement {
@@ -170,7 +188,7 @@ fn sessions(list: &[Value], cx: &mut Context<Studio>) -> AnyElement {
         return ui::empty(
             IconName::Bot,
             "No sessions",
-            "Issue one in a terminal with aegis session create --agent <name>. Its token is a credential, so Studio never shows it.",
+            "Connect one in a terminal with aegis client add claude-code (or codex). Its token is a credential, so Studio never shows it.",
         )
         .into_any_element();
     }
@@ -227,6 +245,77 @@ fn sessions(list: &[Value], cx: &mut Context<Studio>) -> AnyElement {
                 },
             ]
         }))
+        .into_any_element()
+}
+
+/// Projects whose development values agents may use (ADR 0024).
+fn allowed(list: &[Value], cx: &mut Context<Studio>) -> AnyElement {
+    let every = |g: &Value| g.s("project") == ALL_PROJECTS;
+    let all = (!list.iter().any(every)).then(|| {
+        Button::new("allow-all", "Allow every project…")
+            .outline()
+            .small()
+            .on_click(Studio::click(cx, |s, w, cx| {
+                let ask = crate::app::Ask {
+                    title: "Allow agents in every project?".into(),
+                    consequence: "Agents on this Mac can run any command with the development values of every project, those you create later included, so they can read those values. Never those stored as production. You can withdraw it here.".into(),
+                    button: "Allow".into(),
+                    destructive: false,
+                };
+                s.confirm_act(ask, aegis_studio_core::setup::allow_all(), "Agents can use every project now.", |_, _, _, _| {}, w, cx)
+            }))
+    });
+    let all = all.map(|b| ui::row(0.).child(b));
+    if list.is_empty() {
+        return stack(sp(cx).sm)
+            .child(ui::none("No project is allowed."))
+            .children(all)
+            .into_any_element();
+    }
+    let table = Table::new("allowed", "Allowed projects")
+        .column(TableColumn::new("Project"))
+        .column(TableColumn::new("Allowed").width(150.))
+        .column(TableColumn::new("").width(110.).trailing())
+        .rows(list.iter().map(|g| {
+            let (project, environment) = (g.s("project"), g.s("environment"));
+            let id = format!("{project}-{environment}");
+            let (name, whose) = match every(g) {
+                true => ("Every project".to_string(), "every project".to_string()),
+                false => (project.clone(), project.clone()),
+            };
+            let rest = match every(g) {
+                true => " This also withdraws the projects you allowed one by one.",
+                false => "",
+            };
+            vec![
+                ui::two_lines(name, environment.clone()),
+                ui::time(
+                    SharedString::from(format!("allowed-{id}")),
+                    &g.s("granted_at"),
+                ),
+                Button::new(SharedString::from(format!("disallow-{id}")), "Withdraw…")
+                    .ghost()
+                    .small()
+                    .accessibility_label(format!("Withdraw {whose} from agents"))
+                    .on_click(Studio::click(cx, move |s, w, cx| {
+                        let ask = crate::app::Ask {
+                            title: format!("Withdraw {whose} from agents?").into(),
+                            consequence: format!("Agents can no longer run programs with the {environment} values of {whose}.{rest} Programs already running keep what they received.").into(),
+                            button: "Withdraw".into(),
+                            destructive: true,
+                        };
+                        let req = Req::ProjectDisallow {
+                            project: project.clone(),
+                            environment: Some(environment.clone()),
+                        };
+                        s.confirm_act(ask, req, "Withdrawn.", |_, _, _, _| {}, w, cx)
+                    }))
+                    .into_any_element(),
+            ]
+        }));
+    stack(sp(cx).sm)
+        .child(table)
+        .children(all)
         .into_any_element()
 }
 
