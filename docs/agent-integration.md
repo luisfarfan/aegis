@@ -52,6 +52,22 @@ its approvals stand, the old token stops working, and running agents pick the ne
 separate-user mode it asks for Touch ID. `aegis client remove <name>` revokes the session and
 unregisters the client.
 
+## Teach your agents
+
+The MCP server tells every connected agent the essentials. The
+[`aegis-secrets`](../skills/aegis-secrets/SKILL.md) skill has the whole flow: running with
+credentials, asking for a new one, calling a service, and what to do with each refusal. Install
+it once per machine, for every project, from a checkout of this repository:
+
+```bash
+mkdir -p ~/.claude/skills ~/.agents/skills
+cp -R forjen-pack/skills/aegis-secrets ~/.claude/skills/     # Claude Code
+cp -R forjen-pack/skills/aegis-secrets ~/.agents/skills/     # Codex
+```
+
+Copy it again after upgrading AEGIS. With FORJEN, `forjen pack add forjen-pack` distributes it to the
+repositories that list the pack `aegis`.
+
 ## Development values: every project at once
 
 ```bash
@@ -97,7 +113,6 @@ When a variable is new, the agent prepares it: it binds the name and calls
 Put `aegis project check` in the gate of each repository: it fails when the code uses a
 credential `aegis.yaml` does not declare. AEGIS owns the format and these commands; each
 repository owns its file; requiring it across repositories belongs to whoever runs the fleet.
-The [`aegis-secrets`](../skills/aegis-secrets/SKILL.md) skill teaches agents this flow.
 
 ## Brokered services
 
