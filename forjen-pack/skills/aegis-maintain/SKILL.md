@@ -57,6 +57,9 @@ offline: say so, change nothing. The answer is cached for an hour (`--refresh` a
    new binary to `/usr/local/libexec/aegis` (root-owned) and restarts the gateway. The human
    runs it.
 
+5. Agents already open during an upgrade from 2.3.0 or earlier keep the old MCP server: reopen
+   them once.
+
 ## Roll back
 
 `aegis self rollback` (standalone installs) returns to the version before the last update.
