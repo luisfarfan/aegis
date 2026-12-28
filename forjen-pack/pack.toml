@@ -3,6 +3,6 @@
 # depend on FORJEN. The same skills are at skills/ (a link here) for agents that read it
 # from a checkout.
 name = "aegis"
-version = "2.3.0"
+version = "2.3.1"
 description = "How agents use a project's credentials through AEGIS, and how they install, check, update, roll back and diagnose it."
 license = "Apache-2.0"
